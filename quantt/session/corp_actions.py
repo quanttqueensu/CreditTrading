@@ -231,14 +231,17 @@ CUSIP: the core's read for 2026-11-24 held 3d567376, a worthless removal process
 held names (results/ops/HEALTH_CHECK_2026-11-24.md §2 [S]). Treated as each of the
 gate's names, such a row would halt every held fund on every session under `halt`,
 and nothing on it could ever say whether it is ours. The reader marks it
-`names_nothing` (`alpaca._ca_names_nothing`: no party symbol, no value sent in the
-missing fields, no CUSIP anywhere on the row); `blocking_events` judges it on no
-window, and the record keeps it under `unresolved` with the label, blocking nothing,
-where data QA (Q7) lists it. The rule is narrow: a row naming a symbol is judged
-exactly as before, and a row with a CUSIP keeps the CUSIP-table logic above. A row
-that names nothing and whose dates or terms cannot be read stays fail-closed
-(UNDATED), because the ruling is about rows the gate can read and cannot tie to any
-fund. Both books stay in `report` (2026-11-24, "Fix first, block later").
+`names_nothing` (`alpaca._ca_names_nothing`: every missing party field present and null
+or "", no party symbol, no key on the row or its legs ending in symbol, cusip, isin or
+name holding a value, a usable id, readable dates and terms); `blocking_events` judges
+it on no window, and the record keeps it under `unresolved` with the label, blocking
+nothing, where data QA (Q7) lists it at level INFO ("Show them as INFO"). The rule is
+narrow: a row naming a symbol is judged exactly as before, and a row with a CUSIP keeps
+the CUSIP-table logic above. A row whose dates or terms cannot be read stays fail-closed
+(UNDATED), and so does one with an unusable id, because the ruling is about rows the
+gate can read and cannot tie to any fund (tightened 2026-11-25, reviewer of dcb447f:
+an absent party field, an unparsed ticker key, an `isin` and a bad id were labelled).
+Both books stay in `report` (2026-11-24, "Fix first, block later").
 
 BE CONSERVATIVE: EVERY PARTY BLOCKS. A held or targeted name blocks in any role
 the event gives it, on the window its role and match call for (TWO WINDOWS). That

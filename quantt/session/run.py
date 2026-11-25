@@ -30,10 +30,11 @@ RUNNER.md "The session, in order"; the reasons for the order are the incidents:
                `nav_gate.py`, "DEFERRAL AND THE ORDER PATH" below). After the
                sleeve has read the panel, `still_holds` checks it was the panel
                the gate certified, or the session FAILs. `wait` (team lead
-               2026-11-24; nav_gate.py, WAIT): a repeated NAV not verified as a
-               genuine repeat DEFERS the decide the same way, and from the final
-               check the decide goes ahead on the panel as it is: no replacement,
-               no hold, and no CEFConnect needed (none is read on C4's panel).
+               2026-11-24; nav_gate.py, WAIT): a repeated NAV DEFERS the decide
+               the same way through the evening slots, and from the first morning
+               slot (MORNING_FROM, 06:00 ET on the session date) the decide goes
+               ahead on the panel as it is: no replacement, no hold, and no
+               CEFConnect read on any book, so trigger 2 is off.
   2. read      Alpaca clock, calendar, account, positions, closed orders, assets.
                Gate 6's order lists are read at step 4, not here.
   2b. drawdown only when the book json sets `risk.drawdown` (absent = off;
@@ -136,13 +137,16 @@ the session date; an evening run is never final) is REFUSED with a gate-5
   * verify: a day still deferred at the send reads, from plan.json's refusal,
     `MISSED: ... [data] stale-NAV gate: ... deferred`: a FAIL, never a PASS.
 The same holds, unchanged, for `wait`'s deferral (team lead 2026-11-24). Only its
-end differs: from the final check nothing is held and the decide goes ahead on
-the panel as it is, so a `wait` day is deferred at most until the 14:30 slot
-(11:30 on a 13:00 close), with the 15:00 slot (12:00 and 12:30) left to retry a
-final decide that failed and the late window untouched. The book's scheduler
-fires this runner every 30 minutes (quantt/deploy/install_prod.py JOBS; the VM's
-units derive from it), so the deferred slots are 22:00-00:30, then 06:00 onwards
-on the session date; nothing runs 01:00-06:00 (`scheduled_slot`).
+end differs: from its cutoff, the first morning-backstop slot (MORNING_FROM on the
+session date: "At the first morning slot, 06:00"), nothing is held and the decide
+goes ahead on the panel as it is. The scheduler fires this runner every 30 minutes
+(quantt/deploy/install_prod.py JOBS; the VM's units derive from it), so a `wait`
+evening defers at most the six evening slots, 22:00-00:30; nothing runs from 01:00
+to 06:00 (`scheduled_slot`; on a Monday session from Saturday 01:00 to Monday
+06:00); the 06:00 slot decides, and every morning slot after it, the final check
+and the 15:00 retry included, is left to retry a decide that failed. Each deferred
+slot runs the refresh again (step 1), which always refetches every deployed fund;
+it is never skipped for a panel that is already current.
 
 MULTI-SLEEVE BOOKS (quantt/session/combine.py; DARK, team lead 2026-10-28).
 `Deps.sleeves` is None for the released book json, and every step above runs
@@ -931,11 +935,11 @@ def stale_nav_panel(panels: BookPanels, mode: str) -> Path:
     data.stale_nav on another panel is refused before any client is built.
 
     `wait` (team lead 2026-11-24; nav_gate.py, WAIT) needs neither: it never
-    writes the panel, so it takes no lock and logs no fallback, and it runs
-    without CEFConnect (`stale_nav_reads_cefconnect`). So under `wait` the file
-    is the one NAV file the book's sleeves read, whichever panel it is (C4's
-    `data/cef_c4/`). A book whose sleeves read two NAV files is still refused:
-    one gate certifies one file."""
+    writes the panel, so it takes no lock and logs no fallback, and run.py builds
+    it with no CEFConnect reader on every book ("Stop reading it", `default_deps`).
+    So under `wait` the file is the one NAV file the book's sleeves read, whichever
+    panel it is (C4's `data/cef_c4/`). A book whose sleeves read two NAV files is
+    still refused: one gate certifies one file."""
     navs = tuple(dict.fromkeys(p.nav for p in panels.panels()))
     core = core_panel().nav
     if mode == ng.WAIT:
@@ -955,13 +959,14 @@ def stale_nav_panel(panels: BookPanels, mode: str) -> Path:
     return core
 
 
-def stale_nav_reads_cefconnect(nav_path: Path) -> bool:
-    """Whether the stale-NAV gate on `nav_path` reads CEFConnect: only on the core's
-    own NAV file, where the 13 have been read since 2026-10-13. Any other panel gets
-    a gate with no reader (nav_gate.py, WAIT), so a `wait` on C4's panel never sends
-    a request to CEFConnect, which the team lead disabled for C4 on 2026-10-28.
-    `stale_nav_panel` admits a non-core file only under `wait`."""
-    return Path(nav_path) == core_panel().nav
+def stale_nav_reads_cefconnect(mode: str) -> bool:
+    """Whether the stale-NAV gate in `mode` reads CEFConnect: `report` and `on`, which
+    are built on it and run only on the core's panel (`stale_nav_panel`), yes; `wait`,
+    on any book, no (team lead 2026-11-24, "Stop reading it": CEFConnect has answered
+    JSONDecodeError for every fund since about 2026-10-21, it is disabled for C4, and
+    its terms forbid repeated automated access, docs/REFERENCES.md §12y). So trigger 2
+    (`cc_prev`) is off while a book is in `wait` (nav_gate.py, WAIT)."""
+    return mode != ng.WAIT
 
 
 def sleeve_targets(spec: dict, capital: float, asof: dt.date, holdings: dict,
@@ -1981,17 +1986,21 @@ def _thin_stops(thin: dict | None, spec: dict, state: Path, asof: dt.date,
         print(line, file=out)
 
 
-def _nav_gate(deps, asof: dt.date, universe, refresh_exit, final: bool, record_csv):
+def _nav_gate(deps, asof: dt.date, universe, refresh_exit, final: bool, record_csv, *,
+              wait_until: dt.datetime | None = None):
     """Step 1b, the stale-NAV gate (quantt/session/nav_gate.py). Returns
     (record dict, GateResult or None).
 
     It runs only on a refresh that passed (or was skipped): a failed refresh is
-    gate 5's refusal and nothing is decided, so there is no NAV to certify. In
-    an acting mode (`on`, `wait`: nav_gate.ACTING) an error is the session's
-    error (FAIL, the next slot retries):
+    gate 5's refusal and nothing is decided, so there is no NAV to certify. When
+    the gate can act (`nav_gate.acts`: `on`, and `wait` before its cutoff) an
+    error is the session's error (FAIL, the next slot retries):
     deciding without knowing which NAVs are stale is what the gate exists to
-    stop. In report mode it changes nothing that trades, so an error is
-    recorded as UNMEASURED and the session goes on, like the pre-flight.
+    stop. In report mode, and under `wait` at or after its cutoff, whose decide
+    is the gate-off decide by construction (reviewer of dcb447f, 2026-11-25), it
+    changes nothing that trades, so an error is recorded as UNMEASURED and the
+    session goes on, like the pre-flight. `wait_until` is `wait`'s cutoff, for
+    its record.
     `record_csv(result)` is the gate's record; in act mode the gate writes it
     BEFORE it writes the panel (nav_gate.PanelGate.run, RECORD FIRST).
 
@@ -2023,13 +2032,17 @@ def _nav_gate(deps, asof: dt.date, universe, refresh_exit, final: bool, record_c
     if deps.nav_gate is None:
         raise SessionError(f"the book sets data.stale_nav={mode!r} but this session has no "
                            f"NAV gate wired in its deps")
+    acting = ng.acts(mode, final)
     try:
         res = deps.nav_gate.run(asof, universe, mode, deps.utcnow(), final,
-                                record=record_csv if mode in ng.ACTING else None)
-    except Exception as e:  # report mode only: recorded, never swallowed (docstring)
-        if mode != ng.REPORT:
+                                record=record_csv if acting else None,
+                                **({"wait_until": wait_until} if mode == ng.WAIT else {}))
+    except Exception as e:  # not acting: recorded, never swallowed (docstring)
+        if acting:
             raise
         out = {"mode": mode, "unmeasured": f"{type(e).__name__}: {e}"}
+        if mode == ng.WAIT:
+            out.update(final_check=final, wait_until=wait_until)
         if on_incomplete:
             out["refresh_exit"] = _incomplete_note(deps)
         return out, None
@@ -2129,10 +2142,10 @@ def default_deps(book: Book, spec: dict, env) -> Deps:
         # the gate certifies the file the sleeve reads. The fallback log and the
         # panel lock are fetch_daily's, resolved only when the gate writes, so no
         # run imports scripts/ here (`nav_gate.PanelGate`). Under `wait` the file
-        # may be another panel's (C4's), and that gate gets NO CEFConnect reader
-        # (`stale_nav_reads_cefconnect`; nav_gate.py, WAIT).
+        # may be another panel's (C4's), and no `wait` gate gets a CEFConnect reader,
+        # the core's included (`stale_nav_reads_cefconnect`; nav_gate.py, WAIT).
         nav_path = stale_nav_panel(panels, stale_nav)
-        gate = (ng.PanelGate(nav_path=nav_path) if stale_nav_reads_cefconnect(nav_path)
+        gate = (ng.PanelGate(nav_path=nav_path) if stale_nav_reads_cefconnect(stale_nav)
                 else ng.PanelGate(nav_path=nav_path, reader=None))
     return Deps(
         client=AlpacaClient.from_environment(book.name),
@@ -2291,8 +2304,18 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
         # record, the panel's stale copies and the names the sleeve drops.
         gate_res = None
         if deps.stale_nav is not None:
-            final = len(cal_today) == 1 and clock["timestamp"] >= ng.final_check_at(
-                session_date, cal_today[0]["close"])
+            wait_until = None
+            if deps.stale_nav == ng.WAIT:
+                # `wait`'s cutoff is the first morning-backstop slot, MORNING_FROM on the
+                # session date (team lead 2026-11-24, "At the first morning slot, 06:00"),
+                # not the 14:30 final check, which stays `on`'s and gate 5's.
+                wait_until = ng.wait_cutoff_at(session_date, MORNING_FROM)
+                final = clock["timestamp"] >= wait_until
+            else:
+                final = len(cal_today) == 1 and clock["timestamp"] >= ng.final_check_at(
+                    session_date, cal_today[0]["close"])
+            acting = ng.acts(deps.stale_nav, final)
+
             def record_csv(res):
                 """`on`: the gate's record, written by the gate BEFORE it touches
                 the panel; a failure stops the session with the panel unwritten."""
@@ -2305,24 +2328,25 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
                                        f"record, and the panel was not written") from e
 
             record["nav_gate"], gate_res = _nav_gate(deps, asof, p["universe"], refresh_exit,
-                                                     final, record_csv)
+                                                     final, record_csv, wait_until=wait_until)
             if gate_res is not None:
                 # The gate's own record (release-check 2026-10-13). In report mode
                 # nothing that trades depends on it, so its failure -- a bad
                 # nav_gate.csv (moved aside by append_csv), or anything else -- is
                 # recorded as UNMEASURED and the session goes on, as the book
-                # json promises. Under `on` and `wait` the gate acts, and acting
-                # without its record breaks H14: the gate already wrote it, before
-                # the panel or the deferral (record_csv), and a failure here stops
-                # the session.
+                # json promises; so for `wait` at or after its cutoff, whose decide
+                # is the gate-off decide (nav_gate.acts). Under `on`, and `wait`
+                # before its cutoff, the gate acts, and acting without its record
+                # breaks H14: the gate already wrote it, before the panel or the
+                # deferral (record_csv), and a failure here stops the session.
                 try:
-                    if deps.stale_nav == ng.REPORT:
+                    if not acting:
                         ng.append_csv(state / ng.CSV_NAME, gate_res, run=f"{stamp}-{mode}",
                                       session_date=session_date, written_utc=deps.utcnow())
                     lines = gate_res.lines()
-                except Exception as e:  # report: recorded below, never swallowed; on: raised
+                except Exception as e:  # not acting: recorded below, never swallowed; acting: raised
                     why = f"recording failed: {type(e).__name__}: {e}"
-                    if deps.stale_nav != ng.REPORT:
+                    if acting:
                         raise SessionError(f"stale-NAV gate ({deps.stale_nav}): {why}; "
                                            f"not deciding without its record") from e
                     record["nav_gate"]["unmeasured"] = why
@@ -2469,6 +2493,15 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
                 if changed:
                     raise SessionError(f"the NAV panel changed between the stale-NAV gate and "
                                        f"the sleeve's read: {changed}; not deciding on it")
+                if deps.stale_nav == ng.WAIT and final:        # `final`: step 1b's, the cutoff
+                    # At or after `wait`'s cutoff the decide is the panel as it is, so
+                    # nothing is certified; the record says which NAVs the sleeve read
+                    # that differ from the gate's (nav_gate.PanelGate.changed_since;
+                    # reviewer of dcb447f, item 4). Report only: an error is recorded.
+                    try:
+                        record["nav_gate"]["after_gate"] = deps.nav_gate.changed_since(gate_res)
+                    except Exception as e:  # recorded, never swallowed: nothing trades on it
+                        record["nav_gate"]["after_gate"] = f"UNMEASURED: {type(e).__name__}: {e}"
             _thin_after_targets(thin, record, None if deps.sleeves is not None else targets)
             if missing_held:
                 # THE HOLD SHORT OF min_names (release-check of 6d42f4f; the

@@ -189,8 +189,8 @@ def _dry_decide(tmp_path, monkeypatch, asof: dt.date, mode=None):
     through the real parser. `mode` overrides the book json's gate mode (None: as deployed).
     (exit code, plan.json). At the 14:30 slot of the session after `asof` since 2026-11-24:
     the book's stale-NAV gate runs `wait` (team lead, "Wait on repeated NAVs") and the
-    generated NAVs repeat on some as-of rows, so an evening decide would wait; at the final
-    check it decides on the panel as it is. The corporate-action windows read dates, not the
+    generated NAVs repeat on some as-of rows, so an evening decide would wait; after its 06:00
+    cutoff it decides on the panel as it is. The corporate-action windows read dates, not the
     clock, so the measurement is the one the evening decide made until then."""
     from quantt.session.tests import test_c4_book as t4
     from quantt.session.tests.test_run import FakeClient

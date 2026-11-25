@@ -41,8 +41,9 @@ ASOF = dt.date(2026, 9, 25)                                  # Friday; the sessi
 SESSION = "2026-09-28"
 ET = rn.gt.ET
 EVE = dt.datetime(2026, 9, 25, 22, 0, tzinfo=ET)
-# The 14:30 slot on the session date (close - 90 min): the stale-NAV gate's final check, from
-# which `wait` (team lead 2026-11-24) decides on the panel as it is.
+# The 14:30 slot on the session date (close - 90 min): the missing-NAV hold's final check. It is
+# after `wait`'s cutoff (06:00, the first morning slot; team lead 2026-11-24), so there the
+# released C4 book decides on the panel as it is.
 FINAL = dt.datetime(2026, 9, 28, 14, 30, 1, tzinfo=ET)
 SEND = dt.datetime(2026, 9, 28, 15, 52, 30, tzinfo=ET)
 N_DAYS = 480
@@ -299,7 +300,8 @@ def test_a_c4_session_in_dry_decides_from_data_cef_c4_only(c4_world, monkeypatch
     """The released C4 book on the fixture panel. Since 2026-11-24 (team lead, "Wait on repeated
     NAVs") the evening decide WAITS: the generated NAVs repeat to the cent on some funds' as-of
     rows (a step under half a cent), and C4's stale-NAV gate, on data/cef_c4/ with no CEFConnect
-    reader, defers. The final check then decides on the panel as it is. Both runs read data/cef_c4
+    reader, defers. A slot after the 06:00 cutoff then decides on the panel as it is (here the
+    14:30 slot, the missing-NAV hold's final check). Both runs read data/cef_c4
     only, and CEFConnect is never called."""
     from quantt.session import nav_gate as ng
     monkeypatch.setattr(ng, "cefconnect_navs", lambda *a, **k: pytest.fail("CEFConnect read for C4"))
@@ -333,7 +335,7 @@ def test_a_c4_session_in_dry_decides_from_data_cef_c4_only(c4_world, monkeypatch
     assert reads and all(p.parent == c4_dir for p in reads), sorted(set(reads))
     assert not (root / "data" / "cef").exists()
     # What the record says: C4's spec, the stale-NAV gate in `wait` (decided as is at the
-    # final check), the missing-NAV hold on, the drawdown in report mode, the corporate-action
+    # cutoff), the missing-NAV hold on, the drawdown in report mode, the corporate-action
     # gate clear.
     assert plan["spec_id"] == _spec()["spec_id"] and plan["book"] == "c4"
     assert plan["nav_gate"]["mode"] == "wait" and plan["nav_gate"]["held"] == []

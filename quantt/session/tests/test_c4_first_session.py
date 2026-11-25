@@ -33,8 +33,8 @@ from quantt.session.tests.test_c4_book import FINAL, SEND, SESSION, _c4, _spec, 
 # `wait` (team lead, "Wait on repeated NAVs"), and the fixture panel's generated NAVs repeat to the
 # cent on some funds' as-of rows, so the evening decide waits (test_c4_book). These tests are about
 # the opening-session rule and the first-session gate, which read the account, not the clock: they
-# decide at the 14:30 slot on the session date, where the released book decides on the panel as it
-# is. Until 2026-11-24 they decided at 22:00 on the as-of date.
+# decide at the 14:30 slot on the session date, after `wait`'s 06:00 cutoff, where the released book
+# decides on the panel as it is. Until 2026-11-24 they decided at 22:00 on the as-of date.
 DECIDE_AT = FINAL
 from quantt.session.tests.test_run import FakeClient
 

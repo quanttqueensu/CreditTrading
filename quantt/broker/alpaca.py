@@ -1946,10 +1946,12 @@ def _ca_event(r: dict, kind: str, date_field: str, parties, unread: list, bad: d
         # Any other field unreadable (a ratio, a cash amount, a price, a CUSIP,
         # another date): its terms cannot be read, so it is fail-closed too.
         ev["faults"] = faults
-    nameless = None if (undated or faults) else _ca_names_nothing(r, parties, unread)
+    # Only on a row the gate can read and key: an undated or faulted one, or one whose id
+    # is not usable (left out of `faults`, so checked here: reviewer of dcb447f, item 1d),
+    # stays as before, judged as each of the gate's names, and carries no label.
+    nameless = (None if (undated or faults or "id" in bad)
+                else _ca_names_nothing(r, parties, unread))
     if nameless is not None:
-        # Only on a row the gate can read: an undated or faulted one stays fail-closed,
-        # so the label never sits on a row that blocks (`_ca_names_nothing`).
         ev["names_nothing"] = nameless
     return ev
 
@@ -1957,6 +1959,13 @@ def _ca_event(r: dict, kind: str, date_field: str, parties, unread: list, bad: d
 NAMES_NOTHING = ("no party symbol and no CUSIP anywhere on the row: it names no security, "
                  "so nothing on it ties it to any fund of ours; recorded only (team lead "
                  "2026-11-24, \"Record, don't block\")")
+
+
+# Key endings that name a security on a corporate-action row, whether the reader parses the
+# key or not (`_ca_names_nothing`): a party ticker (`symbol`, `new_symbol`, an unparsed
+# `underlying_symbol`), a CUSIP, an ISIN or a name. A row with any of them holding a value is
+# not a row that names nothing.
+_CA_IDENTIFYING_ENDINGS = ("symbol", "cusip", "isin", "name")
 
 
 def _ca_names_nothing(r, parties, unread) -> str | None:
@@ -1976,35 +1985,45 @@ def _ca_names_nothing(r, parties, unread) -> str | None:
       * the row is an object and has a missing party (`unread`);
       * no party symbol on it reads as a ticker (`parties` empty): a row naming a
         symbol is judged exactly as before;
-      * every missing party field sent NO value: absent, null or "". A value that is
-        not a ticker (a CUSIP, an ISIN, garbage) is something, which `saw` records,
-        so that row stays as before; so does a `stock_movements` that is not a list
-        or a leg that is not an object;
-      * no CUSIP anywhere on the row: no `*cusip` field and no leg `cusip` holding
-        anything but null or "". A row with a CUSIP keeps today's logic, the CUSIP
-        table included (`_CaCusipTable`).
-    `_ca_event` asks only about a row whose dates and terms it could read: an undated or
-    otherwise unreadable row stays fail-closed (corp_actions.blocking_events, UNDATED)
-    and carries no label, so the label sits only on rows the gate records without
-    blocking. Never raises (EVERY FIELD VALIDATED, NOTHING RAISES)."""
+      * every missing party field is PRESENT and null or "" (reviewer of dcb447f,
+        item 1a: a field ABSENT from the row is not a row saying it has no party, it
+        is a row that does not say). A value that is not a ticker (a CUSIP, an ISIN,
+        garbage) is something, which `saw` records, so that row stays as before; so
+        does a `stock_movements` that is not a list or a leg that is not an object;
+      * no key anywhere on the row or its legs that ends in `symbol`, `cusip`, `isin`
+        or `name` holds anything but null or "" (`_CA_IDENTIFYING_ENDINGS`; reviewer,
+        items 1b and 1c: a ticker under a key the reader does not parse, such as
+        `underlying_symbol`, or an `isin`, names a security). A row with a CUSIP keeps
+        today's logic, the CUSIP table included (`_CaCusipTable`).
+    `_ca_event` asks only about a row whose dates and terms it could read and whose id is
+    usable: an undated or otherwise unreadable row stays fail-closed
+    (corp_actions.blocking_events, UNDATED), and a bad id is judged as before (item 1d),
+    so the label sits only on rows the gate records without blocking. Never raises
+    (EVERY FIELD VALIDATED, NOTHING RAISES)."""
     if not isinstance(r, dict) or not unread or parties:
         return None
+    legs = r.get("stock_movements")
+    if legs is not None and not (isinstance(legs, list) and all(isinstance(m, dict) for m in legs)):
+        return None                           # a leg the reader cannot read is not "nothing"
+    holders = [r] + list(legs or [])
     for u in unread:
         f = u["field"]
-        if u.get("saw") or f == "stock_movements" or re.fullmatch(r"stock_movements\[\d+\]", f):
-            return None                       # a value was sent there, or a leg is unreadable
-    for k, v in r.items():
-        if k.endswith("cusip") and v is not None and v != "":
+        if u.get("saw"):
+            return None                       # a value was sent there
+        leg = re.fullmatch(r"stock_movements\[(\d+)\]\.symbol", f)
+        if leg is not None:
+            holder, key = legs[int(leg.group(1))], "symbol"
+        elif "[" in f or f == "stock_movements":
             return None
-    legs = r.get("stock_movements")
-    if legs is not None:
-        if not isinstance(legs, list):
-            return None
-        for m in legs:
-            if not isinstance(m, dict):
-                return None
-            if m.get("cusip") is not None and m.get("cusip") != "":
-                return None
+        else:
+            holder, key = r, f
+        if key not in holder or holder[key] not in (None, ""):
+            return None                       # absent is not "nothing" (item 1a)
+    for holder in holders:
+        for k, v in holder.items():
+            if isinstance(k, str) and k.lower().endswith(_CA_IDENTIFYING_ENDINGS) \
+                    and v is not None and v != "":
+                return None                   # a ticker, CUSIP, ISIN or name (items 1b, 1c)
     return NAMES_NOTHING
 
 

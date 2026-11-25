@@ -39,10 +39,10 @@ every 30 min  python3 -m quantt.session run --book cef --scheduled
                         genuine repeat -> kept, unverified -> the decide is deferred to the
                         morning; from the final check the name keeps its shares.
                         "As built (2026-10-13)" below. Under `wait` (both books since
-                        2026-11-24) a repeat not verified as genuine defers the decide,
-                        and from the final check the decide goes ahead on the panel as
-                        it is: no replacement, no hold, no CEFConnect needed (none read
-                        for C4). "As built (2026-11-24)". With data.missing_nav = hold
+                        2026-11-24) a repeat defers the decide on the evening slots, and
+                        from 06:00 (the first morning slot) the decide goes ahead on the
+                        panel as it is: no replacement, no hold, and no CEFConnect read,
+                        so trigger 2 is off. "As built (2026-11-24)". With data.missing_nav = hold
                         (dark), a name whose NAV is not dated the as-of date is held
                         the same way from the final check. "As built (2026-10-29)".
           2. read       Alpaca account (equity), positions, closed orders, assets
@@ -88,7 +88,7 @@ every 30 min  python3 -m quantt.session run --book cef --scheduled
 | `quantt/session/decide.py` | Pure function: sleeve targets + holdings + equity + last closes → order list. Whole shares, netting, flip split, shortability. | Touches the network. |
 | `quantt/session/gate.py` | Pure checks → a list of refusals. | Transmits. |
 | `quantt/session/run.py` (+ `__main__.py`) | Orchestration of the session above; the only caller of `submit_order`. | Transmits when any gate refuses. |
-| `quantt/session/nav_gate.py` | The stale-NAV gate (step 1b): finds each NAV(D) equal to the previous NAV or to CEFConnect's NAV(D-1), reads CEFConnect, replaces stale copies in the NAV panel through the logged fallback, defers or holds the unverified, records every check. Under `wait` (2026-11-24) it defers on a repeat it cannot verify and, from the final check, lets the decide go ahead as is; it can run with no CEFConnect reader. | Transmits. Decides a target. Writes the panel or holds a name under `wait`. |
+| `quantt/session/nav_gate.py` | The stale-NAV gate (step 1b): finds each NAV(D) equal to the previous NAV or to CEFConnect's NAV(D-1), reads CEFConnect, replaces stale copies in the NAV panel through the logged fallback, defers or holds the unverified, records every check. Under `wait` (2026-11-24) it reads no CEFConnect, defers on a repeat through the evening slots and, from the 06:00 cutoff, lets the decide go ahead as is. | Transmits. Decides a target. Writes the panel or holds a name under `wait`. |
 | `quantt/session/drawdown.py` | The drawdown check (step 2b): reads `<state>/eod_equity.csv` by header, the frozen spec's two drawdown lines (units-checked), and records the status and what an acting mode would do. Also CEF trial 55's K0-K3 report lines (`thin_stop_record`). The freshest-row reader (`freshest`: the as-of's own row, else the session before, labelled) serves K0 (the team lead's rulings of 2026-11-03 and 2026-11-04) and, with `risk.drawdown_read = freshest`, step 2b's own record (2026-11-24). K0 only restricts. | Transmits. Changes an order. Falls back to `equity.csv`. |
 | `quantt/session/combine.py` | The multi-sleeve combiner (2026-10-28, **dark**): reads the book json's `sleeves[]`; for a book whose enabled sleeves all carry `risk_budget`, builds each from its own spec on its own sleeve_nav, nets the whole-share targets per symbol into one `decide`, and records the per-sleeve attribution. Absent a budget, `None`: the single-spec session, byte-identical to de6e9c5 (proved by test). | Transmits. Splits a held position between sleeves. |
 | `quantt/session/corp_actions.py` | The corporate-action gate (step 3b): dates each held name's shares from the account's closed orders, draws each name's window, keeps the actions that block, and writes the record and the refusal's sentence. Pure apart from the read it is handed. | Transmits. Changes an order. Reads an absent or failed feed as clear. |
@@ -235,65 +235,85 @@ a book-json key whose absence is the session before it, byte for byte: pinned on
 code, on a synthetic panel, a copy of the real panel and C4's generated panel
 (`quantt/session/tests/test_rulings_20261124_noop.py`).
 
-**1. Late NAVs: `data.stale_nav = "wait"`, both books** ("Wait on repeated NAVs"; at the final
-check "Decide on it as is").
+**1. Late NAVs: `data.stale_nav = "wait"`, both books** ("Wait on repeated NAVs"; at the
+cutoff "Decide on it as is"; the cutoff "At the first morning slot, 06:00"; CEFConnect "Stop
+reading it": the last two answered on 2026-11-24 after the build of dcb447f).
 - **Why.** At the 22:00 decide a fund's NAV for D often still equals its previous NAV row:
   Yahoo serves the old value under D's date and corrects it later. The core decided on a NAV
   that later changed on 22 of 28 sessions. On C4 the spec's NAV-repeat mask makes such a fund
   ineligible, and the band trims a held one: 39% of C4's dollars traded after its opening
   build. Gate 5's missing-NAV hold waits only for an absent row.
-- **The rule** (`quantt/session/nav_gate.py`, WAIT). A deployed name whose NAV dated D equals
-  its previous NAV row, and that CEFConnect has not verified as a genuine repeat, defers the
-  decide. That is a gate-5 `data` refusal, exactly as `on` defers ("As built (2026-10-13)",
-  The deferral and the order path): nothing is decided or marked, and the next slot runs the
-  refresh again. fetch_daily refetches six months and keeps the last row for each date, so a
-  corrected NAV is in the panel the next slot reads. At or after the final check
-  (`final_check_at`: 14:30 ET, 11:30 on a 13:00 close) the decide goes ahead on the panel as
-  it is. Nothing is replaced and nothing is held. The core decides on the value; C4's
-  pre-registered mask applies as before. Neither strategy changes; only the timing does.
-- **CEFConnect.** It is never needed. It answers JSONDecodeError for every fund (since about
-  2026-10-21), and it is disabled for C4. The core's gate still reads it, as `report` did,
-  so a genuine repeat it verifies lets the decide go ahead early. C4's gate is built with no
-  reader (`run.stale_nav_reads_cefconnect`): every repeat waits, and nothing is sent to
-  CEFConnect. `stale_nav_panel` admits a non-core NAV file only under `wait`, because `wait`
-  never writes the panel, so it needs neither the core's lock nor its fallback log.
-- **Records.** `wait` acts, so it writes its `nav_gate.csv` rows before the deferral (record
-  first). A failure to write them, or an error in the gate, stops the session (FAIL; the next
-  slot retries), as under `on`. plan.json `nav_gate` gains `waiting` and `decided_as_is`. The
-  log line reads `DEFERRED` or `DECIDED AS IS`.
-- **What it costs, measured.** With CEFConnect down, a repeat that never changes can never be
-  verified. At least one such repeat stood on 22 of the core's 28 sessions and on 9 of C4's
-  15. On those sessions the decide moves to the 14:30 slot: it is sized on that slot's
-  intraday account and decided 82 minutes before the send. When Yahoo's corrections land is
-  not measured; the collector records no arrival time for its rows. Each deferred slot also
-  runs the refresh again: 13 funds for the core, 74 for C4, every 30 minutes. Whether Yahoo
-  throttles that is [U]. On the core each deferred slot also sends the gate's 13 CEFConnect
-  requests, where `report` sent them once or twice a session. CEFConnect's terms forbid
-  "repeated automated access", which `docs/REFERENCES.md` (§12y and its 2026-10-19 re-read)
-  leaves as a decision for the team lead. C4 sends none.
+- **The rule** (`quantt/session/nav_gate.py`, WAIT). On the evening slots, a deployed name
+  whose NAV dated D equals its previous NAV row defers the decide. That is a gate-5 `data`
+  refusal, exactly as `on` defers ("As built (2026-10-13)", The deferral and the order path):
+  nothing is decided or marked, and the next slot runs the refresh again. fetch_daily
+  refetches six months and keeps the last row for each date, so a corrected NAV is in the
+  panel the next slot reads.
+- **The cutoff** is the first morning-backstop slot: `nav_gate.wait_cutoff_at`, run.py's
+  `MORNING_FROM` on the session date, 06:00 ET. It is one constant, the same that opens the
+  morning window. From the cutoff the decide goes ahead on the panel as it is. Nothing is
+  replaced and nothing is held. The core decides on the value; C4's pre-registered mask
+  applies as before. Neither strategy changes; only the timing does. The 14:30 final check
+  (`final_check_at`) stays what it is for `on` and for gate 5's missing-NAV hold.
+- **No CEFConnect, on either book.** run.py builds every `wait` gate with no reader
+  (`run.stale_nav_reads_cefconnect`). So no repeat can be verified as genuine, and **trigger 2
+  (`cc_prev`, the PDI case: a NAV(D) equal to CEFConnect's D−1 while the panel's own previous
+  row differs) is off while a book is in `wait`.** Only the panel's own repeat triggers.
+  `stale_nav_panel` admits a non-core NAV file only under `wait`. `wait` never writes the
+  panel, so it needs neither the core's lock nor its fallback log.
+- **Records.** Before the cutoff `wait` acts: it writes its `nav_gate.csv` rows before the
+  deferral (record first). A failure to write them, or an error in the gate, stops the
+  session (FAIL; the next slot retries), as under `on`. From the cutoff the decide is the
+  gate-off decide by construction, so, as under `report`, the rows are written after the gate.
+  A failed write or a gate error is then recorded as UNMEASURED and the session goes on
+  (`nav_gate.acts`; reviewer of dcb447f, 2026-11-25).
+- **What the record says.** plan.json `nav_gate` gains `waiting`, `decided_as_is` and
+  `wait_until` (the cutoff). The checks are read at the gate. From the cutoff, run.py re-reads
+  the panel after the sleeve and lists under `after_gate` every name whose NAV dated D changed
+  in between (`PanelGate.changed_since`), so the record describes the panel the decide used.
+  The log line reads `DEFERRED` or `DECIDED AS IS`.
+- **What it costs.** A repeat that never changes in the panel stood at the decide on 22 of
+  the core's 28 sessions and on 9 of C4's 15. On those sessions the decide moves from 22:00 to
+  06:00, sized on the account as read then. When Yahoo's corrections land is not measured;
+  the collector records no arrival time for its rows.
+- **Refreshes.** A deferred evening runs the refresh on up to 6 slots (22:00, 22:30, 23:00,
+  23:30, 00:00 and 00:30), and the 06:00 slot runs it once more before it decides. The
+  refresh is never skipped for a panel that is already current. `fetch_daily` refetches six
+  months of price and NAV for every deployed fund on each run, two Yahoo requests a fund: 26
+  for the core and 148 for C4 per slot [V: `scripts/cef/fetch_daily.py` `_refresh_locked`, read
+  at b912a56]. The core's fetch took 58 s on 2026-09-28 [S: run.py's comment on
+  `REFRESH_TIMEOUT_CAP_S`]. C4's time is not measured. Whether Yahoo throttles the extra
+  requests is [U]. The collector does not take the correction in: it idles once the data day
+  is complete, and a repeated NAV does not make it incomplete.
 - **The slots** (`quantt/deploy/install_prod.py` JOBS; the VM's units derive from it, and
   `install_vm._book_job` gives C4 the same schedule). The session job fires every :00 and :30
   on every day, plus 15:52, 15:55, 12:52 and 12:55 on weekdays. `run.scheduled_slot` admits
-  22:00-00:30 on the as-of evening, then 06:00-15:00 on the session date; nothing runs from
-  01:00 to 06:00 (on a Monday session, from Saturday 01:00 to Monday 06:00). On a 16:00 close
-  the deferred slots run until 14:00. 14:30 decides as is, 15:00 is left to retry a final
-  decide that failed, and 15:52 sends (15:55 is the retry). On a 13:00 close: 11:30 decides,
-  12:00 and 12:30 are left to retry, and 12:52 sends. `test_nav_gate_wait.py` runs every
-  firing in order on a panel whose repeat never changes, for both closes. It checks one
-  decide at the final check, one send at the window's open, and every earlier slot waiting.
+  22:00-00:30 on the as-of evening, then 06:00-15:00 on the session date.
+  `test_nav_gate_wait.py` runs every firing in order, on a book whose repeat never changes:
+
+  | session | waits (REFUSED) | idle | decides (PLANNED) | then | sends |
+  |---|---|---|---|---|---|
+  | Tuesday, 16:00 close | Mon 22:00, 22:30, 23:00, 23:30; Tue 00:00, 00:30 | Tue 01:00-05:30 | Tue 06:00 | 06:30-15:30 idle, 14:30 and 15:00 included (free to retry a failed decide) | 15:52 (15:55 idles) |
+  | Tuesday, 13:00 close | the same six | Tue 01:00-05:30 | Tue 06:00 | 06:30-12:30 idle | 12:52 (12:55 idles) |
+  | Monday, as-of Friday | Fri 22:00, 22:30, 23:00, 23:30; Sat 00:00, 00:30 | Sat 01:00 to Mon 05:30 | Mon 06:00 | 06:30-15:30 idle | 15:52 (15:55 idles) |
+
   The installed units on the VM were not read for this (no ssh). The health check read them
   on 2026-11-24 [S].
-- **Interactions.** Gate 5's missing-NAV hold is unchanged. Before the final check both
-  defer; at it, a missing NAV is held and a repeated one decided as is (the stale-NAV gate
-  judges only a NAV dated D). The age limit counts only missing NAVs. CEF trial 55 (te4,
-  dark) is unchanged: `wait` holds nothing, so at the final check a reduced build may run on
-  a repeated NAV, which is the ruling's "as is". `still_holds` checks a decide that went
-  ahead before the final check: a name that repeats now and did not at the gate fails the
-  session. Verify is unchanged: a plan still deferred at the send reads `MISSED`, a FAIL,
-  which needs the 14:30 and 15:00 decides both to fail. The shadow books (`shadow/`) read no
-  CEF panel and no plan of these books. The shadow benchmark runs after verify on the
-  decided plan, whenever it was decided.
-- **Revert.** The core: set `stale_nav` back to `report`. C4: delete the key and its note.
+- **Interactions.**
+  - **Gate 5's missing-NAV hold** keeps its 14:30 final check. Before 06:00 both defer. From
+    06:00 to 14:30 the repeated NAV no longer defers, but a NAV with no row dated D still
+    does. At 14:30 the missing one is held and the repeated one decided as is. The stale-NAV
+    gate judges only a NAV dated D, and the hold's age limit counts only missing NAVs.
+  - **CEF trial 55 (te4, dark)** is unchanged: `wait` holds nothing, so from the cutoff a
+    reduced build may run on a repeated NAV, which is the ruling's "as is".
+  - **`still_holds`** checks a decide that went ahead before the cutoff: a name that repeats
+    now and did not at the gate fails the session.
+  - **Verify** is unchanged: a plan still deferred at the send reads `MISSED`, a FAIL. That
+    needs every decide from 06:00 to have failed.
+  - **The shadow books** (`shadow/`) read no CEF panel and no plan of these books. The shadow
+    benchmark runs after verify on the decided plan, whenever it was decided.
+- **Revert.** The core: set `stale_nav` back to `report` (it then reads CEFConnect again, as
+  before). C4: delete the key and its note.
 
 **2. HALVE/KILL: `risk.drawdown_read = "freshest"`, both books** ("Previous close,
 labelled"; still report-only on paper).
@@ -316,10 +336,12 @@ labelled"; still report-only on paper).
 
 **3. Corporate actions: a row that names nothing is recorded, not judged** ("Record, don't
 block"; both books stay in `report`). No key. See "A malformed row" in the corporate-action
-section below. In short: an unresolved row with no party symbol, no value in the party
-fields it is missing, and no CUSIP anywhere is recorded under `unresolved` with
-`names_nothing`, and blocks nothing; data QA (Q7) lists it, labelled. The example is
-2026-11-24's 3d567376, which blocked all 13 held names.
+section below. In short: an unresolved row whose party fields are present and null or "",
+with no key ending in symbol, cusip, isin or name holding a value, a usable id and readable
+dates, is recorded under `unresolved` with `names_nothing`, and blocks nothing. Data QA (Q7)
+lists it, labelled, at level INFO, so it never makes the day's data QA a FLAG (team lead
+2026-11-24, "Show them as INFO"). The example is 2026-11-24's 3d567376, which blocked all 13
+held names.
 
 **4. The events book's gross cap: `max_gross_x_equity` 1.5 -> 1.6**
 (`ops/sleeves/events_sleeves.json`, "Raise the cap to 1.6x instead").
@@ -345,7 +367,9 @@ fields it is missing, and no CUSIP anywhere is recorded under `unresolved` with
   - **max_name_usd.** Not moved by the cap: the largest net name is the IWM hedge, bounded by
     the sleeves' `capital_usd`.
 - `quantt/sleeves/tests/test_run.py` pins 1.6 and runs these gates at the released cap.
-- **Revert:** set 1.5.
+- **Revert:** set 1.5, and only between a send and the next PLAN. A plan decided at 1.6 and
+  sent under 1.5 is refused at SEND if it adds gross above 1.5 × the lower of planned and live
+  equity, so the day is missed (reviewer of dcb447f). Raising the cap has no such trap.
 
 ## As built (2026-11-09): the daily P&L report, beside the runner and outside its order path
 
@@ -835,7 +859,7 @@ other panel (`require_core_panel`, C4 step 1). The why of each choice is in
 - **The stale-NAV gate** stays on the core panel: `data.stale_nav` on a book
   with a sleeve on another NAV file is refused before any client is built
   (CEFConnect is disabled for C4; the gate locks and logs as the core's fetch).
-  *Since 2026-11-24 the exception is `wait`.* It reads no CEFConnect and writes nothing, so
+  *Since 2026-11-24 the exception is `wait`.* It reads no CEFConnect on any book and writes nothing, so
   it runs on the book's one NAV file, C4's included, with no reader ("As built
   (2026-11-24)"). A book whose sleeves read two NAV files is still refused.
 - **Revert:** the commit. C4's spec and book json name another panel (below).
@@ -861,8 +885,8 @@ until the team lead installs it; the steps are
   measurement in the checklist's "corporate-action mode"). **No `data.stale_nav`**:
   CEFConnect is disabled for C4, and the spec's NAV-repeat mask is its defence.
   *Corrected 2026-11-24:* C4 now sets `data.stale_nav = "wait"` (team lead, "Wait on repeated
-  NAVs"). It reads no CEFConnect, and the mask still applies when the decide goes ahead at the
-  final check ("As built (2026-11-24)").
+  NAVs"). It reads no CEFConnect, and the mask still applies when the decide goes ahead from
+  the 06:00 cutoff ("As built (2026-11-24)").
 - **The refresh** is `fetch_daily --data-book c4 --book ops/books/c4_families_book.json`
   under C4's own lock. Its exit 6 (an unruled spike-and-revert bar) is a gate-5
   refusal at every check. It outranks the fetch's INCOMPLETE exit 4 (since the
@@ -952,18 +976,32 @@ our funds". The second is docs/SYSTEM.md §5, team lead 2026-11-02 (unresolved c
   cannot be read is UNDATED: keyed by its hash and treated as inside every
   window, so it halts until acknowledged.
 - **A row that names nothing** (team lead, 2026-11-24, "Record, don't block"). An unresolved
-  row whose missing party sent no value (absent, null or ""), that has no party symbol, and
-  that carries no CUSIP anywhere (no `*cusip` field, no leg CUSIP) cannot be tied to any of our
-  funds. The reader marks it `names_nothing` (`alpaca._ca_names_nothing`).
-  The gate judges it on no window and lists it under `corporate_actions.unresolved` with the
-  label, blocking nothing; data QA (Q7) lists it too, labelled. Until this ruling it was
-  treated as each of the gate's names, and the core's read for 2026-11-24 held one, 3d567376,
-  a worthless removal processed 2026-11-23, which blocked all 13 held names. That is why both
-  books' gate read BLOCKING every session. The rule is narrow: a row naming a symbol is judged
-  as before, a row with a CUSIP keeps the CUSIP logic below, a value in the missing field that
-  is not a ticker keeps the row unresolved, and a row whose dates or terms cannot be read stays
-  UNDATED and fail-closed, unlabelled. `quantt/session/tests/test_ca_names_nothing.py`; the
-  property test's (e).
+  row cannot be tied to any of our funds when all of these hold:
+  - every party field it is missing is present and null or "";
+  - no party symbol on it reads as a ticker;
+  - no key on the row or its legs that ends in `symbol`, `cusip`, `isin` or `name` holds a
+    value (`alpaca._CA_IDENTIFYING_ENDINGS`);
+  - its id is usable and its dates and terms can be read.
+
+  The reader marks such a row `names_nothing` (`alpaca._ca_names_nothing`). The gate judges it
+  on no window and lists it under `corporate_actions.unresolved` with the label, blocking
+  nothing. Data QA (Q7) lists it too, labelled, at level INFO, never the day's FLAG (team
+  lead, "Show them as INFO").
+
+  Until this ruling such a row was treated as each of the gate's names. The core's read for
+  2026-11-24 held one, 3d567376, a worthless removal processed 2026-11-23, which blocked all
+  13 held names. That is why both books' gate read BLOCKING every session.
+
+  The rule is narrow. A row naming a symbol is judged as before, and a row with a CUSIP keeps
+  the CUSIP logic below. A value in the missing field that is not a ticker keeps the row
+  unresolved. A row whose dates or terms cannot be read stays UNDATED and fail-closed, and so
+  does one with an unusable id; neither is labelled.
+
+  *Tightened 2026-11-25 (reviewer of dcb447f):* dcb447f also labelled four other rows, each
+  CLEAR under `halt`: a row whose party field was absent altogether, one with a ticker under
+  a key the reader does not parse (`underlying_symbol`), one with an `isin`, and one with a
+  malformed id. Each now blocks as before. Tests: `quantt/session/tests/test_ca_names_nothing.py`
+  and the property test's case (e).
 - **A bond by its ISIN** (team lead, 2026-11-08, "Start the fix"). A party field
   holding a bond's ISIN (ISO 6166 check digit, US, its CUSIP part equal to the
   row's own CUSIP field, an alphabetic issue code) is a bond, not a missing
@@ -1416,9 +1454,9 @@ means off, and the session runs exactly as before):
   on is a reviewed edit of that key, and so is the revert (delete the `data` block).
   *Not used:* the team lead ruled against a hold on 2026-11-19 ("no stale-NAV hold gate").
 - `wait` (team lead, 2026-11-24; both books from the release after 2026-11-27): a repeat
-  not verified as genuine defers the decide, and from the final check the decide goes ahead
-  on the panel as it is, with no replacement and no hold ("As built (2026-11-24)"). The
-  core's setting was `report` until then.
+  defers the decide on the evening slots, and from 06:00, the first morning slot, the decide
+  goes ahead on the panel as it is, with no replacement and no hold. No CEFConnect is read, so
+  trigger 2 is off ("As built (2026-11-24)"). The core's setting was `report` until then.
 
 **Records (H14).** These are measured at run time and never keyed on a document.
 

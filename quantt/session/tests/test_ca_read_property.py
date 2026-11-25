@@ -22,12 +22,16 @@ Then, through `corp_actions.check` under `halt`:
       ca-ack's own read, with one raw row;
   (d) the unmodified rows read exactly as well-formed rows do;
   (e) a row that NAMES NOTHING once the value is in (team lead 2026-11-24, "Record,
-      don't block": no party symbol, no value in its party fields, no CUSIP
-      anywhere) is RECORDED under `unresolved`, labelled `names_nothing`, and
-      blocks nothing, held-fund row or not: with its only identifier gone it names
-      no fund. Until that ruling (b) required such a held-fund row to block; the
-      reference partial call carries no CUSIP, so its `symbol` set to None or ""
-      is the case (`_names_nothing`, written out here).
+      don't block": every party field present and null or "", no key ending in
+      symbol, cusip, isin or name holding a value, a usable id and readable dates)
+      is RECORDED under `unresolved`, labelled `names_nothing`, and blocks nothing,
+      held-fund row or not: with its only identifier gone it names no fund. Until
+      that ruling (b) required such a held-fund row to block; the reference partial
+      call carries no CUSIP, so its `symbol` set to None or "" is the case
+      (`_names_nothing`, written out here). The reviewer of dcb447f (2026-11-25)
+      found this oracle and the code alike reading an ABSENT party field as
+      "nothing"; both now require it present (test_ca_names_nothing.py has the
+      reviewer's cases).
 A value the field's rule ACCEPTS (a ticker such as "TBD" in a symbol field, any
 token in `id`) makes a well-formed row about something else; only (a) is
 asserted for it. The rules are written out here, independently of the code's.
@@ -88,27 +92,36 @@ def _is_cusip(v):
     return isinstance(v, str) and v != "" and v == v.strip() and v.isprintable()
 
 
+IDENTIFYING = ("symbol", "cusip", "isin", "name")      # key endings that name a security
+
+
 def _names_nothing(kind, r):
     """The 2026-11-24 rule, written out independently of `alpaca._ca_names_nothing`: an
-    object row whose every party field of its type is absent, None or "", with no
-    reorganization leg naming anything, and no `*cusip` field or leg CUSIP holding a value;
-    and its dates readable, because a row whose dates cannot be read stays fail-closed (the
-    UNDATED rule, which the ruling leaves as it was: the whole-row `{}` is such a row)."""
+    object row whose every REQUIRED party field is PRESENT and None or "" (an optional one
+    may be absent), with every reorganization leg an object whose `symbol` is present and
+    None or ""; no key on the row or a leg ending in symbol, cusip, isin or name holding a
+    value; a usable id (one token); and its dates readable, because a row whose dates
+    cannot be read stays fail-closed (the UNDATED rule, which the ruling leaves as it was:
+    the whole-row `{}` is such a row)."""
     if not isinstance(r, dict):
         return False
     date_field = al.CORPORATE_ACTION_TYPES[kind][1]
     if not (_is_date(r.get(date_field)) and _is_date(r.get("process_date"))):
         return False
-    if any(r.get(f) not in (None, "") for f, _, _ in al.CORPORATE_ACTION_TYPES[kind][2]):
+    rid = r.get("id")
+    if not (isinstance(rid, str) and rid and not any(c.isspace() for c in rid)):
         return False
-    if any(k.endswith("cusip") and v not in (None, "") for k, v in r.items()):
-        return False
+    for f, _, req in al.CORPORATE_ACTION_TYPES[kind][2]:
+        if (req and f not in r) or r.get(f) not in (None, ""):
+            return False
     legs = r.get("stock_movements")
-    if legs is None:
-        return True
-    return isinstance(legs, list) and all(
-        isinstance(m, dict) and m.get("symbol") in (None, "") and m.get("cusip") in (None, "")
-        for m in legs)
+    if legs is not None and not (isinstance(legs, list) and all(
+            isinstance(m, dict) and "symbol" in m and m["symbol"] in (None, "") for m in legs)):
+        return False
+    for holder in [r] + list(legs or []):
+        if any(k.lower().endswith(IDENTIFYING) and v not in (None, "") for k, v in holder.items()):
+            return False
+    return True
 
 
 def accepted(kind, field, value, row):

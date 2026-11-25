@@ -287,7 +287,8 @@ def test_the_runner_reads_a_spec_on_another_panel_from_that_panel(tmp_path, monk
     Under `wait` (the core's since 2026-11-24, team lead) the gate reads no
     CEFConnect and writes nothing, so it runs on the sleeve's own NAV file, and
     on any file but the core's with NO reader: CEFConnect is never asked about
-    a name off the core's panel (run.stale_nav_reads_cefconnect)."""
+    a name off the core's panel. Since the team lead's "Stop reading it" (2026-11-24) no
+    `wait` gate has a reader on any book (run.stale_nav_reads_cefconnect)."""
     from quantt.broker import alpaca
     from src.deploy.sleeves import cef_discount as cefmod
     monkeypatch.setattr(cefmod, "REPO", tmp_path)          # data/cef_c4 surely absent
