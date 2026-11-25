@@ -37,7 +37,11 @@ its collector has written the file, its section reads UNMEASURED and the combine
 other two, naming it as left out. Once it has, the combined line sums all three over the sessions
 all of them share, so it restarts on the events account's first official session, and says so
 (team lead, 2026-11-25, "All three only"); the core and C4 record before that date is in each
-book's own section.
+book's own section. Its section also carries the newest verdict its VERIFY printed: the last line
+of `<state>/events/logs/verify.out.log` shaped `<date> <WORD> events <reason>`, the word as
+written. PASS or FAIL today; WATCH once the runner reads a day whose buying-power fit sent under
+half its opening notional as WATCH (team lead, 2026-11-25: "so it shows on the morning page").
+WATCH is never shown as PASS. Only that one line leaves the VM (`grep | tail` there).
 
 WHAT "COMBINED" MEANS. The sum of the accounts' official equity on each common session, and
 its change. The accounts are separate paper accounts with separate limits; there is no
@@ -63,6 +67,9 @@ from ops import prod_state as ps
 
 BOOKS = ("cef", "c4")
 EOD_ONLY_BOOKS = ("events",)        # official history only; no risk report (docstring, THE EVENTS ACCOUNT)
+VERIFY_LOG = "logs/verify.out.log"  # the events VERIFY unit's stdout (install_events_vm.sh)
+# A verdict line as the events VERIFY prints it: `<date> <WORD> <book> <reason>` (quantt/sleeves/run.py).
+VERDICT_LINE = re.compile(r"(\d{4}-\d{2}-\d{2}) (PASS|WATCH|FAIL) (\S+) (.*)")
 STATE_ROOT = "/home/quantt/quantt_state"
 SHADOW_SCOREBOARD = "/home/quantt-shadow/shadow_state/SCOREBOARD.md"
 EOD_COLUMNS = ("date", "equity", "change_usd", "read_at_utc")
@@ -74,6 +81,7 @@ BEGIN, END, MISSING, DONE = "@@BEGIN ", "@@END ", "@@MISSING ", "@@DONE"
 REMOTE_SCRIPT = "\n".join(
     [f"""emit() {{ if sudo test -r "$2"; then echo "{BEGIN}$1"; sudo cat "$2"; echo; echo "{END}$1"; else echo "{MISSING}$1 $2"; fi; }}"""]
     + [f"emit eod_{b} {STATE_ROOT}/{b}/eod_equity.csv" for b in EOD_ONLY_BOOKS]
+    + [f"""if sudo test -r {STATE_ROOT}/{b}/{VERIFY_LOG}; then echo "{BEGIN}verify_{b}"; sudo cat {STATE_ROOT}/{b}/{VERIFY_LOG} | grep -E '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}} (PASS|WATCH|FAIL) {b} ' | tail -n 1; echo; echo "{END}verify_{b}"; else echo "{MISSING}verify_{b} {STATE_ROOT}/{b}/{VERIFY_LOG}"; fi""" for b in EOD_ONLY_BOOKS]
     + [f"""emit eod_{b} {STATE_ROOT}/{b}/eod_equity.csv
 r=$(sudo ls -1 {STATE_ROOT}/{b}/reports/risk 2>/dev/null | grep '\\.json$' | sort | tail -1)
 if [ -n "$r" ]; then emit risk_{b} {STATE_ROOT}/{b}/reports/risk/$r; else echo "{MISSING}risk_{b} {STATE_ROOT}/{b}/reports/risk/*.json"; fi"""
@@ -196,6 +204,24 @@ def book_reading(book: str, got: dict, missing: dict, risk_report: bool = True) 
     return out
 
 
+def verdict_reading(out: dict, got: dict, missing: dict) -> dict:
+    """The newest verdict line of an EOD_ONLY account's VERIFY into `out["verify"]` (date, word,
+    reason), or an UNMEASURED line naming why. The word is kept as written: PASS, WATCH or FAIL."""
+    book, key = out["book"], f"verify_{out['book']}"
+    if key not in got:
+        out["unmeasured"].append(f"verify: {missing.get(key, key)} could not be read")
+        return out
+    line = got[key].strip()
+    m = VERDICT_LINE.fullmatch(line)
+    if not line:
+        out["unmeasured"].append(f"verify: no verdict line in {STATE_ROOT}/{book}/{VERIFY_LOG} yet")
+    elif not m or m.group(3) != book:
+        out["unmeasured"].append(f"verify: the newest verdict line is not `<date> <WORD> {book} ...`: {line[:120]!r}")
+    else:
+        out["verify"] = {"date": m.group(1), "word": m.group(2), "reason": m.group(4)}
+    return out
+
+
 def combined(books: list) -> dict:
     """The accounts summed over the sessions every measured account has an official row for."""
     have = [b for b in books if "_rows" in b]
@@ -250,7 +276,8 @@ def shadow_table(text: str) -> dict:
 def build(raw: str) -> dict:
     got, missing = sections(raw)
     books = ([book_reading(b, got, missing) for b in BOOKS]
-             + [book_reading(b, got, missing, risk_report=False) for b in EOD_ONLY_BOOKS])
+             + [verdict_reading(book_reading(b, got, missing, risk_report=False), got, missing)
+                for b in EOD_ONLY_BOOKS])
     page = {"books": books, "combined": combined(books)}
     if "shadow" in got:
         try:
@@ -303,6 +330,9 @@ def render(page: dict) -> str:
             out.append(f"- Official: equity ${o['equity']:,.2f} at the {o['last']} close, that session {_usd(o['day_change'])}, "
                        f"to date {_usd(o['to_date'])} over {o['sessions']} session(s) since {o['first']}")
             out.append(f"- Drawdown {o['drawdown']:.2%} from the high-water mark ${o['hwm']:,.2f} ({o['hwm_date']})")
+        v = b.get("verify")
+        if v:
+            out.append(f"- Last VERIFY {v['date']}: **{v['word']}** ({v['reason'][:160]})")
         r = b.get("risk")
         if r:
             out.append(f"- Risk report as-of {r['asof']} (written {r['generated_at']}, spec {r['spec_id']}): severity **{r['severity']}**")

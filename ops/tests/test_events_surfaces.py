@@ -43,7 +43,7 @@ BASE = "f1003a8"                      # origin/main when events-pnl-of-record wa
 VERIFY_SUM = json.dumps({"dir": "2026-11-24", "session_date": "2026-11-24", "ok": True,
                          "reason": "9 symbol(s) filled; ledger booked to 2026-11-24",
                          "read_at": "2026-11-24T17:35:04-05:00", "equity": 100010.0,
-                         "last_equity": 100000.0, "change_usd": 10.0})
+                         "last_equity": 100000.0, "change_usd": 10.0, "n_fails": 0, "watch": None})
 EV_PLAN = json.dumps({"session_date": "2026-11-25", "status": "decided", "orders": 12, "sent": False,
                       "preflight": None, "shock_usd": None})
 EV_EOD = [["2026-11-19", "100000.0", ""], ["2026-11-20", "100000.0", "0.00"],
@@ -353,6 +353,150 @@ def test_without_its_history_the_events_account_is_named_and_left_out_of_the_com
     text = dp.render(page)
     assert "- NOTE: events has no readable official history (its section says why); the combined line leaves it out" in text
     assert "- UNMEASURED: official P&L: /home/quantt/quantt_state/events/eod_equity.csv could not be read" in text
+
+
+# ------------------------------------------- the events VERIFY word: PASS, WATCH or FAIL --
+# Team lead, 2026-11-25: a day whose buying-power fit kept less than half the opening notional reads
+# WATCH, "so it shows on the morning page". The runner branch (runner-rulings-20261124, a815f31)
+# prints `<date> WATCH events <reason>`, exit 0, `ok` true and a `watch` list in verify.json. Before
+# it merges the word is PASS or FAIL only. Both must read right, and WATCH is never shown as PASS.
+
+WATCH_ITEM = "WATCH: the buying-power fit sent 31.2% of the opening notional, under 50% (team lead 2026-11-25)"
+
+
+def summary(ok=True, watch=None, n_fails=0, reason="205 symbol(s) filled; ledger booked to 2026-11-25"):
+    return json.dumps({"dir": "2026-11-25", "session_date": "2026-11-25", "ok": ok, "reason": reason,
+                       "read_at": "2026-11-25T17:35:04-05:00", "equity": 100010.0, "last_equity": 100000.0,
+                       "change_usd": 10.0, "n_fails": n_fails, "watch": watch})
+
+
+@pytest.mark.parametrize("ok, watch, n_fails, word", [
+    (True, None, 0, "PASS"),                 # today's runner: no `watch` key
+    (False, None, 2, "FAIL"),
+    (True, [], 0, "PASS"),                   # the runner branch: a fit ran and kept half or more
+    (True, [WATCH_ITEM], 0, "WATCH"),
+    (False, [WATCH_ITEM], 1, "FAIL"),        # FAIL outranks WATCH
+])
+def test_orient_shows_the_events_verdict_word_as_verify_wrote_it(ssh_config, ok, watch, n_fails, word):
+    reason = (WATCH_ITEM + " | 205 symbol(s) filled") if word == "WATCH" else "205 symbol(s) filled"
+    b = ps.vm(ssh_config=ssh_config, run=vm_run(full_reply(verify=summary(ok, watch, n_fails, reason))))["books"]["events"]
+    v = b["verify_last"]["value"]
+    assert (v["date"], v["verdict"]) == ("2026-11-25", word)
+    assert v["line"].startswith(f"2026-11-25 {word} events ")
+    lines = []
+    ps._render_events_book(lambda label, value="": lines.append(f"{label} {value}"), b, "VM book events")
+    verdict = next(ln for ln in lines if ln.startswith("  last verdict"))
+    assert f"2026-11-25 {word} events" in verdict and (word == "PASS" or " PASS " not in verdict)
+    # The items verify.json holds are listed whatever the word: under a FAIL they stay beside it.
+    assert [ln for ln in lines if ln.startswith("  watch")] == ([f"  watch {WATCH_ITEM}"] if watch else [])
+
+
+def test_the_events_word_is_the_runners_own_rule():
+    """quantt/sleeves/run.py `_verdict` once the runner branch is merged; before it, the runner
+    prints PASS when `ok` and FAIL otherwise, and writes no `watch`."""
+    from quantt.sleeves import run as ev_run
+    for ok in (True, False):
+        for watch in (None, [], [WATCH_ITEM]):
+            mine = ps.events_verdict_word({"ok": ok, "watch": watch, "n_fails": 0 if ok else 1})
+            if hasattr(ev_run, "_verdict"):
+                assert mine == ev_run._verdict(ok, watch), (ok, watch)
+            elif not watch:
+                assert mine == ("PASS" if ok else "FAIL"), (ok, watch)
+            else:
+                assert mine == ("WATCH" if ok else "FAIL")
+
+
+@pytest.mark.parametrize("bad, why", [
+    (summary(ok=True, n_fails=2), "`ok` is true beside 2 fail(s)"),
+    (summary(watch="WATCH"), "`watch` is str, not a list"),
+    (json.dumps({"ok": True, "session_date": "2026-11-25"}), "no count of `fails`"),
+])
+def test_a_verify_record_that_contradicts_itself_is_unmeasured_never_a_word(ssh_config, bad, why):
+    b = ps.vm(ssh_config=ssh_config, run=vm_run(full_reply(verify=bad)))["books"]["events"]
+    assert ps.UNMEASURED in b["verify_last"] and why in b["verify_last"][ps.UNMEASURED]
+
+
+def test_the_real_verify_summary_carries_watch_as_the_runner_branch_writes_it(tmp_path):
+    st = tmp_path / "events"
+    (st / "2026-11-25").mkdir(parents=True)
+    (st / "2026-11-25" / "verify.json").write_text(json.dumps({
+        "session_date": "2026-11-25", "book": "events", "ok": True, "reason": WATCH_ITEM + " | booked",
+        "fails": [], "problems": [], "watch": [WATCH_ITEM], "positions_after": {"ZZQQ": 5},
+        "equity": {"equity": 100010.0, "last_equity": 100000.0, "change_usd": 10.0}}))
+    ver = subprocess.run([sys.executable, "-I", "-c", ps._EVENTS_VERIFY_PY, str(st)],
+                         capture_output=True, text=True, timeout=30)
+    s = json.loads(ver.stdout)
+    assert (s["n_fails"], s["watch"]) == (0, [WATCH_ITEM]) and ps.events_verdict_word(s) == "WATCH"
+    assert "ZZQQ" not in ver.stdout
+
+
+def test_the_runner_prints_its_verdict_in_the_shape_the_daily_page_reads():
+    """daily_page reads `<date> <WORD> <book> <reason>` from the log; every verdict print of the
+    events VERIFY has that shape (a word expression or PASS, then the book)."""
+    import re as _re
+    src = (REPO / "quantt" / "sleeves" / "run.py").read_text()
+    prints = _re.findall(r'print\(f"\{F\} (\{[^}]*\}|PASS) \{cfg\.book\} ', src)
+    assert len(prints) >= 3, prints
+
+
+def _page(verdict_line=None, missing_log=False):
+    parts = full(eod_events=eod(EV))
+    if verdict_line is not None:
+        parts["verify_events"] = verdict_line
+    miss = {"verify_events": "/home/quantt/quantt_state/events/logs/verify.out.log"} if missing_log else None
+    return dp.build(reply(parts, missing=miss))
+
+
+@pytest.mark.parametrize("line, word", [
+    ("2026-01-07 PASS events 9 symbol(s) filled, 9 booking(s) (0 crossed inside the account); ledger booked to 2026-01-07", "PASS"),
+    ("2026-01-07 FAIL events CCC holds ['CCC'] with no close on 2026-01-07 | ledger booked", "FAIL"),
+    (f"2026-01-07 WATCH events {WATCH_ITEM} | 205 symbol(s) filled", "WATCH"),
+])
+def test_the_daily_page_shows_the_events_verdict_word_as_written(line, word):
+    page = _page(line)
+    ev = page["books"][2]
+    assert ev["verify"]["word"] == word and ev["verify"]["date"] == "2026-01-07"
+    text = dp.render(page)
+    shown = next(ln for ln in text.splitlines() if ln.startswith("- Last VERIFY"))
+    assert shown.startswith(f"- Last VERIFY 2026-01-07: **{word}** (")
+    if word == "WATCH":
+        assert "PASS" not in shown and "31.2% of the opening notional" in shown
+
+
+@pytest.mark.parametrize("kw, why", [
+    ({"verdict_line": ""}, "verify: no verdict line in /home/quantt/quantt_state/events/logs/verify.out.log yet"),
+    ({"missing_log": True}, "verify: /home/quantt/quantt_state/events/logs/verify.out.log could not be read"),
+    ({"verdict_line": "2026-01-07 OK events fine"}, "verify: the newest verdict line is not"),
+    ({"verdict_line": "2026-01-07 PASS cef traded"}, "verify: the newest verdict line is not"),
+])
+def test_no_readable_events_verdict_is_unmeasured_and_named(kw, why):
+    ev = _page(**kw)["books"][2]
+    assert "verify" not in ev and any(u.startswith(why) for u in ev["unmeasured"]), ev["unmeasured"]
+
+
+def test_the_real_remote_line_ships_only_the_newest_verdict_line(tmp_path):
+    """The daily page's own line for the events verdict, run under sh against a log in the runner's
+    output: verdict lines, a REFUSED run and a traceback that ends in an empty line. `sudo` is a fake
+    that runs its arguments; the state root is moved under tmp_path."""
+    import os
+    log = tmp_path / "quantt_state" / "events" / "logs" / "verify.out.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("2026-11-23 PASS events 46 symbol(s) filled\n"
+                   f"2026-11-24 WATCH events {WATCH_ITEM} | 205 symbol(s) filled\n"
+                   "REFUSED verify: Refused: not verifiable now\n"
+                   "FAIL verify: ValueError: x\nTraceback (most recent call last):\n  File x\nValueError: x\n\n")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
+    (bin_ / "sudo").chmod(0o755)
+    line = next(ln for ln in dp.REMOTE_SCRIPT.splitlines() if "verify_events" in ln)
+    line = line.replace(dp.STATE_ROOT, str(tmp_path / "quantt_state"))
+    r = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=30,
+                       env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"})
+    got, missing = dp.sections(r.stdout)
+    assert got == {"verify_events": f"2026-11-24 WATCH events {WATCH_ITEM} | 205 symbol(s) filled"} and not missing
+    ev = dp.verdict_reading({"book": "events", "unmeasured": []}, got, missing)
+    assert ev["verify"]["word"] == "WATCH"
 
 
 # ------------------------------------------- NO-OP: the core and C4 unchanged since f1003a8 --

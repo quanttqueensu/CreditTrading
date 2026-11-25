@@ -830,10 +830,13 @@ if not ds:
 else:
     v = json.load(open(os.path.join(s, ds[-1], 'verify.json')))
     e = v.get('equity') or {}
+    w = v.get('watch')
     print(json.dumps({'dir': ds[-1], 'session_date': v.get('session_date'), 'ok': v.get('ok'),
                       'reason': str(v.get('reason'))[:150], 'read_at': v.get('read_at'),
                       'equity': e.get('equity'), 'last_equity': e.get('last_equity'),
-                      'change_usd': e.get('change_usd')}, separators=(',', ':')))
+                      'change_usd': e.get('change_usd'), 'n_fails': len(v.get('fails') or []),
+                      'watch': [str(x)[:150] for x in w] if isinstance(w, list) else w},
+                     separators=(',', ':')))
 """
 assert not set(_EVENTS_VERIFY_PY) & set('$`"\\'), "the verify summary must survive double quotes"
 _EVENTS_PNL_PY = (inspect.getsource(pnl_tails)
@@ -870,6 +873,26 @@ VM_BOOK_READS = OTHER_VM_BOOKS + (EVENTS_BOOK,)
 def vm_script(books: tuple = VM_BOOK_READS) -> str:
     return REMOTE_SCRIPT + "".join(EVENTS_SCRIPT if b == EVENTS_BOOK else remote_script(b, prefix=f"{b}.")
                                    for b in books)
+
+
+def events_verdict_word(r: dict) -> str:
+    """The word the events VERIFY printed for a verify.json summary: FAIL when `ok` is false,
+    else WATCH when its `watch` list holds an item, else PASS. That is quantt/sleeves/run.py
+    `_verdict` (team lead 2026-11-25, "Flag as WATCH under 50% kept": a day the buying-power fit
+    sent under half its opening notional reads WATCH, ok stays true, exit 0; runner branch
+    a815f31). Before that branch the runner writes no `watch` and prints PASS or FAIL on `ok`
+    alone, which is the same rule. WATCH is never read as PASS. Raises ValueError for a record
+    that contradicts itself (`ok` true beside a fail) or a `watch` that is not a list."""
+    ok, watch, n_fails = r.get("ok"), r.get("watch"), r.get("n_fails")
+    if not isinstance(ok, bool):
+        raise ValueError("no boolean `ok`")
+    if watch is not None and not isinstance(watch, list):
+        raise ValueError(f"`watch` is {type(watch).__name__}, not a list")
+    if isinstance(n_fails, bool) or not isinstance(n_fails, int):
+        raise ValueError("no count of `fails`")
+    if ok and n_fails:
+        raise ValueError(f"`ok` is true beside {n_fails} fail(s)")
+    return "FAIL" if not ok else ("WATCH" if watch else "PASS")
 
 
 def events_pnl_readings(raw, where: str) -> dict:
@@ -946,15 +969,19 @@ def _events_from_readings(got: dict, alias: str) -> dict:
     elif rc == 0 and v:
         try:
             r = json.loads(v)
-            if not isinstance(r, dict) or not isinstance(r.get("ok"), bool):
-                raise ValueError("no boolean `ok`")
+            if not isinstance(r, dict):
+                raise ValueError("not an object")
+            word = events_verdict_word(r)
         except ValueError as e:
             out["verify_last"] = out["equity"] = _unm(f"the newest verify.json summary is not "
                                                       f"readable ({e}): {scrub(v)[:120]}")
         else:
             date = r.get("session_date")
-            out["verify_last"] = _val(verdict_line(
-                f"{date} {'PASS' if r['ok'] else 'FAIL'} {EVENTS_BOOK} {r.get('reason')}"))
+            # Built here, not through verdict_line: that is the core's reader, and its pattern
+            # knows PASS and FAIL only, the core's verify's words.
+            out["verify_last"] = _val({"date": date, "verdict": word,
+                                       "line": f"{date} {word} {EVENTS_BOOK} {r.get('reason')}",
+                                       "watch": r.get("watch") or []})
             eq = r.get("equity")
             out["equity"] = (_absent(f"the newest verify.json ({r.get('dir')}) holds no account reading")
                              if eq is None else
@@ -1592,6 +1619,8 @@ def _render_events_book(p, v: dict, label: str) -> None:
             p(f"    {what}", show(r))
     p("  AUTO_ARMED", _bool_text(v.get("auto_armed"), f"{v['state_dir']}/AUTO_ARMED"))
     p("  last verdict", verify_text(v.get("verify_last")) + "  (newest verify.json)")
+    for item in ((v.get("verify_last") or {}).get("value") or {}).get("watch") or []:
+        p("  watch", item)
     p("  account after the close", equity_text(v.get("equity")))
     p("  P&L files", pnl_files_text(v.get("pnl"), EVENTS_PNL_SPEC))
     np_ = v.get("newest_plan")

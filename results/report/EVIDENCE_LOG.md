@@ -6206,3 +6206,18 @@ that adds it does not exist when it is written.
 - source: `ops/prod_state.py` @ `573a1a4`; `ops/daily_page.py` @ `573a1a4`; `.claude/hooks/book_state.py` @ `573a1a4`; `docs/SYSTEM.md` @ `573a1a4` (§5, the three events rows, and the changes and tests, are in the commit that carries this entry)
 - supports: §5
 - status: current. On branch `events-pnl-of-record`, committed locally, not pushed, not merged, installed nowhere. The `--eod-from 2026-11-20` value is written into docs/RUNBOOK.md 8.6 and quantt/sleeves/deploy/README.md for the weekend release
+
+### E-2026-11-25-63 · Method: the events VERIFY word, PASS, WATCH or FAIL, on the morning page and in orient, as VERIFY wrote it
+- kind: method
+- era: ALPACA
+- date: 2026-11-25
+- figures:
+  - the ruling it serves, relayed in the session on 2026-11-25: a day whose events buying-power fit keeps less than half the opening notional reads WATCH, "so it shows on the morning page"; the runner prints `<date> WATCH events <reason>`, exit 0, `ok` true and a `watch` list in verify.json (`quantt/sleeves/run.py` @ `a815f31`, branch `runner-rulings-20261124`, not merged) [S]
+  - `ops.daily_page` now carries the events account's newest verdict line, read on the VM as the last `<date> <PASS|WATCH|FAIL> events` line of `logs/verify.out.log` (`sudo cat | grep | tail`, one line leaves the VM), and shows the word as written, in bold, with its reason; no line, a missing log or a malformed line is UNMEASURED and named [V]
+  - `ops.prod_state` (orient PROD) derives the word from the newest verify.json by the runner's own rule (FAIL if not `ok`, else WATCH if `watch` holds an item, else PASS) and lists the watch items; a record with `ok` true beside a fail, or a `watch` that is not a list, is UNMEASURED; the rule agrees with `a815f31`'s `_verdict` on all six combinations, checked by executing that function from the branch's file [V]
+  - before the runner branch is merged the word is PASS or FAIL and both surfaces show it unchanged; the WATCH case showed PASS on cd71c05 and that test fails there, as do the new daily-page, record and real-line tests [V]
+  - the core's and C4's no-op proofs against f1003a8 (prod_state, orient, daily_page) still pass [V]
+  - `python3 -m pytest`: exit 0; `python3 -m ops.doc_audit --check`: 0 DRIFT [V]
+- source: `ops/daily_page.py` @ `cd71c05`; `ops/prod_state.py` @ `cd71c05`; `quantt/sleeves/run.py` @ `a815f31` (the changes and tests are in the commit that carries this entry)
+- supports: §5
+- status: current. On branch `events-pnl-of-record`, committed locally, not pushed, not merged, installed nowhere. Not done here: the public site's exporter reads `ok` only and shows a WATCH day as PASS (noted on `a815f31`)

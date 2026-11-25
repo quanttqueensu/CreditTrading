@@ -1225,7 +1225,14 @@ changes: no runner, gate, plan or send is touched.
   first plan read $100,000 that day, and nothing traded before it). The SessionStart banner's
   3-second call leaves the events reads out (`books=OTHER_VM_BOOKS`; it prints no per-book line);
   orient keeps them. Each events timer's is-enabled is read on its own, so a timer not yet
-  installed reads "not installed yet" and hides nothing else. The public site needed no change: its exporter
+  installed reads "not installed yet" and hides nothing else. The events verdict is shown as
+  VERIFY wrote it, PASS, WATCH or FAIL, never WATCH as PASS (team lead, 2026-11-25: a day whose
+  buying-power fit kept under half the opening notional reads WATCH "so it shows on the morning
+  page"; the runner side is on `runner-rulings-20261124`): orient from the newest verify.json by
+  the runner's own rule (`prod_state.events_verdict_word`, FAIL if not `ok`, else WATCH if
+  `watch` holds an item, else PASS), with the watch items listed; the daily page from the last
+  `<date> <WORD> events` line of `logs/verify.out.log`, the only line that leaves the VM. Both read
+  PASS and FAIL before that branch is merged and WATCH after it. The public site needed no change: its exporter
   reads every book's eod_equity.csv by one function and the portfolio prefers an official
   history, so the Event Book switches from its after-close readings when the file appears
   (`dashboard/tests/test_events_official.py`).
