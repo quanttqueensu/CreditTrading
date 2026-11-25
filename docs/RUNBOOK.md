@@ -902,7 +902,11 @@ for, and below them the shadow scoreboard's table (SIMULATED). A file it cannot 
 UNMEASURED for that book only; an account a session behind is named and the combined line
 stops there. It holds no limit of its own and there is no combined risk budget (team lead,
 2026-11-18), so the combined drawdown is for information. Added 2026-11-19 (team lead: "P&L
-and risk by book, one page").
+and risk by book, one page"). From the release after 2026-11-25 the events account is the
+third account: its official history only (no risk report is built for it, ROADMAP 7.4), the
+combined line over the sessions all the accounts have, and the events account named as left
+out of it until its collector has written `eod_equity.csv` (docs/RUNNER.md "As built
+(2026-11-25)").
 
 **Tonight's plan:** `python3 -m ops.orient` PROD prints the VM's `newest plan`:
 its date, status, order count, whether it was sent, and its evening pre-flight.

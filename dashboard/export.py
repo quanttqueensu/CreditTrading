@@ -22,9 +22,11 @@ WHAT EACH BOOK'S RECORDS ARE (read by header name, never by position):
     `reports/risk/<date>.json` is the nightly risk report (scripts/ops/risk_daily.py).
   * the event book `events` (quantt/sleeves): the newest day directory with a
     `verify.json`, and `sleeve_scores.csv`, the per-strategy P&L booked by its ledger.
-    It has no collector yet, so no end-of-day history: its official reading is absent until
-    an `eod_equity.csv` appears, and the session's after-close equity snapshot is shown,
-    labelled as a snapshot.
+    Its `eod_equity.csv` is written by the collector's eod_equity step from the release after
+    2026-11-25 (quantt-events-collect, docs/ROADMAP.md 7.3) and read by `official` like every
+    book's. Until that file exists its official reading is absent and its after-close equity
+    readings are its daily record, labelled as such; once it exists the portfolio takes the
+    official history (dashboard/tests/test_events_official.py).
   * the shadow books: the shadow runner's SCOREBOARD.md. Every figure there is SIMULATED.
 
 NO FALLBACKS (CLAUDE.md). A file that is missing or does not parse becomes

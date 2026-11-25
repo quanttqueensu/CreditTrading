@@ -16,6 +16,12 @@ events book". The books, their capital and every limit are in the release-tagged
 - **VERIFY** reconciles the orders and fills, books them into `ledger.json` (which sleeve owns
   which shares) and appends one score row per sleeve.
 
+Beside them, from the release after 2026-11-25 (docs/ROADMAP.md 7.3), **COLLECT** writes the
+account's P&L of record: Alpaca's end-of-day equity history into `<state>/eod_equity.csv`, by
+the collector's own `eod_equity` step (`python -m quantt.collect --book events`), exactly as for
+the core and C4. It reads the account and sends nothing (docs/RUNNER.md, "As built
+(2026-11-25)").
+
 It runs as user `quantt` from the **prod clone at its release tag**. The shadow clone supplies
 decision files only.
 
@@ -35,7 +41,10 @@ decision files only.
 ## Install
 
 Outside 12:30–13:00 and 15:30–16:00 New York, on the VM:
-`sudo sh /home/quantt/prod/quantt-alpaca/quantt/sleeves/deploy/install_events_vm.sh --vault <vault-name>`
+`sudo sh /home/quantt/prod/quantt-alpaca/quantt/sleeves/deploy/install_events_vm.sh --vault <vault-name> --eod-from YYYY-MM-DD`
+(add `--keep-state` once the book has a ledger). `--eod-from` is required since 2026-11-25: the date the events
+paper account was first funded, the team lead's to state. Alpaca returns equity 0 for days before funding and
+the collector drops them, so a date on or before funding gives the same file; a later one cuts real rows.
 
 What it does, in order. It stops at the first check that fails and prints why.
 
@@ -48,8 +57,9 @@ What it does, in order. It stops at the first check that fails and prints why.
    pass-through only on the directories above. Then tests it as `quantt` (can read, cannot
    write, cannot list the shadow state) and as `quantt-shadow` (cannot reach the events state).
 5. Creates `/home/quantt/quantt_state/events` (0700).
-6. Writes `quantt-events-secret.service` and a service and timer each for plan, send and
-   verify, all with `DRY_RUN=1`, and enables the timers.
+6. Checks `--eod-from` with the collector's own parser at the tag, then writes
+   `quantt-events-secret.service` and a service and timer each for plan, send, verify and
+   collect, all with `DRY_RUN=1`, and enables the timers.
 7. Prints the timers and the next steps.
 
 Re-running is safe and **sets DRY_RUN back to 1**. It touches nothing of the core book's or
@@ -64,6 +74,7 @@ installer afterwards**: its `chmod 700` on the shadow state masks the ACL, and P
 | PLAN | 09:45, then every 30 minutes to 12:15, and 15:20 | A decision counts only if written before 09:30, so the first run is the plan; later runs retry a failure and may re-size it. |
 | SEND | 15:41, 15:46 (12:41, 12:46 on a 13:00 close) | A send needs 3 s an order plus 42 s before the window ends. |
 | VERIFY | 17:35 | |
+| COLLECT | :20 and :50 from 17:20 to 08:50, every day | Alpaca's end-of-day point for the session: stamped 17:00 after a 13:00 close and 20:00 after a 16:00 one, published about 03:10–03:40 on the nights measured. It exits 5 (a failed unit) on every slot until the point lands, as the core's collector does; then it idles. None of its slots is in the trading day. |
 
 The 12:41 and 12:46 sends on a normal day are before the window: they write nothing and exit
 5 IDLE. Expected REFUSED lines: the 15:46 send after the 15:41 one has started, and the 15:20

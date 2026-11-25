@@ -73,6 +73,12 @@ prod machine's `eod_equity.csv` (last sessions, cumulative since funding,
 high-water mark and drawdown, realised vol beside the spec's vol target), and
 the snapshot, auction-marked and distribution-adjusted scores beside it, each
 in its own labelled column and never blended into it (`pnl`).
+
+THE EVENTS ACCOUNT ADDED 2026-11-25 (docs/ROADMAP.md 7.2; team lead, "Build now,
+ship Saturday"). Its record is read by the same `official_pnl`, from its own
+eod_equity.csv, and its table by the same `pnl_table` with the columns its
+records have (`EVENTS_PNL_COLUMNS`: official, snapshot, ledger), under its own
+legend; like C4 it is its own account and never summed with another book.
 """
 from __future__ import annotations
 
@@ -257,6 +263,24 @@ PNL_LEGEND = (
     "in the closing auction (a live MOC order does; Alpaca paper runs no auction)",
     "each column is its own file's, never filled from another; all gross",
 )
+# The events book's table (2026-11-25, docs/ROADMAP.md 7.2): the columns its records have.
+# It has no auction-marked score, no distribution score and no close model: the events runner
+# marks at the daily-bar close (quantt/sleeves/run.py, PRICES) and keeps one score file, and
+# its per-session verdict is in verify.json, not in a score row. Its legend is printed under
+# its own block, because the core's legend names files the events book does not keep.
+EVENTS_PNL_COLUMNS = (
+    ("official", "official", None),
+    ("snapshot", "snapshot", ("book_scores", "equity_change")),
+    ("ledger", "ledger", ("book_scores", "day_change")),
+)
+EVENTS_PNL_LEGEND = (
+    "official = the events account's eod_equity.csv change_usd: Alpaca's end-of-day history, the "
+    "P&L of record, written by the collector's eod_equity step (quantt-events-collect)",
+    "snapshot = sleeve_scores.csv `_book` equity_change: equity - last_equity read by the events "
+    "verify at 17:35 New York; a reading after the close, never the record",
+    "ledger = sleeve_scores.csv `_book` day_change: the sum of the sleeves' ledger P&L marked at "
+    "each session's daily-bar close (not the auction print); the runner's attribution, not the record",
+)
 
 
 def _finite(text: str, what: str) -> float:
@@ -371,13 +395,15 @@ def official_pnl(reading: dict | None) -> dict:
             "sessions": sessions[-PNL_SHOWN_SESSIONS:]}
 
 
-def _by_date(reading: dict | None, col: str, file_key: str) -> tuple[dict, str | None, str | None]:
+def _by_date(reading: dict | None, col: str, file_key: str,
+             spec: dict | None = None) -> tuple[dict, str | None, str | None]:
     """({date: [values in file order]}, read-from date or None, gap text or None)
     for one column of one P&L file. When the file holds more rows than were
     carried, dates up to and including the first carried date may be only
-    partly read; they are reported as not read, never as "no row"."""
+    partly read; they are reported as not read, never as "no row". `spec` is
+    the book's file spec: prod_state.PNL_FILES (the core's, C4's) unless given."""
     from ops import prod_state
-    name, cols, _keep = prod_state.PNL_FILES[file_key]
+    name, cols, _keep = (prod_state.PNL_FILES if spec is None else spec)[file_key]
     if not isinstance(reading, dict):
         return {}, None, "UNMEASURED"
     if "absent" in reading:
@@ -415,18 +441,22 @@ def _cell(values: list, what: str, notes: list):
         return "BAD"
 
 
-def pnl_table(official: dict, files: dict) -> dict:
-    """The last sessions, one labelled column per series (`PNL_COLUMNS`).
+def pnl_table(official: dict, files: dict, columns: tuple = PNL_COLUMNS,
+              spec: dict | None = None, verdicts_from_scores: bool = True) -> dict:
+    """The last sessions, one labelled column per series (`PNL_COLUMNS`, or the
+    events book's `EVENTS_PNL_COLUMNS` with its file spec, 2026-11-25).
 
     The dates are the official series' last sessions when it is measured, so
     each row is a session of record; otherwise the last dates any score file
-    holds. A cell is only ever its own file's value for its own date."""
+    holds. A cell is only ever its own file's value for its own date. The
+    events book has no verdict column: its verdicts are in verify.json."""
     from ops import prod_state
+    spec = prod_state.PNL_FILES if spec is None else spec
     notes: list = []
     cols = {}
-    for key, _head, src in PNL_COLUMNS[1:]:
-        cols[key] = _by_date(files.get(src[0]), src[1], src[0])
-    verdicts = _by_date(files.get("scores"), "verdict", "scores")
+    for key, _head, src in columns[1:]:
+        cols[key] = _by_date(files.get(src[0]), src[1], src[0], spec)
+    verdicts = _by_date(files.get("scores"), "verdict", "scores") if verdicts_from_scores else None
     if "UNMEASURED" in official:
         dates = sorted({d for m, _p, _g in cols.values() for d in m})[-PNL_SHOWN_SESSIONS:]
         official_by_date = {}
@@ -436,22 +466,23 @@ def pnl_table(official: dict, files: dict) -> dict:
     rows = []
     for d in dates:
         row = {"date": d, "official": official_by_date.get(d, "UNMEASURED")}
-        for key, head, _src in PNL_COLUMNS[1:]:
+        for key, head, _src in columns[1:]:
             m, partial, gap = cols[key]
             row[key] = (gap if gap else "not read" if partial and d <= partial
                         else _cell(m.get(d, []), f"{d} {head}", notes))
-        vm, vpartial, vgap = verdicts
-        vs = list(dict.fromkeys(vm.get(d, [])))
-        row["verdict"] = (vgap if vgap else "not read" if vpartial and d <= vpartial
-                          else "/".join(vs) if vs else "no row")
+        if verdicts is not None:
+            vm, vpartial, vgap = verdicts
+            vs = list(dict.fromkeys(vm.get(d, [])))
+            row["verdict"] = (vgap if vgap else "not read" if vpartial and d <= vpartial
+                              else "/".join(vs) if vs else "no row")
         rows.append(row)
     sums = {}
-    for key, _head, _src in PNL_COLUMNS:
+    for key, _head, _src in columns:
         vals = [r[key] for r in rows]
         num = [v for v in vals if isinstance(v, float)]
         sums[key] = sum(num) if rows and len(num) == len(vals) else f"{len(num)} of {len(vals)}"
     # The score files' gaps; eod_equity.csv's is the official line's own.
-    gaps = [f"{name}: {g}" for k, (name, _c, _n) in prod_state.PNL_FILES.items()
+    gaps = [f"{name}: {g}" for k, (name, _c, _n) in spec.items()
             if k != "eod_equity" and (g := _reading_gap(files.get(k)))]
     return {"rows": rows, "sums": sums, "notes": notes, "file_gaps": gaps}
 
@@ -582,22 +613,37 @@ def _pnl_other_books(prod_sec: dict, prod_machine: str) -> dict:
 
     Only when the VM is prod. The other books have no laptop twin, and with the
     laptop as prod the VM's files are not the ledger this section prints.
+
+    The events book (2026-11-25, docs/ROADMAP.md 7.2): the same official figures from its
+    own eod_equity.csv through the same `official_pnl`, and a table of the columns its
+    records have (`EVENTS_PNL_COLUMNS`) with its own legend. No close model: it keeps no
+    auction-marked score.
     """
     if prod_machine != "vm":
         return {}
+    from ops import prod_state
     out = {}
     for name, b in (((prod_sec.get("machines") or {}).get("vm") or {}).get("books") or {}).items():
         files = b.get("pnl") if isinstance(b, dict) else None
+        events = isinstance(b, dict) and b.get("kind") == "sleeves"
+        extra = ({"columns": EVENTS_PNL_COLUMNS, "legend": EVENTS_PNL_LEGEND,
+                  "score_files": "sleeve_scores.csv (its _book rows)"} if events else {})
         if not isinstance(files, dict):
             why = (b or {}).get("UNMEASURED") or "PROD's reading of this book carries no P&L files"
             out[name] = {"book": name, "prod": "vm", "where": None,
                          "official": {"UNMEASURED": f"book {name}: {why}"},
-                         "table": {"rows": [], "sums": {}, "notes": [], "file_gaps": []}}
+                         "table": {"rows": [], "sums": {}, "notes": [], "file_gaps": []}, **extra}
             continue
         try:
             official = official_pnl(files.get("eod_equity"))
         except Unmeasured as exc:
             official = {"UNMEASURED": str(exc)}
+        if events:
+            out[name] = {"book": name, "prod": "vm", "where": files.get("where"), "official": official,
+                         "table": pnl_table(official, files, EVENTS_PNL_COLUMNS,
+                                            prod_state.EVENTS_PNL_SPEC, verdicts_from_scores=False),
+                         **extra}
+            continue
         out[name] = {"book": name, "prod": "vm", "where": files.get("where"),
                      "official": official, "table": pnl_table(official, files),
                      "close_model": close_model(files)}
@@ -908,7 +954,11 @@ def _render_pnl(sec: dict) -> None:
     """PNL's lines. The record first; the other three only as their own
     labelled columns, with a legend saying which file and column each is."""
     o = sec["official"]
-    if sec.get("book"):
+    cols = sec["columns"] if "columns" in sec else PNL_COLUMNS
+    if sec.get("book") and "columns" in sec:
+        _p(f"book {sec['book']}: official P&L", f"its own Alpaca account, same source as above, "
+           f"its own columns below; never summed with another book  [{sec['prod']}]")
+    elif sec.get("book"):
         _p(f"book {sec['book']}: official P&L", f"its own Alpaca account, same source and "
            f"columns as above; never summed with another book  [{sec['prod']}]")
     else:
@@ -961,23 +1011,27 @@ def _render_pnl(sec: dict) -> None:
                                 f"(scripts/cef/spec.py, {vt['spec_id']})")
 
     t = sec["table"]
+    score_files = sec["score_files"] if "score_files" in sec else "scores.csv or distribution_scores.csv"
+    verdict = "columns" not in sec          # the events book's verdicts are in verify.json
     if not t["rows"]:
-        _p("sessions", "none: no dated row in scores.csv or distribution_scores.csv"
+        _p("sessions", f"none: no dated row in {score_files}"
            if "UNMEASURED" in o else "none yet: no session after the first funded row")
     else:
         w = PNL_CELL_W
         _p(f"last {len(t['rows'])} session(s)",
-           f"{'date':<10}" + "".join(f"{h:>{w}}" for _k, h, _s in PNL_COLUMNS) + "  verdict")
+           f"{'date':<10}" + "".join(f"{h:>{w}}" for _k, h, _s in cols) + ("  verdict" if verdict else ""))
         for r in t["rows"]:
-            _p("", f"{r['date']:<10}" + "".join(f"{_cell_text(r[k]):>{w}}" for k, _h, _s in PNL_COLUMNS)
-               + f"  {r['verdict']}")
-        _p("", f"{'sum':<10}" + "".join(f"{_cell_text(t['sums'][k]):>{w}}" for k, _h, _s in PNL_COLUMNS))
+            _p("", f"{r['date']:<10}" + "".join(f"{_cell_text(r[k]):>{w}}" for k, _h, _s in cols)
+               + (f"  {r['verdict']}" if verdict else ""))
+        _p("", f"{'sum':<10}" + "".join(f"{_cell_text(t['sums'][k]):>{w}}" for k, _h, _s in cols))
     for n in t["notes"]:
         _p("  note", n)
     for g in t["file_gaps"]:
         _p("  file", g)
+    for i, line in enumerate(sec["legend"] if "legend" in sec else ()):
+        _p("columns" if i == 0 else "", line)       # a book with its own columns: its own legend
     if sec.get("book"):
-        return                    # the legend is printed once, under the core
+        return                    # the core's legend is printed once, under the core
     for i, line in enumerate(PNL_LEGEND + (
             "sum is over the sessions shown; 'k of n' where a column has a gap there "
             "(a sum with a missing term is not the sum)",)):

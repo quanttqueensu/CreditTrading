@@ -434,10 +434,10 @@ def test_shadow_unit_names_are_the_ones_the_shadow_installer_writes():
 
 
 def test_book_c4_installs_beside_the_events_runners_units(c4world, capsys):
-    """The event sleeves' seven unit files (quantt/sleeves/deploy/install_events_vm.sh) are
+    """The event sleeves' nine unit files (quantt/sleeves/deploy/install_events_vm.sh) are
     the repository's own: a C4 install goes through beside them and leaves them byte-identical.
     Without EVENTS_UNIT_FILES it refuses as it did on the shadow runner's on 2026-11-18. A
-    stray `quantt-events-*` unit that is not one of the seven is still refused, by name."""
+    stray `quantt-events-*` unit that is not one of the nine is still refused, by name."""
     assert c4world.run("--apply", capsys=capsys)[0] == 0
     ev = [_dormant(c4world, f"etc/systemd/system/{u}", "[Service]\nExecStart=/bin/true\n")
           for u in iv.EVENTS_UNIT_FILES]
@@ -453,15 +453,17 @@ def test_book_c4_installs_beside_the_events_runners_units(c4world, capsys):
 
 def test_events_unit_names_are_the_ones_the_events_installer_writes():
     """EVENTS_UNIT_FILES is a copy of names owned by a shell script. Pin it: the units that
-    script names literally (the key service and the three timers), a service for every timer
-    (its job template writes `quantt-events-<job>.service`), and nothing else."""
+    script names literally (the key service, the collect service and the four timers), a
+    service for every timer (its job template writes `quantt-events-<job>.service` for plan,
+    send and verify; the collect service is written literally, 2026-11-25), and nothing else."""
     import re
     from pathlib import Path
     sh = (Path(iv.__file__).resolve().parents[2] / "quantt" / "sleeves" / "deploy" / "install_events_vm.sh").read_text()
     literal = set(re.findall(r"^\s*unit_file (quantt-events-[a-z]+\.(?:service|timer)) <<", sh, flags=re.M))
     assert 'unit_file "quantt-events-$1.service" <<' in sh
     timers = {u for u in literal if u.endswith(".timer")}
-    assert len(timers) == 3 and literal - timers == {"quantt-events-secret.service"}, literal
+    assert len(timers) == 4, literal
+    assert literal - timers == {"quantt-events-secret.service", "quantt-events-collect.service"}, literal
     assert literal | {u[:-len(".timer")] + ".service" for u in timers} == set(iv.EVENTS_UNIT_FILES)
 
 

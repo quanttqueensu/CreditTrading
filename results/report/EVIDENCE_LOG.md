@@ -6169,3 +6169,22 @@ that adds it does not exist when it is written.
 - source: `docs/SYSTEM.md` @ `61219ed` (§5, before the rows this commit adds); `docs/SYSTEM.md` §5 "the health check of the three books" (in the commit that carries this entry)
 - supports: §5
 - status: current
+
+### E-2026-11-25-61 · Method: the events paper account gets the same P&L of record as the core and C4, through the collector's own end-of-day step, and appears on prod_state, orient and the daily page
+- kind: method
+- era: ALPACA
+- date: 2026-11-25
+- figures:
+  - the team lead's ruling, by question prompt on 2026-11-25: "Build now, ship Saturday" (the events account's end-of-day history as its official daily P&L, by the same code as the core's and C4's; installed with the weekend release on 2026-11-28) [S]
+  - where it runs: `python3 -m quantt.collect --book events` runs only `step_eod_equity`, the core's and C4's function, into `<events state>/eod_equity.csv`; its unit `quantt-events-collect` is written by `quantt/sleeves/deploy/install_events_vm.sh`, which owns the events key file, state directory and units, at :20 and :50 from 17:20 to 08:50 New York, DRY_RUN=1; the installer now requires `--eod-from` (the account's first funded date, the team lead's to state) [V]
+  - the collector: 6 new events tests fail on f1003a8's `collect.py` and pass on this one, the half-day case among them (a 2026-11-27 point stamped 17:00 New York is refused at 16:50 and written at 17:20); the core's four collector plans and C4's runs with and without its start are byte-identical to f1003a8's on the same fakes (exit codes, printed lines, client calls, subprocess commands, every file written) [V]
+  - the installer: 12 tests render the collect units and run the argument parse from the script's own functions under `sh` (also run by hand under dash); all 12 fail on f1003a8's script [V]
+  - the surfaces: 18 tests of `ops.prod_state`, orient PNL and `ops.daily_page`; every one fails with f1003a8's three modules; with no events record anywhere the core's and C4's readings, rendered lines, PNL blocks and daily-page sections equal f1003a8's, loaded from git; the daily page's combined section gains only the line naming events as left out [V]
+  - the public site: no code change; 4 tests pin that the Event Book moves from its after-close readings to its official history once `eod_equity.csv` exists, and is left out, never put back on its readings, when that file is unreadable; 3 of them fail against a mutant exporter that never reads the events file [V]
+  - not extended: `scripts/ops/pnl_report.py` (the CEF books' NAV, discount and factor attribution does not apply); HALVE and KILL for events (ROADMAP 7.4, the team lead's levels) [V]
+  - `python3 -m pytest`: exit 0 on the working tree that this commit holds [V]
+  - `python3 -m ops.doc_audit --check`: 0 DRIFT, 2 NOTE (both present on f1003a8, neither in a file this change touches) [V]
+  - no broker call and no VM read in this work; no figure about the events account is quoted [V]
+- source: `quantt/collect/collect.py` @ `f1003a8`; `quantt/sleeves/deploy/install_events_vm.sh` @ `f1003a8`; `ops/prod_state.py` @ `f1003a8`; `ops/orient.py` @ `f1003a8`; `ops/daily_page.py` @ `f1003a8`; `docs/RUNNER.md` @ `f1003a8` ("As built (2026-11-25)" and the changed files and tests are in the commit that carries this entry)
+- supports: §1, §5
+- status: current. Built on branch `events-pnl-of-record`, committed locally, not pushed, not merged, installed nowhere. Not live until the weekend release: the events installer must be re-run with `--eod-from`, which re-renders every events unit with DRY_RUN=1, and the team lead re-arms the send unit on a go

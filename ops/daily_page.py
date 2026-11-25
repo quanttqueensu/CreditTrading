@@ -22,9 +22,19 @@ an order (CLAUDE.md: any monitor is read-only). It prints no position list: only
 counts, and the risk report's own summary lines, which may name a book's largest holding.
 
 NO FALLBACKS. A file that cannot be read is UNMEASURED and named, for that book only. The
-combined line is printed only over the sessions BOTH accounts have an official row for, and
-says how many; a book whose newest official row is older than the other's is named, never
-padded with its last value. Nothing is carried forward or filled.
+combined line is printed only over the sessions EVERY account it sums has an official row for,
+and says how many; a book whose newest official row is older than another's is named, never
+padded with its last value, and an account with no readable history is named as left out of
+it. Nothing is carried forward or filled.
+
+THE EVENTS ACCOUNT (2026-11-25, docs/ROADMAP.md 7.2; team lead, "Build now, ship Saturday").
+The event sleeves' paper account is a third account (`EOD_ONLY_BOOKS`). Its official history is
+the same file, `<state>/events/eod_equity.csv`, written by the same collector step, read here by
+the same `eod_rows`. It has no nightly risk report (scripts/ops/risk_daily.py is the core's and
+C4's), so its section says so as an UNMEASURED line rather than printing a drawdown judged
+against lines nobody has set: its HALVE and KILL levels are the team lead's (ROADMAP 7.4). Until
+its collector has written the file, its section reads UNMEASURED and the combined line sums the
+other two, naming it as left out.
 
 WHAT "COMBINED" MEANS. The sum of the accounts' official equity on each common session, and
 its change. The accounts are separate paper accounts with separate limits; there is no
@@ -49,6 +59,7 @@ from pathlib import Path
 from ops import prod_state as ps
 
 BOOKS = ("cef", "c4")
+EOD_ONLY_BOOKS = ("events",)        # official history only; no risk report (docstring, THE EVENTS ACCOUNT)
 STATE_ROOT = "/home/quantt/quantt_state"
 SHADOW_SCOREBOARD = "/home/quantt-shadow/shadow_state/SCOREBOARD.md"
 EOD_COLUMNS = ("date", "equity", "change_usd", "read_at_utc")
@@ -59,6 +70,7 @@ BEGIN, END, MISSING, DONE = "@@BEGIN ", "@@END ", "@@MISSING ", "@@DONE"
 # (mode 700). A file that is not there prints a MISSING line, never an empty section.
 REMOTE_SCRIPT = "\n".join(
     [f"""emit() {{ if sudo test -r "$2"; then echo "{BEGIN}$1"; sudo cat "$2"; echo; echo "{END}$1"; else echo "{MISSING}$1 $2"; fi; }}"""]
+    + [f"emit eod_{b} {STATE_ROOT}/{b}/eod_equity.csv" for b in EOD_ONLY_BOOKS]
     + [f"""emit eod_{b} {STATE_ROOT}/{b}/eod_equity.csv
 r=$(sudo ls -1 {STATE_ROOT}/{b}/reports/risk 2>/dev/null | grep '\\.json$' | sort | tail -1)
 if [ -n "$r" ]; then emit risk_{b} {STATE_ROOT}/{b}/reports/risk/$r; else echo "{MISSING}risk_{b} {STATE_ROOT}/{b}/reports/risk/*.json"; fi"""
@@ -140,8 +152,9 @@ def drawdown(equity: list) -> tuple:
     return hwm, equity.index(hwm), (equity[-1] / hwm - 1.0)
 
 
-def book_reading(book: str, got: dict, missing: dict) -> dict:
-    """One account's block. Each of its two inputs is read or named as UNMEASURED."""
+def book_reading(book: str, got: dict, missing: dict, risk_report: bool = True) -> dict:
+    """One account's block. Each of its two inputs is read or named as UNMEASURED; an account
+    with no risk report built (`risk_report` False: EOD_ONLY_BOOKS) says so in the same list."""
     out = {"book": book, "unmeasured": []}
     key = f"eod_{book}"
     if key in got:
@@ -157,6 +170,11 @@ def book_reading(book: str, got: dict, missing: dict) -> dict:
             out["unmeasured"].append(f"official P&L: {e}")
     else:
         out["unmeasured"].append(f"official P&L: {missing.get(key, key)} could not be read")
+    if not risk_report:
+        out["unmeasured"].append("risk report: none is built for this account; its drawdown is judged "
+                                 "against no HALVE or KILL line until the team lead sets them "
+                                 "(docs/ROADMAP.md 7.4)")
+        return out
     key = f"risk_{book}"
     if key in got:
         try:
@@ -189,7 +207,8 @@ def combined(books: list) -> dict:
     behind = [f"{b['book']} (newest official row {b['official']['last']})" for b in have if b["official"]["last"] != max(x["official"]["last"] for x in have)]
     return {"books": [b["book"] for b in have], "first": common[0], "last": common[-1], "sessions": len(common) - 1,
             "equity": eq[-1], "day_change": eq[-1] - eq[-2], "to_date": eq[-1] - eq[0], "start_equity": eq[0],
-            "hwm": hwm, "hwm_date": common[i], "drawdown": dd, "behind": behind}
+            "hwm": hwm, "hwm_date": common[i], "drawdown": dd, "behind": behind,
+            "left_out": [b["book"] for b in books if "_rows" not in b]}
 
 
 def shadow_table(text: str) -> dict:
@@ -214,7 +233,8 @@ def shadow_table(text: str) -> dict:
 
 def build(raw: str) -> dict:
     got, missing = sections(raw)
-    books = [book_reading(b, got, missing) for b in BOOKS]
+    books = ([book_reading(b, got, missing) for b in BOOKS]
+             + [book_reading(b, got, missing, risk_report=False) for b in EOD_ONLY_BOOKS])
     page = {"books": books, "combined": combined(books)}
     if "shadow" in got:
         try:
@@ -241,13 +261,18 @@ def render(page: dict) -> str:
     if "unmeasured" in c:
         out.append(f"- UNMEASURED: {c['unmeasured']}")
     else:
-        out.append(f"- Accounts {' + '.join(c['books'])}, over the {c['sessions']} session(s) both have an official row for "
+        every = "both" if len(c["books"]) == 2 else f"all {len(c['books'])}"
+        out.append(f"- Accounts {' + '.join(c['books'])}, over the {c['sessions']} session(s) {every} have an official row for "
                    f"({c['first']} to {c['last']}): equity ${c['equity']:,.2f}, last session {_usd(c['day_change'])}, "
                    f"to date {_usd(c['to_date'])} on ${c['start_equity']:,.2f}")
         out.append(f"- Drawdown {c['drawdown']:.2%} from the high-water mark ${c['hwm']:,.2f} ({c['hwm_date']}); for information: "
                    "there is no combined risk budget (team lead, 2026-11-18)")
         for b in c["behind"]:
-            out.append(f"- NOTE: {b} is behind the other account; the combined line stops at the last session both have")
+            out.append(f"- NOTE: {b} is behind the other account; the combined line stops at the last session both have"
+                       if len(c["books"]) == 2 else
+                       f"- NOTE: {b} is behind the other accounts; the combined line stops at the last session all have")
+        for b in c["left_out"]:
+            out.append(f"- NOTE: {b} has no readable official history (its section says why); the combined line leaves it out")
     for b in page["books"]:
         out += ["", f"## {b['book']}"]
         o = b.get("official")

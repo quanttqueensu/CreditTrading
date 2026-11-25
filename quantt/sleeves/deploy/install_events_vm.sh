@@ -1,7 +1,7 @@
 #!/bin/sh
 # Root install of the event sleeves' PAPER runner ("the events book") on the prod VM.
 #
-#   sudo sh install_events_vm.sh --vault <vault-name> [--keep-state]
+#   sudo sh install_events_vm.sh --vault <vault-name> --eod-from YYYY-MM-DD [--keep-state]
 #   sudo sh install_events_vm.sh uninstall
 #
 # The team lead runs it (it needs sudo). Run the copy inside the prod clone, so the script
@@ -21,6 +21,9 @@
 #   quantt-events-plan.service/.timer     python -m quantt.sleeves plan
 #   quantt-events-send.service/.timer     python -m quantt.sleeves send
 #   quantt-events-verify.service/.timer   python -m quantt.sleeves verify
+#   quantt-events-collect.service/.timer  python -m quantt.collect --book events: Alpaca's
+#                                         end-of-day equity history into <state>/eod_equity.csv,
+#                                         the account's P&L of record. See THE P&L OF RECORD.
 #
 # THE CODE IT RUNS is the PROD CLONE at its installed release tag, as user quantt. Never the
 # shadow clone: that one follows an unreleased branch, and what may send an order is decided
@@ -53,6 +56,35 @@
 #           says so, writes nothing and exits 5 IDLE (a success here). A second send after
 #           STARTED is REFUSED, which is the point of STARTED.
 #   VERIFY  17:35, after the core's 17:30 and before the 17:40 collector.
+#   COLLECT :20 and :50 from 17:20 to 08:50, every day. See THE P&L OF RECORD.
+#
+# THE P&L OF RECORD (docs/ROADMAP.md 7.3; team lead 2026-11-25, "Build now, ship Saturday").
+# Alpaca's end-of-day portfolio history is every paper account's official daily P&L (team lead,
+# 2026-10-19). The core and C4 record it through the collector's `eod_equity` step; this unit
+# runs that same step, and only it, for the events account (quantt/collect/collect.py, THE
+# EVENTS BOOK): the same file, the same freshest-row and half-day stamp rules, read-only at
+# Alpaca. It lives HERE, not in quantt/deploy/install_vm.py, because this installer owns
+# everything of the events book's: its key file (/run/quantt-events, written by the key service
+# above, which the collector reads as QUANTT_ENV_FILE), its 0700 state directory and its unit
+# names. Split across two installers, one book's units would be rendered, disarmed and removed
+# by two scripts. It is not a step in VERIFY because VERIFY runs at 17:35 and a full day's point
+# is stamped 20:00 New York and was published at about 03:10-03:40 on the nights measured
+# (install_vm.py, REPORT_SCHEDULE); the collector retries every slot until it lands.
+#   * The hours: 17:20 is the first slot after a half day's 17:00 stamp, and 08:50 the last
+#     before the events PLAN at 09:45. No slot falls in the trading day, so this unit never
+#     spends the events account's request budget beside a PLAN's asset reads or a SEND (the
+#     2026-11-23 send was cut short by Alpaca's rate limit). :20 and :50 are clear of prod's
+#     :00/:30 sessions, :10/:40 collectors and this book's :15/:45 plans and 17:35 verify.
+#   * --eod-from, REQUIRED: the date the events account was first funded, the team lead's to
+#     state, as for C4 (install_vm --book c4 --eod-from). It is checked by the collector's own
+#     parser at the tag and written as QUANTT_EOD_FROM. Alpaca returns equity 0 for days before
+#     funding and the client drops them by name, so any date on or before funding gives the same
+#     file; a later date would cut real rows, so none is ever guessed.
+#   * DRY_RUN=1, like every unit here: the collector never transmits (it calls only GETs, and a
+#     test fails if quantt/collect names the client's transmit method). Arming edits the send
+#     unit only; this one is never edited.
+#   * Exit 5 (INCOMPLETE) until the night's point lands shows as a failed unit, as the core's
+#     collector does, on purpose: an INCOMPLETE that never clears is worth seeing.
 #
 # RE-RUNNING is safe and DISARMS: it rewrites the units with DRY_RUN=1 (AUTO_ARMED in the
 # state directory is not touched; remove it yourself if you mean to disarm fully). It
@@ -75,14 +107,16 @@ SHADOW_HOME="/home/${SHADOW_USER}"
 SHADOW_STATE="${SHADOW_HOME}/shadow_state"
 BOOK_FILE="ops/sleeves/events_sleeves.json"
 RUNNER_FILE="quantt/sleeves/run.py"
+COLLECT_FILE="quantt/collect/collect.py"
 TZ_NAME="America/New_York"
 UNIT_DIR="/etc/systemd/system"
 UNIT_PATH_ENV="${RUN_HOME}/venv/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-TIMERS="quantt-events-plan.timer quantt-events-send.timer quantt-events-verify.timer"
-SERVICES="quantt-events-plan.service quantt-events-send.service quantt-events-verify.service quantt-events-secret.service"
+TIMERS="quantt-events-plan.timer quantt-events-send.timer quantt-events-verify.timer quantt-events-collect.timer"
+SERVICES="quantt-events-plan.service quantt-events-send.service quantt-events-verify.service quantt-events-collect.service quantt-events-secret.service"
 
 MODE="install"
 VAULT=""
+EOD_FROM=""
 KEEP_STATE=0
 TAG=""
 SLUGS=""
@@ -93,7 +127,24 @@ as_quantt() { runuser -u "${RUN_USER}" -- env HOME="${RUN_HOME}" "$@"; }
 as_shadow() { runuser -u "${SHADOW_USER}" -- env HOME="${SHADOW_HOME}" "$@"; }
 
 usage() {
-  die "usage: sudo sh $0 --vault <vault-name> [--keep-state]   |   sudo sh $0 uninstall"
+  die "usage: sudo sh $0 --vault <vault-name> --eod-from YYYY-MM-DD [--keep-state]   |   sudo sh $0 uninstall"
+}
+
+check_eod_from_shape() {
+  # The shape only, without Python (the clone is not checked yet): YYYY-MM-DD, a month 01-12,
+  # a day 01-31, not after today. check_eod_from parses it with the collector's own parser later.
+  case "${EOD_FROM}" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+    *) die "--eod-from '${EOD_FROM}' is not a date YYYY-MM-DD (the date the events paper account was first funded; the team lead's to state)" ;;
+  esac
+  m="$(echo "${EOD_FROM}" | cut -c6-7)"
+  d="$(echo "${EOD_FROM}" | cut -c9-10)"
+  if [ "${m}" -lt 1 ] || [ "${m}" -gt 12 ] || [ "${d}" -lt 1 ] || [ "${d}" -gt 31 ]; then
+    die "--eod-from '${EOD_FROM}' is not a calendar date"
+  fi
+  if [ "$(echo "${EOD_FROM}" | tr -d '-')" -gt "$(date +%Y%m%d)" ]; then
+    die "--eod-from ${EOD_FROM} is after today: the account cannot have been funded in the future"
+  fi
 }
 
 parse() {
@@ -102,6 +153,7 @@ parse() {
       install) MODE="install"; shift ;;
       uninstall) MODE="uninstall"; shift ;;
       --vault) [ $# -ge 2 ] || die "--vault needs a name"; VAULT="$2"; shift 2 ;;
+      --eod-from) [ $# -ge 2 ] || die "--eod-from needs a date YYYY-MM-DD"; EOD_FROM="$2"; shift 2 ;;
       --keep-state) KEEP_STATE=1; shift ;;
       *) die "unknown argument '$1'" ;;
     esac
@@ -112,6 +164,8 @@ parse() {
     case "${VAULT}" in
       *[!A-Za-z0-9-]*|-*) die "vault '${VAULT}' is not a plain vault name" ;;
     esac
+    [ -n "${EOD_FROM}" ] || die "--eod-from YYYY-MM-DD is required: the date the events paper account was first funded (the team lead's to state; the collector dates the official end-of-day P&L from it, THE P&L OF RECORD above)"
+    check_eod_from_shape
   fi
 }
 
@@ -171,7 +225,7 @@ check_release() {
     esac
   done
   [ -n "${TAG}" ] || die "${PROD} HEAD is not at a release-* tag (tags at HEAD: '${tags}')"
-  for f in "${RUNNER_FILE}" "${BOOK_FILE}" quantt/deploy/boot_secrets.py; do
+  for f in "${RUNNER_FILE}" "${BOOK_FILE}" "${COLLECT_FILE}" quantt/deploy/boot_secrets.py; do
     as_quantt git -C "${PROD}" cat-file -e "HEAD:${f}" \
       || die "release ${TAG} does not contain ${f}; release a tag that does, install prod at it, then re-run"
     [ -f "${PROD}/${f}" ] || die "${PROD}/${f} is missing from the working tree"
@@ -198,6 +252,19 @@ print("\n".join(c.slugs))
     esac
     echo "   ${s}"
   done
+}
+
+check_eod_from() {
+  step "the account's start for the P&L of record, read by the collector's own parser at ${TAG}"
+  # The parser the collect unit will run (quantt/collect/collect.py eod_from_from_env), so a value
+  # it would refuse at 17:20 is refused here instead.
+  got="$(cd "${PROD}" && as_quantt "${PY}" -B -c '
+import sys
+from quantt.collect.collect import EOD_FROM_ENV, eod_from_from_env
+print(eod_from_from_env("events", {EOD_FROM_ENV: sys.argv[1]}))
+' "${EOD_FROM}")" || die "the collector at ${TAG} refuses --eod-from ${EOD_FROM}"
+  [ "${got}" = "${EOD_FROM}" ] || die "the collector read --eod-from ${EOD_FROM} as '${got}'"
+  echo "   ${EOD_FROM} (QUANTT_EOD_FROM in quantt-events-collect.service)"
 }
 
 check_state() {
@@ -306,6 +373,55 @@ StandardError=append:${LOGS}/$1.err.log
 UNIT
 }
 
+collect_units() {
+  # THE P&L OF RECORD (header). The collector's `eod_equity` step for the events account only.
+  unit_file quantt-events-collect.service <<UNIT
+# quantt-events-collect.service : the events account's P&L of record, Alpaca's end-of-day equity
+# history, into ${STATE}/eod_equity.csv (quantt/collect/collect.py, THE EVENTS BOOK). Release ${TAG}.
+# WRITTEN by quantt/sleeves/deploy/install_events_vm.sh; re-run it rather than hand-editing.
+# Read-only at Alpaca (GETs only). DRY_RUN=1 always: it sends nothing, and arming never edits it.
+# Exit 5 (INCOMPLETE) until the night's point lands shows as failed, as the core's collector does.
+[Unit]
+Description=QUANTT events book end-of-day equity, the P&L of record (release ${TAG})
+Wants=quantt-events-secret.service
+After=quantt-events-secret.service
+
+[Service]
+Type=oneshot
+User=${RUN_USER}
+Group=${RUN_USER}
+WorkingDirectory=${PROD}
+Environment=DRY_RUN=1
+Environment=QUANTT_STATE_DIR=${STATE}
+Environment=QUANTT_ENV_FILE=${ENV_FILE}
+Environment=QUANTT_EOD_FROM=${EOD_FROM}
+Environment=PATH=${UNIT_PATH_ENV}
+Environment=PYTHONUNBUFFERED=1
+ExecStart=${PY} -B -m quantt.collect --book events
+ReadOnlyPaths=${PROD}
+StandardOutput=append:${LOGS}/collect.out.log
+StandardError=append:${LOGS}/collect.err.log
+UNIT
+  unit_file quantt-events-collect.timer <<UNIT
+# quantt-events-collect.timer : :20 and :50 from 17:20 to 08:50 New York, every day (the header of
+# install_events_vm.sh, THE P&L OF RECORD, says why these hours). Persistent=false, AccuracySec=1s.
+[Unit]
+Description=QUANTT events book end-of-day equity schedule
+
+[Timer]
+OnCalendar=*-*-* 17..23:20:00
+OnCalendar=*-*-* 17..23:50:00
+OnCalendar=*-*-* 00..08:20:00
+OnCalendar=*-*-* 00..08:50:00
+AccuracySec=1s
+Persistent=false
+Unit=quantt-events-collect.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+}
+
 write_units() {
   step "systemd units (DRY_RUN=1 in every one)"
   unit_file quantt-events-secret.service <<UNIT
@@ -397,6 +513,7 @@ Unit=quantt-events-verify.service
 [Install]
 WantedBy=timers.target
 UNIT
+  collect_units
   for u in ${SERVICES}; do
     if [ "${u}" = "quantt-events-secret.service" ]; then continue; fi
     n="$(grep -c '^Environment=DRY_RUN=1$' "${UNIT_DIR}/${u}")" || true
@@ -422,6 +539,8 @@ summary() {
 
 events book installed from release ${TAG}. NOT ARMED: every unit has DRY_RUN=1 and this
 script created no AUTO_ARMED. Nothing will be sent until the team lead arms it.
+The P&L of record: quantt-events-collect reads Alpaca's end-of-day history from ${EOD_FROM}
+into ${STATE}/eod_equity.csv, from 17:20 New York (python3 -m ops.orient PNL shows it).
 
 DONE
   systemctl list-timers 'quantt-events-*' --no-pager || true
@@ -535,6 +654,7 @@ main() {
   check_no_events_job_running
   check_layout
   check_release
+  check_eod_from
   read_slugs
   check_state
   grant_acl
