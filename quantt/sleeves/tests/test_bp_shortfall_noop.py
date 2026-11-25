@@ -132,7 +132,8 @@ def test_the_pins_are_of_the_key_absent_and_move_when_it_is_set(monkeypatch):
     """The fixture BOOK has no `bp_shortfall`, so the pins above are of the key ABSENT; and a
     pin that did not move with the key set would prove nothing."""
     assert "bp_shortfall" not in tr.BOOK["execution"]
-    monkeypatch.setitem(tr.BOOK, "execution", {**tr.BOOK["execution"], "bp_shortfall": "scale"})
+    monkeypatch.setitem(tr.BOOK, "execution", {**tr.BOOK["execution"], "bp_shortfall": "scale",
+                                                "bp_fit_fraction": 0.97})
     assert all(fingerprint(name) != pin for name, pin in PINS.items())
 
 

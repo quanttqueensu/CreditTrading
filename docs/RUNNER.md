@@ -396,25 +396,48 @@ supersedes 2026-11-24's "Raise the cap to 1.6x instead", which dcb447f built.
   cap × the lower of planned and live equity, so the day is missed (reviewer of dcb447f).
   Raising the cap has no such trap.
 
-**5. The events book's buying power at SEND: `execution.bp_shortfall = "scale"`**
-(`ops/sleeves/events_sleeves.json`). Team lead 2026-11-25, "1.8x + send scales to buying
-power". A set whose opening orders need more than Alpaca's live `buying_power` is scaled, not
-refused.
-- **Why.** With the book held near 1.8×, buying power is small. The coordinating session read
-  "Alpaca buying_power $49,802.32" in the 2026-11-24 SEND log, at equity $99,741 with $146,287
-  held [S, not re-read here]. That points to multiplier 2; the multiplier itself is [U], and
-  `send.json` now records it. The recorded 2026-11-24 plan's opening orders need $126,840.81
-  by the gate's own estimate [V: re-computed here from the VM's plan.json, copied 2026-11-24].
+**5. The events book's buying power at SEND: `execution.bp_shortfall = "scale"`,
+`execution.bp_fit_fraction = 0.97`** (`ops/sleeves/events_sleeves.json`). Team lead 2026-11-25:
+"1.8x + send scales to buying power", then "Keep 3% spare" and "Flag as WATCH under 50% kept".
+A set whose opening orders need more than 97% of Alpaca's live `buying_power` is scaled to
+that, not refused.
+- **Why** *(corrected 2026-11-25 after the independent review of 4b1890c; the first text read
+  as if a send had been refused).* No send has been refused on buying power yet.
+  - **The 15:41 send of 2026-11-24 passed.** It sent the day's first full build. Its openings
+    needed $126,840.81 by the gate's estimate, with $23,437.95 of gross held before it (net
+    $13,942.81) [V: re-computed from that day's plan.json, a copy taken from the VM on
+    2026-11-24].
+  - **The $49,802.32 was read later.** "Alpaca buying_power $49,802.32" was read at 15:49 by
+    the backup slot, after those 205 orders had filled. Equity was $99,741 with $146,287 held,
+    1.47× [S: the reviewer's and the coordinating session's read of the VM's send log; not
+    re-read here].
+  - **The multiplier is unmeasured.** That read is consistent with multiplier 2 at about 51%
+    initial margin. The first `bp_scale_at_send` record will show the multiplier.
+  - **The concern.** On multiplier 2 a book held at 1.8× would have about $16k of buying
+    power. A normal day's openings were about $38.7k on the 2026-11-25 plan [S: the
+    coordinating session's extrapolation and read].
 - **The rule** (`quantt/sleeves/fit.py`; `quantt/sleeves/run.py`, BUYING POWER AT SEND). It is
   applied at SEND, before the gates, on the account SEND has just read:
-  - Every OPENING order is scaled by one factor, (buying power − $0.01) ÷ what the openings
-    need, and rounded down to whole shares.
-  - CLOSING orders go in full; an opening order rounded to zero is dropped.
-  - The gates then judge the fitted set, so the stress rule, Reg T and maintenance refuse as
-    before. This is the core's 2026-10-07 rule on buying power alone. The core's four-factor
-    fit is not reused because it scales reductions to keep one sleeve dollar-neutral.
-  - A `buying_power` that is NaN, infinite or negative refuses, naming it. A missing one is
-    already the client's refusal.
+  - **The target** is `bp_fit_fraction` × the live buying power, 97% ("Keep 3% spare"). The
+    need is priced at the as-of close, while Alpaca reserves buying power at the live price,
+    order by order. The fraction is required with `"scale"`; there is no default.
+  - **A set that needs more than the target** has every OPENING order scaled by one factor,
+    target ÷ need, rounded down to whole shares.
+  - **CLOSING orders go in full;** an opening order rounded to zero is dropped.
+  - **A set that needs between 97% and 100%** of the buying power is now scaled to 97%. Gate 8
+    alone passed it, and 4b1890c sent it in full.
+  - **The gates then judge the fitted set,** so the stress rule, Reg T and maintenance refuse
+    as before. This is the core's 2026-10-07 rule on buying power alone. The core's
+    four-factor fit is not reused because it scales reductions to keep one sleeve
+    dollar-neutral.
+  - **A `buying_power` that is NaN, infinite or negative refuses,** naming it. A missing one,
+    and since item 6 a non-finite one, is already the client's refusal.
+  - **One factor does not keep every sleeve's hedge in proportion.** It applies to NET orders.
+    A sleeve's legs stay in proportion only when both of its symbols' net orders are opening.
+    IWM nets across three sleeves (`specdiv_wait_small`, `specdiv_wait`, `pead_small_long` in
+    the 2026-11-24 plan). On a day IWM's net order is closing, it goes in full while the same
+    sleeves' opening longs are scaled, so a sleeve can end the day over-hedged or
+    under-hedged. The next PLAN re-targets each sleeve from its own ledger holdings.
 - **Why at SEND, not PLAN.** Buying power is read at order time, six hours after the 09:45
   plan. A factor applied at PLAN would still need this check at SEND, which would then have to
   refuse or scale a second time. The plan's orders and `plan_sha` stay the full set, so an
@@ -422,10 +445,26 @@ refused.
 - **What it writes.**
   - PLAN records what the fit would do on its own read as `bp_scale` (`applied: false`). It
     judges `would_refuse_at_send`'s exposure check on the fitted set.
-  - SEND records `bp_scale_at_send` in `send.json` and in STARTED, before the first order. The
-    record holds the buying power read, the opening notional before and after, the factor, the
-    share of the traded notional kept, the orders in and out, the account's multiplier, and
-    each scaled order's planned and sent quantity.
+  - SEND records `bp_scale_at_send` in `send.json` and in STARTED, before the first order.
+    The record holds:
+    - the buying power read, the fraction and the target;
+    - the buying power needed before and after (`need_usd`, shorts at 1.03×);
+    - the opening notional before and after, and `opening_kept`, their ratio;
+    - `kept`, the share of the traded notional kept (the core's meaning);
+    - the factor, the orders in and out, and the account's multiplier;
+    - each scaled order's planned and sent quantity.
+- **The verdict.** VERIFY's line reads WATCH, not PASS, when `opening_kept` is under 0.5
+  (`run.WATCH_OPENING_KEPT`). verify.json then carries the reason in a `watch` list. It reads
+  MISSED (a FAIL) only when the fit left nothing to send, and a FAIL outranks a WATCH.
+  - **What the word means.** Neither runner's verify had a WATCH: their verdicts were PASS and
+    FAIL. It was added the smallest way, as a third word on the verdict line plus the `watch`
+    list. The exit code stays 0 and `ok` stays true, so the systemd unit stays green and every
+    reader of `ok` is unchanged. The word means what `risk_daily`'s WATCH means (INFO <
+    UNMEASURED < WATCH < ACT): something to look at, no stop.
+  - **Where it shows today.** In `logs/verify.out.log` and verify.json only. The morning page
+    (`ops/daily_page.py`) reads the cef and c4 books alone, so the events verdict is not on it.
+    The site exporter (`dashboard/export.py`) maps `ok` to PASS or FAIL, so a WATCH day shows
+    there as PASS. Both are left for the team lead to decide.
 - **The ledger.** VERIFY accepts a logged quantity below the plan's only where STARTED says the
   fit scaled that opening order of this plan. It books a scaled order as a smaller fill with
   the rule that already books partial fills (`ledger.allocate`):
@@ -433,18 +472,20 @@ refused.
   - the net's side shares the rest pro rata, in whole shares;
   - the largest remainders take the odd shares, and ties go to the first slug.
 
-  The sleeves still sum to the broker's positions symbol by symbol. A fit that sends nothing
-  is a MISSED day, said as such.
+  The sleeves still sum to the broker's positions symbol by symbol.
 - **The proofs.**
   - With the key absent, the runner is b4d4954's byte for byte, on four fixture scenarios
     (`quantt/sleeves/tests/test_bp_shortfall_noop.py`).
   - The same holds on the recorded 2026-11-24 events plan (205 orders), with buying power
     ample and short, by a scratch run on both trees. That plan is live state and is not in the
     repository.
-  - With the key on and $49,802.32 of buying power, that plan sends 200 of 205 orders:
-    - factor 0.3926, applied to all 180 opening orders, 5 of which round to zero;
+  - **A hypothetical input.** That plan was fed the $49,802.32 read after the day's fills. At
+    15:41 the account in fact had enough. With the key on, the plan then sends 200 of 205
+    orders:
+    - factor 0.3809, applied to all 180 opening orders, 5 of which round to zero;
     - all 25 closing orders in full;
-    - $47,899.90 of the $126,840.81 opening.
+    - $46,269.11 of buying power used against a target of $48,308.25;
+    - 36.5% of the $125,203.93 opening notional, so VERIFY reads WATCH.
 
     VERIFY books it with the ledger equal to the broker in all 219 symbols and the cash
     conserved. Tests: `quantt/sleeves/tests/test_fit.py` and `test_bp_scale_at_send.py`.
@@ -457,8 +498,9 @@ refused.
   - **15:46 slot (12:46 on a half day):** about 200 orders.
   - **Transmit time:** the 205 orders of 2026-11-24 transmitted in about 168 s (first fill to
     last), against 657 s of budget.
-- **Revert:** delete the key (absent = refuse). VERIFY reads the fit from STARTED, never from
-  the key, so the key can be deleted on any day.
+- **Revert:** delete `bp_shortfall` (absent = refuse); `bp_fit_fraction` is then unread and may
+  stay. VERIFY reads the fit from STARTED, never from the keys, so they can be deleted on any
+  day.
 
 **6. A non-finite account number stops the run, on every book** (independent review of
 4b1890c, 2026-11-25). Alpaca sends account numbers as strings, and `alpaca._num` reads them

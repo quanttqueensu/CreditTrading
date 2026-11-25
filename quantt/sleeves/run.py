@@ -62,6 +62,9 @@ need, and gate 8 refused such a set WHOLE: a missed day. With `execution.bp_shor
 "scale"` in the book file (absent: refuse, as before) SEND fits the set to the buying power it
 reads, before the gates: every OPENING order is scaled by one factor and rounded down to whole
 shares, CLOSING orders go in full (`fit.py`, which says why the core's fit is not reused). The
+openings are sized to `execution.bp_fit_fraction` of that buying power, not all of it (team
+lead 2026-11-25, "Keep 3% spare": the need is priced at the as-of close, Alpaca reserves at
+the live price). The
 gates then judge the fitted set, so the stress cap, Reg T and maintenance still refuse as
 before. The fit is made at SEND, not at PLAN, because buying power is an order-time number
 read six hours after the 09:45 plan, and a plan-time factor would still need this check at
@@ -73,7 +76,8 @@ The ledger needs no new rule: a scaled order is a smaller fill, and `ledger.allo
 it as it books paper's partial fills (pro rata to what each sleeve wanted, whole shares, the
 largest remainders taking the odd shares, ties to the first slug), so the sleeves still sum
 to the broker's positions symbol by symbol. send.json carries the record as
-`bp_scale_at_send`.
+`bp_scale_at_send`. VERIFY reads a day the fit sent at under half its opening notional as WATCH
+(the constant WATCH below), and a day it left with nothing to send as MISSED.
 
 A HELD NAME WITH NO CLOSE on D (no daily bar: halted, delisted) is held by every sleeve that
 owns it (`net.py`) and valued in the gross at the last close THIS RUNNER recorded for it: the
@@ -131,6 +135,15 @@ BOOK_PATH = REPO / "ops" / "sleeves" / "events_sleeves.json"
 PAPER_BASE = "https://paper-api.alpaca.markets"      # quantt.broker.alpaca.PAPER_BASE; pinned by a test
 CALENDAR_LOOKBACK_DAYS = 14                          # as verify.PREV_SESSION_LOOKBACK_DAYS
 VERIFY_PASS, VERIFY_FAIL = 0, 1
+# WATCH (team lead 2026-11-25, "Flag as WATCH under 50% kept"): a day the buying-power fit sent
+# at less than half its opening notional reads WATCH, not PASS. It is a word on the verdict
+# line and a `watch` list in verify.json, nothing more: the exit code stays VERIFY_PASS and
+# `ok` stays true, because the day was sent and booked as the book file asks. The word has the
+# meaning risk_daily gives it on the morning page (INFO < WATCH < ACT): something to look at,
+# no stop. A day the fit left with nothing to send is still MISSED, a FAIL. The core's verify
+# has no WATCH; its verdicts are PASS and FAIL only.
+WATCH = "WATCH"
+WATCH_OPENING_KEPT = 0.5           # the ruling's "under 50%" of the opening notional; a label only
 # capital_usd (team lead, 2026-11-19): the capital the PLAN sized that sleeve's targets from,
 # copied from plan.json, where it sits inside record_sha. The ladder's two tests
 # (quantt/sleeves/promote.py) scale a sleeve's expected volatility and its shadow book's P&L
@@ -477,7 +490,8 @@ def _plan(deps: Deps, preview: bool) -> int:
     bp_scale, judged, bp_would = None, orders, []
     if cfg.bp_shortfall == "scale" and orders:
         try:
-            judged, bp_scale = fit.fit_openings(orders, pos, valued, acct["buying_power"])
+            judged, bp_scale = fit.fit_openings(orders, pos, valued, acct["buying_power"],
+                                                cfg.bp_fit_fraction)
             bp_scale = {**bp_scale, "applied": False,
                         "multiplier": acct.get("multiplier"),
                         "note": "what SEND's fit would do on PLAN's account read; SEND fits on its own"}
@@ -633,7 +647,8 @@ def _send(deps: Deps, preview: bool) -> int:
     fit_refusals = []
     if cfg.bp_shortfall == "scale" and orders:
         try:
-            orders, bp_rec = fit.fit_openings(orders, pos, closes, acct["buying_power"])
+            orders, bp_rec = fit.fit_openings(orders, pos, closes, acct["buying_power"],
+                                              cfg.bp_fit_fraction)
             record["bp_scale_at_send"] = {**bp_rec, "multiplier": acct.get("multiplier")}
         except fit.FitError as e:
             record["bp_scale_at_send"] = {"error": str(e)}
@@ -896,6 +911,33 @@ def verify(deps: Deps, *, date: dt.date | None = None) -> int:
     return _guard(lambda: _verify(deps, date), deps, "verify", VERIFY_FAIL, VERIFY_FAIL)
 
 
+def _verdict(ok: bool, watch) -> str:
+    """The verdict word: FAIL, else WATCH when the buying-power fit left something to watch,
+    else PASS (WATCH, above)."""
+    return "FAIL" if not ok else (WATCH if watch else "PASS")
+
+
+def _fit_watch(bp_send: dict, notes: list, problems: list) -> list:
+    """The WATCH items of a fit record read from STARTED (WATCH above), with its note. A record
+    of a fit that bound but carries no readable `opening_kept` is a problem, never a PASS."""
+    if "error" in bp_send or bp_send.get("binding") is None:
+        return []
+    kept = bp_send.get("opening_kept")
+    if isinstance(kept, bool) or not isinstance(kept, (int, float)) or not math.isfinite(kept):
+        problems.append(f"STARTED's buying-power fit record has opening_kept {kept!r}; how much of the "
+                        "opening notional went cannot be read")
+        return []
+    notes.append(f"buying power scaled the opening orders at send x{bp_send['factor']}: "
+                 f"{bp_send['orders_out']} of {bp_send['orders_in']} order(s) went, "
+                 f"{100 * kept:.1f}% of ${bp_send['opening_notional_usd']:,.2f} opening notional "
+                 f"(buying power ${bp_send['buying_power']:,.2f}, sized to {bp_send['fit_fraction']:.0%} of it); "
+                 "closing orders in full")
+    if kept < WATCH_OPENING_KEPT:
+        return [f"WATCH: the buying-power fit sent {100 * kept:.1f}% of the opening notional, under "
+                f"{WATCH_OPENING_KEPT:.0%} (team lead 2026-11-25)"]
+    return []
+
+
 def _scaled_at_send(bp_send: dict, plan_orders, positions: dict, problems: list) -> dict:
     """{client_order_id: (symbol, side, sent qty)} for the orders the buying-power fit scaled,
     read from STARTED (module docstring, BUYING POWER AT SEND). An entry is trusted only if it
@@ -956,7 +998,7 @@ def _verify(deps: Deps, date) -> int:
     if resumed:
         if (day / "verify.json").exists() and json.loads((day / "verify.json").read_text()).get("ledger_applied"):
             v = json.loads((day / "verify.json").read_text())
-            print(f"{F} {'PASS' if v['ok'] else 'FAIL'} {cfg.book} already verified; the ledger is "
+            print(f"{F} {_verdict(v['ok'], v.get('watch'))} {cfg.book} already verified; the ledger is "
                   f"booked to {F} and nothing was changed ({v['reason']})", file=out)
             return VERIFY_PASS if v["ok"] else VERIFY_FAIL
         # The ledger was written and the run died before verify.json: book again from the
@@ -981,6 +1023,7 @@ def _verify(deps: Deps, date) -> int:
                       "built on (its hash differs); it was changed after PLAN, so nothing is booked")
 
     problems, fails, notes = [], [], []
+    watch = None                  # None: no buying-power fit ran; else its WATCH items (WATCH above)
 
     # --- this runner's orders, and the broker's ------------------------------
     recorded = {}
@@ -1000,11 +1043,7 @@ def _verify(deps: Deps, date) -> int:
         bp_send = st.get("bp_scale_at_send")
         if bp_send is not None:
             planned.update(_scaled_at_send(bp_send, plan_orders, plan_d["positions"], problems))
-            if bp_send.get("binding") is not None:
-                notes.append(f"buying power scaled the opening orders at send x{bp_send['factor']}: "
-                             f"{bp_send['orders_out']} of {bp_send['orders_in']} order(s) went, "
-                             f"${bp_send['opening_usd_after']:,.2f} of ${bp_send['opening_usd']:,.2f} "
-                             f"opening (buying power ${bp_send['buying_power']:,.2f}); closing orders in full")
+            watch = _fit_watch(bp_send, notes, problems)
         for cid, r in sorted(recorded.items()):
             if planned.get(cid) != (r["symbol"], r["side"], r["qty"]):
                 problems.append(f"{cid}: orders.jsonl records {r['side']} {r['qty']} {r['symbol']}, which is "
@@ -1092,7 +1131,7 @@ def _verify(deps: Deps, date) -> int:
             # the core's `_fit_emptied`: a fit that left nothing is a missed day, said as such
             fails.append(f"MISSED: the buying-power fit at send left none of the plan's "
                          f"{len(plan_orders)} order(s): buying power ${emptied['buying_power']:,.2f}, "
-                         f"openings needing ${emptied['opening_usd']:,.2f}")
+                         f"openings needing ${emptied['need_usd']:,.2f}")
         elif not (gates and gates <= DELIBERATE_GATES):
             fails.append(f"MISSED: the plan held {len(plan_orders)} order(s); send ended {send_d.get('exit')}: "
                          + ("; ".join(r["detail"] for r in send_d.get("refusals", []))
@@ -1107,8 +1146,8 @@ def _verify(deps: Deps, date) -> int:
             "session_date": F, "book": cfg.book, "ok": ok, "reason": reason, "read_at": read_at,
             "late": late, "started": started, "orders": order_rows, "fills": raw_fills,
             "positions_after": pos, "problems": problems, "fails": fails, "notes": notes,
-            "ledger_applied": False, **extra})
-        print(f"{F} {'PASS' if ok else 'FAIL'} {cfg.book} {reason}", file=out)
+            "ledger_applied": False, **({"watch": watch} if watch is not None else {}), **extra})
+        print(f"{F} {_verdict(ok, watch)} {cfg.book} {reason}", file=out)
         return VERIFY_PASS if ok else VERIFY_FAIL
 
     if problems:
@@ -1148,6 +1187,8 @@ def _verify(deps: Deps, date) -> int:
               f"account); ledger booked to {F}")
     if fails:
         reason = "; ".join(fails) + " | " + reason
+    elif watch:
+        reason = "; ".join(watch) + " | " + reason
     rec.write_json_atomic(day / "verify.json", {
         "session_date": F, "book": cfg.book, "ok": not fails, "reason": reason, "read_at": read_at,
         "late": late, "started": started, "orders": order_rows, "fills": raw_fills,
@@ -1157,8 +1198,8 @@ def _verify(deps: Deps, date) -> int:
         "equity": None if acct is None else {"equity": acct["equity"], "last_equity": acct["last_equity"],
                                              "change_usd": equity_change, "kind": "snapshot at verify"},
         "scores": rows, "scores_appended": wrote, "problems": problems, "fails": fails, "notes": notes,
-        "ledger_applied": True})
-    print(f"{F} {'PASS' if not fails else 'FAIL'} {cfg.book} {reason}", file=out)
+        "ledger_applied": True, **({"watch": watch} if watch is not None else {})})
+    print(f"{F} {_verdict(not fails, watch)} {cfg.book} {reason}", file=out)
     return VERIFY_PASS if not fails else VERIFY_FAIL
 
 

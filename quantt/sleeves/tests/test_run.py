@@ -834,8 +834,9 @@ def test_send_exposure_at_the_released_cap():
     buy another) is refused by the gate when its opening buy needs more than Alpaca's buying
     power, which on a multiplier-2 account is (2 - 1.8) x equity. Until 2026-11-25 SEND refused
     that set WHOLE; with the released `execution.bp_shortfall = "scale"` (team lead 2026-11-25,
-    "1.8x + send scales to buying power") SEND first fits the buy to the buying power and sends
-    the sell in full, and the fitted set passes the gate (quantt/sleeves/fit.py).
+    "1.8x + send scales to buying power") SEND first fits the buy to 97% of the buying power
+    ("Keep 3% spare", execution.bp_fit_fraction) and sends the sell in full, and the fitted set
+    passes the gate (quantt/sleeves/fit.py).
     Synthetic: a statement about the code with the released multiple, not about the account."""
     from quantt.session.decide import Order
     cfg = config.load(sr.BOOK_PATH)
@@ -887,8 +888,9 @@ def test_send_exposure_at_the_released_cap():
     q = int((bp2 + 10_000.0) / 100.0)
     wide = [Order("AAA", "sell", q, 1, "events-20261130-AAA-1", shares, shares - q, 100.0, "fixture", "day"),
             Order("BBB", "buy", q, 1, "events-20261130-BBB-1", 0, q, 100.0, "fixture", "day")]
-    fitted, rec = fit.fit_openings(wide, keep, closes2, bp2)
-    assert [(o.symbol, o.qty) for o in fitted] == [("AAA", q), ("BBB", int((bp2 - 0.01) / 100.0))]
+    fitted, rec = fit.fit_openings(wide, keep, closes2, bp2, cfg.bp_fit_fraction)
+    assert [o.symbol for o in fitted] == ["AAA", "BBB"] and fitted[0].qty == q          # the sell in full
+    assert 0 <= cfg.bp_fit_fraction * bp2 / 100.0 - fitted[1].qty < 1                  # the buy, to 97%
     assert rec["binding"] == "buying_power"
     assert gt.gate_exposure(fitted, keep, closes2, eq, bp2, float("inf"), cap, sized_equity=eq,
                             current_gross=gross, maintenance_margin=maint) == []

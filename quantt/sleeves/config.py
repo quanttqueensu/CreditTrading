@@ -56,6 +56,11 @@ are notes and are ignored.
                        day's OPENING orders to the buying power read at SEND and sends the
                        closing ones in full (`quantt/sleeves/fit.py`). Any other value, or any
                        other key in the block, raises.
+                       `bp_fit_fraction`, REQUIRED with "scale" (team lead 2026-11-25, "Keep 3%
+                       spare": 0.97): the share of the live buying power the fit sizes the
+                       openings to, 0 < x <= 1. There is no default: a spare nobody chose is a
+                       limit nobody chose. With "refuse" or no `bp_shortfall` it is not read,
+                       so reverting by deleting `bp_shortfall` alone is safe.
 """
 from __future__ import annotations
 
@@ -110,6 +115,7 @@ class Config:
     max_orders: int
     window_minutes_before_close: tuple   # (first, last), e.g. (8, 2)
     bp_shortfall: str = "refuse"         # execution.bp_shortfall; absent = "refuse", today's send
+    bp_fit_fraction: float | None = None  # execution.bp_fit_fraction; required with "scale"
 
     def sleeve(self, slug: str) -> Sleeve:
         for s in self.sleeves:
@@ -182,7 +188,7 @@ def load(path: Path) -> Config:
             or not w[0] > w[1] > 0):
         raise ConfigError(f"{path}: execution.window_minutes_before_close must be [first, last] whole minutes, first > last > 0")
     extra = sorted(k for k in ex if not k.startswith("_")
-                   and k not in ("mode", "window_minutes_before_close", "bp_shortfall"))
+                   and k not in ("mode", "window_minutes_before_close", "bp_shortfall", "bp_fit_fraction"))
     if extra:
         raise ConfigError(f"{path}: unknown key(s) {extra} in execution; a typo here would leave a "
                           "setting off without saying so")
@@ -190,10 +196,18 @@ def load(path: Path) -> Config:
     if short not in BP_SHORTFALL:
         raise ConfigError(f"{path}: execution.bp_shortfall {short!r} is not one of {list(BP_SHORTFALL)} "
                           "(absent: refuse)")
+    frac = ex.get("bp_fit_fraction")
+    if short == "scale" and frac is None:
+        raise ConfigError(f"{path}: execution.bp_shortfall is 'scale' and execution.bp_fit_fraction is "
+                          "missing; the share of buying power the fit sizes to has no default")
+    if frac is not None and (isinstance(frac, bool) or not isinstance(frac, (int, float))
+                             or not math.isfinite(frac) or not 0 < frac <= 1):
+        raise ConfigError(f"{path}: execution.bp_fit_fraction must be a number in (0, 1], got {frac!r}")
     return Config(book=book, sleeves=tuple(sleeves),
                   min_order_usd=_num(path, "min_order_usd", raw["min_order_usd"], positive=False),
                   max_gross_x_equity=_num(path, "max_gross_x_equity", raw["max_gross_x_equity"]),
                   max_name_usd=_num(path, "max_name_usd", raw["max_name_usd"]),
                   max_stale_sessions=_int(path, "max_stale_sessions", raw["max_stale_sessions"]),
                   max_orders=_int(path, "max_orders", raw["max_orders"]),
-                  window_minutes_before_close=(w[0], w[1]), bp_shortfall=short)
+                  window_minutes_before_close=(w[0], w[1]), bp_shortfall=short,
+                  bp_fit_fraction=None if frac is None else float(frac))
