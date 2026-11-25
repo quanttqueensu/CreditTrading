@@ -34,7 +34,10 @@ the same `eod_rows`. It has no nightly risk report (scripts/ops/risk_daily.py is
 C4's), so its section says so as an UNMEASURED line rather than printing a drawdown judged
 against lines nobody has set: its HALVE and KILL levels are the team lead's (ROADMAP 7.4). Until
 its collector has written the file, its section reads UNMEASURED and the combined line sums the
-other two, naming it as left out.
+other two, naming it as left out. Once it has, the combined line sums all three over the sessions
+all of them share, so it restarts on the events account's first official session, and says so
+(team lead, 2026-11-25, "All three only"); the core and C4 record before that date is in each
+book's own section.
 
 WHAT "COMBINED" MEANS. The sum of the accounts' official equity on each common session, and
 its change. The accounts are separate paper accounts with separate limits; there is no
@@ -205,10 +208,23 @@ def combined(books: list) -> dict:
     eq = [sum(m[d] for m in by) for d in common]
     hwm, i, dd = drawdown(eq)
     behind = [f"{b['book']} (newest official row {b['official']['last']})" for b in have if b["official"]["last"] != max(x["official"]["last"] for x in have)]
+    # The account(s) a book that is behind is behind: named, never "the other accounts" (release
+    # check of 573a1a4: with cef and c4 both a session behind events, each read as behind the other).
+    ahead = [b["book"] for b in have if b["official"]["last"] == max(x["official"]["last"] for x in have)]
+    # THE RESTART (team lead, 2026-11-25, "All three only"): the line sums every account over the
+    # sessions all of them share, so an EOD_ONLY account whose history begins later moves its start
+    # to that account's first session. It is said, with where the earlier record is; never hidden.
+    core = [b for b in have if b["book"] in BOOKS]
+    late = [b["book"] for b in have if b["book"] not in BOOKS]
+    restart = None
+    if core and late:
+        core_first = min(set.intersection(*[{d for d, _, _ in b["_rows"]} for b in core]))
+        if core_first < common[0]:
+            restart = {"on": common[0], "by": late, "before": [b["book"] for b in core], "core_first": core_first}
     return {"books": [b["book"] for b in have], "first": common[0], "last": common[-1], "sessions": len(common) - 1,
             "equity": eq[-1], "day_change": eq[-1] - eq[-2], "to_date": eq[-1] - eq[0], "start_equity": eq[0],
             "hwm": hwm, "hwm_date": common[i], "drawdown": dd, "behind": behind,
-            "left_out": [b["book"] for b in books if "_rows" not in b]}
+            "left_out": [b["book"] for b in books if "_rows" not in b], "ahead": ahead, "restart": restart}
 
 
 def shadow_table(text: str) -> dict:
@@ -267,10 +283,17 @@ def render(page: dict) -> str:
                    f"to date {_usd(c['to_date'])} on ${c['start_equity']:,.2f}")
         out.append(f"- Drawdown {c['drawdown']:.2%} from the high-water mark ${c['hwm']:,.2f} ({c['hwm_date']}); for information: "
                    "there is no combined risk budget (team lead, 2026-11-18)")
+        r = c["restart"]
+        if r:
+            whose = (f"the {r['by'][0]} account's official history begins" if len(r["by"]) == 1 else
+                     f"the {' and '.join(r['by'])} accounts' official histories begin")
+            out.append(f"- The combined line restarts on {r['on']}, when {whose}: "
+                       f"it sums every account over the sessions all of them share (team lead, 2026-11-25). The "
+                       f"{' + '.join(r['before'])} record before that date is in each book's own section.")
         for b in c["behind"]:
             out.append(f"- NOTE: {b} is behind the other account; the combined line stops at the last session both have"
                        if len(c["books"]) == 2 else
-                       f"- NOTE: {b} is behind the other accounts; the combined line stops at the last session all have")
+                       f"- NOTE: {b} is behind {' and '.join(c['ahead'])}; the combined line stops at the last session all have")
         for b in c["left_out"]:
             out.append(f"- NOTE: {b} has no readable official history (its section says why); the combined line leaves it out")
     for b in page["books"]:

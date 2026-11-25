@@ -844,7 +844,7 @@ EVENTS_SCRIPT = (r"""S=@STATE@
 q events.load_state systemctl show -p LoadState --value @SEND@
 q events.dry_run sh -c "systemctl show -p Environment --value @SEND@ | tr ' ' '\n' | grep '^DRY_RUN=' || true"
 q events.timers systemctl is-active @TIMERS@
-q events.timers_enabled systemctl is-enabled @TIMERS@
+q events.timers_enabled sh -c 'for t in @TIMERS@; do if [ "$(systemctl show -p LoadState --value "$t" 2>/dev/null)" = not-found ]; then echo "$t=not-installed"; else echo "$t=$(systemctl is-enabled "$t" 2>/dev/null)"; fi; done'
 q events.auto_armed sudo -n sh -c "if [ -e $S/AUTO_ARMED ]; then echo present; elif [ -d $S ]; then echo absent; else echo no-state-dir; fi"
 qw events.verify sudo -n -u @USER@ python3 -I -c "@VERIFY_PY@" "$S"
 q events.newest_plan sudo -n -u @USER@ python3 -I -c "@PLAN_PY@" "$S"
@@ -854,7 +854,16 @@ printf 'events.END\t0\tquantt-prod-state\n'
     .replace("@TIMERS@", " ".join(EVENTS_TIMERS)).replace("@USER@", iv.SERVICE_USER)
     .replace("@VERIFY_PY@", _EVENTS_VERIFY_PY).replace("@PLAN_PY@", _PLAN_PY)
     .replace("@PNL_PY@", _EVENTS_PNL_PY))
-# What vm() reads by default: every install_vm book, then the events book.
+# EACH TIMER'S is-enabled IS READ ON ITS OWN (release check of 573a1a4). One
+# `systemctl is-enabled A B C D` stops at a unit with no unit file and prints its error, so
+# before the events installer has written quantt-events-collect.timer (the release after
+# 2026-11-25) the whole reading went UNMEASURED and the line printed raw dicts. The loop
+# above prints `<timer>=<word>` per timer; a timer whose LoadState is `not-found` is
+# `not-installed`, read as "not installed yet", and an empty word (is-enabled could not
+# answer) is that timer's gap alone. Arming is still read from the send timer only.
+EVENTS_NOT_INSTALLED = "not-installed"
+# What vm() reads by default: every install_vm book, then the events book. The banner passes
+# OTHER_VM_BOOKS: it prints no per-book line and its call has a 3-second budget.
 VM_BOOK_READS = OTHER_VM_BOOKS + (EVENTS_BOOK,)
 
 
@@ -908,12 +917,20 @@ def _events_from_readings(got: dict, alias: str) -> dict:
         dry = (_val(None) if not vals else _val(vals[0]) if len(vals) == 1 else
                _unm(f"systemd reports {len(vals)} DRY_RUN assignments: {vals}"))
     out["dry_run"] = dry
-    for key, verb in (("timers", "is-active"), ("timers_enabled", "is-enabled")):
-        rc, v = reading(key)
-        words = (v or "").split()
-        out[key] = (_val(dict(zip(EVENTS_TIMERS, words)))
-                    if rc is not None and len(words) == len(EVENTS_TIMERS) else
-                    _unm(f"`systemctl {verb} {' '.join(EVENTS_TIMERS)}` exited {rc}: {scrub(v or '')}"))
+    rc, v = reading("timers")
+    words = (v or "").split()
+    out["timers"] = (_val(dict(zip(EVENTS_TIMERS, words)))
+                     if rc is not None and len(words) == len(EVENTS_TIMERS) else
+                     _unm(f"`systemctl is-active {' '.join(EVENTS_TIMERS)}` exited {rc}: {scrub(v or '')}"))
+    rc, v = reading("timers_enabled")
+    pairs = [w.split("=", 1) for w in (v or "").split()]
+    # `<timer>=<word>` once per timer, in order (the comment on EVENTS_NOT_INSTALLED); an empty word is
+    # None, so that timer alone reads UNMEASURED (`_systemd_scheduled`, `_events_timer_text`).
+    out["timers_enabled"] = (_val({t: (w or None) for t, w in pairs})
+                             if rc is not None and all(len(x) == 2 for x in pairs)
+                             and [x[0] for x in pairs] == list(EVENTS_TIMERS) else
+                             _unm(f"the per-timer `systemctl is-enabled` of {' '.join(EVENTS_TIMERS)} "
+                                  f"exited {rc}: {scrub(v or '')}"))
     rc, v = reading("auto_armed")
     out["auto_armed"] = ({"present": _val(True), "absent": _val(False),
                           "no-state-dir": _val(False, note=f"no {st}")}.get(v)
@@ -1550,6 +1567,16 @@ def _render_vm_book(p, v: dict, label: str, clone: bool = True) -> None:
     p("  plan shape", shape_text(v.get("plan_shape")))
 
 
+def _events_timer_text(t: str, active: dict, enabled: dict) -> str:
+    """`send active/enabled`, `collect not installed yet`, or a word of UNMEASURED for the one
+    reading that is missing: never a reading's raw dict (release check of 573a1a4)."""
+    a = (active.get("value") or {}).get(t)
+    e = (enabled.get("value") or {}).get(t)
+    if e == EVENTS_NOT_INSTALLED:
+        return f"{_stem(t)} not installed yet"
+    return f"{_stem(t)} {a or 'UNMEASURED'}/{e or 'UNMEASURED'}"
+
+
 def _render_events_book(p, v: dict, label: str) -> None:
     """The events book's lines, C4's where the meaning is the same: arming by the runner's
     gates 1 and 2 on its SEND unit, the timers, AUTO_ARMED, the newest verdict, the account
@@ -1559,11 +1586,10 @@ def _render_events_book(p, v: dict, label: str) -> None:
         return
     p("  DRY_RUN (send unit, loaded)", _dry_text(v.get("dry_run")))
     ta, te = v.get("timers") or {}, v.get("timers_enabled") or {}
-    if "value" in ta and "value" in te:
-        p("  timers (active/enabled)", ", ".join(f"{_stem(k)} {a}/{te['value'].get(k)}"
-                                                 for k, a in ta["value"].items()))
-    else:
-        p("  timers", f"is-active {show(ta)}; is-enabled {show(te)}")
+    p("  timers (active/enabled)", ", ".join(_events_timer_text(t, ta, te) for t in EVENTS_TIMERS))
+    for what, r in (("is-active", ta), ("is-enabled", te)):
+        if "value" not in r:
+            p(f"    {what}", show(r))
     p("  AUTO_ARMED", _bool_text(v.get("auto_armed"), f"{v['state_dir']}/AUTO_ARMED"))
     p("  last verdict", verify_text(v.get("verify_last")) + "  (newest verify.json)")
     p("  account after the close", equity_text(v.get("equity")))

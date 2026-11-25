@@ -1054,6 +1054,42 @@ partial send.
 
 **Rolling back** is the same procedure with the previous tag.
 
+**The events book at a release** (`quantt/sleeves/deploy/README.md`). Its units are written by
+its own installer, not by `qi`, so a release that changes them re-runs it after the core's
+install has moved the clone, and after the shadow installer if that runs too (its `chmod 700`
+masks the events ACL). The installer rewrites every events unit with `DRY_RUN=1`, which disarms
+the send; the team lead re-arms on a go, after the order list is shown, with the `sed` it prints.
+From the release after 2026-11-25 (the events P&L of record, docs/RUNNER.md "As built
+(2026-11-25)") it needs `--eod-from`:
+
+```bash
+sudo sh /home/quantt/prod/quantt-alpaca/quantt/sleeves/deploy/install_events_vm.sh \
+    --vault <vault-name> --eod-from 2026-11-20 --keep-state
+```
+
+`2026-11-20` is the team lead's (2026-11-25): the events account's first plan, on 2026-11-20,
+read $100,000 (E-2026-11-20-10), and nothing traded before it. The first collect slot is 17:20
+New York; `sudo systemctl start quantt-events-collect.service` reads it at once (GETs only),
+then `python3 -m ops.orient` PNL shows the events record.
+
+**Rolling back past that release** (release check of 573a1a4). A tag before it does not know
+`quantt-events-collect.service` and `.timer`: `qi --book c4` and `qi --reports` at the old tag
+refuse on them as units no book installs, and the old events installer neither stops nor removes
+them. Before installing the old tag, stop and remove them by hand (they only read the account):
+
+```bash
+sudo systemctl disable --now quantt-events-collect.timer
+sudo systemctl stop quantt-events-collect.service
+sudo rm -f /etc/systemd/system/quantt-events-collect.service /etc/systemd/system/quantt-events-collect.timer
+sudo systemctl daemon-reload
+```
+
+`<events state>/eod_equity.csv` stays where it is and stops advancing. The public site's
+exporter, at whatever tag the site clone holds, still reads it as the Event Book's official
+record, so the book stops at the file's last session and the site names the newer reading as
+one that "does not follow its last official close" (`dashboard/build.py` `pending_reading`).
+Move the file aside, as `quantt`, if the book should go back to its after-close readings.
+
 **Re-running `bootstrap.sh` is not an update path.** It refuses while any quantt
 timer runs or a quantt job runs or is queued, because it reinstalls packages
 into the venv. It refuses while an install holds the lock, and on an existing

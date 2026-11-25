@@ -1218,7 +1218,14 @@ changes: no runner, gate, plan or send is touched.
   day_change, the sleeves marked at the daily-bar close), under its own legend and never summed
   with another book. `ops.daily_page` reads it as a third account (official history only; "no
   risk report is built" is said as UNMEASURED), sums all three over their common sessions and
-  names it as left out while it has no history. The public site needed no change: its exporter
+  names it as left out while it has no history. Summing all three restarts the combined line on
+  the events account's first official session; one line says so and points to each book's own
+  section for the core and C4 record before it (team lead, 2026-11-25, "All three only"). The
+  events start passed to the installer is `--eod-from 2026-11-20` (team lead, 2026-11-25: the
+  first plan read $100,000 that day, and nothing traded before it). The SessionStart banner's
+  3-second call leaves the events reads out (`books=OTHER_VM_BOOKS`; it prints no per-book line);
+  orient keeps them. Each events timer's is-enabled is read on its own, so a timer not yet
+  installed reads "not installed yet" and hides nothing else. The public site needed no change: its exporter
   reads every book's eod_equity.csv by one function and the portfolio prefers an official
   history, so the Event Book switches from its after-close readings when the file appears
   (`dashboard/tests/test_events_official.py`).

@@ -62,10 +62,14 @@ def ev_pnl_raw(eod_rows=EV_EOD, scores=EV_SCORES, scores_n=None):
 def events_part(dry="DRY_RUN=0", auto="present", timers="active active active active",
                 enabled="enabled enabled enabled enabled", verify=VERIFY_SUM, plan=EV_PLAN,
                 pnl=None, end=True) -> str:
+    """`enabled` is one word per timer in EVENTS_TIMERS order ("" for a word is-enabled did not
+    give), sent as the per-timer loop prints it: `<timer>=<word>`."""
     pnl = (0, json.dumps(ev_pnl_raw())) if pnl is None else pnl
+    words = enabled.split(" ")
+    per_timer = " ".join(f"{t}={w}" for t, w in zip(ps.EVENTS_TIMERS, words))
     rows = [("events.load_state", 0, "loaded"), ("events.dry_run", 0, dry),
             ("events.timers", 0 if set(timers.split()) == {"active"} else 3, timers),
-            ("events.timers_enabled", 0, enabled), ("events.auto_armed", 0, auto),
+            ("events.timers_enabled", 0, per_timer), ("events.auto_armed", 0, auto),
             ("events.verify", 0, verify), ("events.newest_plan", 0, plan), ("events.pnl", *pnl)]
     if end:
         rows.append(("events.END", 0, "quantt-prod-state"))
@@ -195,6 +199,63 @@ def test_render_prints_the_events_book_beside_c4(tmp_path, ssh_config):
     assert d["verdict"]["prod"] == "vm", "the one-prod verdict is still the core's"
 
 
+FAKE_SYSTEMCTL = """#!/bin/sh
+# systemctl as the VM answers before the events installer writes the collect timer: LoadState
+# not-found for it, and is-enabled failing on it exactly as one `is-enabled A B C D` did.
+case "$1" in
+  show) case "$5" in *collect*) echo not-found ;; *) echo loaded ;; esac ;;
+  is-enabled)
+    for u in "$@"; do
+      case "$u" in
+        is-enabled) ;;
+        *collect*) echo "Failed to get unit file state for $u: No such file or directory" >&2; exit 1 ;;
+        *verify*) echo disabled ;;
+        *) echo enabled ;;
+      esac
+    done ;;
+esac
+"""
+
+
+def test_the_real_timer_line_reads_each_timer_and_a_missing_collect_timer_is_not_installed_yet(tmp_path):
+    """Release check of 573a1a4: one `systemctl is-enabled` of all four stopped at the missing
+    collect timer, so the whole reading went UNMEASURED and printed raw dicts. The line the VM
+    runs, run here under sh with a fake systemctl on PATH."""
+    import os
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "systemctl").write_text(FAKE_SYSTEMCTL)
+    (bin_ / "systemctl").chmod(0o755)
+    q_def = ps._REMOTE_TEMPLATE.splitlines()[0]
+    line = next(ln for ln in ps.EVENTS_SCRIPT.splitlines() if ln.startswith("q events.timers_enabled"))
+    r = subprocess.run(["sh", "-c", q_def + "\n" + line], capture_output=True, text=True, timeout=30,
+                       env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"})
+    key, rc, text = r.stdout.rstrip("\n").split("\t", 2)
+    got = {"load_state": (0, "loaded"), "dry_run": (0, "DRY_RUN=0"), "auto_armed": (0, "present"),
+           "timers": (3, "active active active inactive"), key.split(".", 1)[1]: (int(rc), text)}
+    b = ps._events_from_readings(got, "quantt-vm")
+    assert b["timers_enabled"]["value"] == {"quantt-events-plan.timer": "enabled", "quantt-events-send.timer": "enabled",
+                                            "quantt-events-verify.timer": "disabled",
+                                            "quantt-events-collect.timer": ps.EVENTS_NOT_INSTALLED}
+    assert b["arming"] == ps.ARMED and b["scheduled"]["why"] == "quantt-events-send.timer active"
+    lines = []
+    ps._render_events_book(lambda label, value="": lines.append(f"{label} {value}"), b, "VM book events")
+    t = next(ln for ln in lines if ln.startswith("  timers"))
+    assert t == ("  timers (active/enabled) plan active/enabled, send active/enabled, verify active/disabled, "
+                 "collect not installed yet"), t
+    assert "{" not in "\n".join(lines), "no raw dict on the page"
+
+
+def test_a_timer_is_enabled_cannot_answer_is_that_timers_gap_alone(ssh_config):
+    m = ps.vm(ssh_config=ssh_config, run=vm_run(full_reply(enabled="enabled enabled  enabled")))
+    b = m["books"]["events"]
+    assert b["timers_enabled"]["value"]["quantt-events-verify.timer"] is None
+    assert b["arming"] == ps.ARMED, "arming is read from the send timer"
+    lines = []
+    ps._render_events_book(lambda label, value="": lines.append(f"{label} {value}"), b, "VM book events")
+    assert "verify active/UNMEASURED, collect active/enabled" in "\n".join(lines)
+
+
 # ---------------------------------------------------------------------- orient --
 
 def _prod(events_files=None, events=True):
@@ -258,6 +319,32 @@ def test_the_page_reads_the_third_account_and_sums_all_three_over_their_common_s
     assert "over the 1 session(s) all 3 have an official row for" in text and "## events" in text
     assert "emit eod_events /home/quantt/quantt_state/events/eod_equity.csv" in dp.REMOTE_SCRIPT
     assert "risk_events" not in dp.REMOTE_SCRIPT
+
+
+def test_the_combined_line_restarts_when_the_events_history_begins_and_says_where_the_rest_is():
+    """Team lead, 2026-11-25, "All three only": the line sums every account over the sessions all
+    share, so it starts on the events account's first official session (2026-01-06 here, a session
+    after cef's and c4's first), and one plain line says so."""
+    page = dp.build(reply(full(eod_events=eod(EV))))
+    r = page["combined"]["restart"]
+    assert r == {"on": "2026-01-06", "by": ["events"], "before": ["cef", "c4"], "core_first": "2026-01-05"}
+    text = dp.render(page)
+    assert ("- The combined line restarts on 2026-01-06, when the events account's official history begins: it sums every "
+            "account over the sessions all of them share (team lead, 2026-11-25). The cef + c4 record before "
+            "that date is in each book's own section.") in text
+    same_day = dp.build(reply(full(eod_events=eod([("2026-01-05", 50000.0, None)] + EV))))
+    assert same_day["combined"]["restart"] is None and "restarts on" not in dp.render(same_day)
+
+
+def test_a_book_behind_names_the_account_actually_ahead():
+    """Release check of 573a1a4: with cef and c4 a session behind events, each read as "behind the
+    other accounts". The account ahead is named."""
+    page = dp.build(reply(full(eod_events=eod(EV + [("2026-01-08", 50200.0, 100.0)]))))
+    assert page["combined"]["ahead"] == ["events"] and page["combined"]["last"] == "2026-01-07"
+    text = dp.render(page)
+    assert "- NOTE: cef (newest official row 2026-01-07) is behind events; the combined line stops" in text
+    assert "- NOTE: c4 (newest official row 2026-01-07) is behind events; the combined line stops" in text
+    assert "the other accounts" not in text
 
 
 def test_without_its_history_the_events_account_is_named_and_left_out_of_the_combined_line():
@@ -334,7 +421,9 @@ def test_daily_page_core_c4_and_combined_are_f1003a8s_with_no_events_record(tmp_
     raw = reply(full(eod_c4=eod(C4), eod_cef=eod(CEF)))
     po, pn = old.build(raw), dp.build(raw)
     assert pn["books"][:2] == po["books"] and pn["books"][2]["book"] == "events"
-    assert {k: v for k, v in pn["combined"].items() if k != "left_out"} == po["combined"]
+    new_keys = ("left_out", "ahead", "restart")
+    assert {k: v for k, v in pn["combined"].items() if k not in new_keys} == po["combined"]
+    assert (pn["combined"]["left_out"], pn["combined"]["restart"]) == (["events"], None)
     so, sn = _sections(old.render(po)), _sections(dp.render(pn))
     assert sn["cef"] == so["cef"] and sn["c4"] == so["c4"]
     assert [ln for ln in sn["Combined"] if "events" not in ln] == so["Combined"]

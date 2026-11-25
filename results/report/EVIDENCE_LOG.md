@@ -6188,3 +6188,21 @@ that adds it does not exist when it is written.
 - source: `quantt/collect/collect.py` @ `f1003a8`; `quantt/sleeves/deploy/install_events_vm.sh` @ `f1003a8`; `ops/prod_state.py` @ `f1003a8`; `ops/orient.py` @ `f1003a8`; `ops/daily_page.py` @ `f1003a8`; `docs/RUNNER.md` @ `f1003a8` ("As built (2026-11-25)" and the changed files and tests are in the commit that carries this entry)
 - supports: §1, §5
 - status: current. Built on branch `events-pnl-of-record`, committed locally, not pushed, not merged, installed nowhere. Not live until the weekend release: the events installer must be re-run with `--eod-from`, which re-renders every events unit with DRY_RUN=1, and the team lead re-arms the send unit on a go
+
+### E-2026-11-25-62 · Rulings and review fixes on the events P&L of record: its record starts 2026-11-20, the daily page sums all three accounts only, and the banner leaves the events reads out
+- kind: ruling
+- era: ALPACA
+- date: 2026-11-25
+- figures:
+  - the team lead's rulings, by question prompt on 2026-11-25, after an independent review of 573a1a4 returned GO with should-fix items: the events installer's `--eod-from` "20 Nov 2026"; the daily page's combined line "All three only" [S]
+  - why 2026-11-20: the events account's first scheduled plan, on 2026-11-20, read its equity as $100,000.00, and nothing traded before it (E-2026-11-20-10) [S]
+  - the combined line sums every account over the sessions all of them share, so it restarts on the events account's first official session; one line now says so and points to each book's own section for the core and C4 record before it [V]
+  - review fix 1: the SessionStart banner's 3-second ssh call passes `books=ops.prod_state.OTHER_VM_BOOKS`, so the events reads (eight remote commands, three python starts) stay out of it; orient keeps them [V]
+  - review fix 2: docs/RUNBOOK.md 8.6 says a rollback past this release must first stop and remove `quantt-events-collect.service` and `.timer` by hand, because the older installers neither know nor remove them [V]
+  - review fix 3: each events timer's is-enabled is read on its own; a timer whose LoadState is not-found reads "not installed yet" and hides nothing else, and no raw reading is printed; arming is still read from the send timer [V]
+  - review fix 4: a book behind on the daily page names the account(s) ahead instead of "the other accounts"; the two-account wording is unchanged [V]
+  - eight new or changed tests fail with 573a1a4's `ops/prod_state.py`, `ops/daily_page.py` and `.claude/hooks/book_state.py`, among them the real per-timer line run under sh against a fake systemctl; the core's and C4's no-op proofs against f1003a8 still pass [V]
+  - `python3 -m pytest`: exit 0; `python3 -m ops.doc_audit --check`: 0 DRIFT [V]
+- source: `ops/prod_state.py` @ `573a1a4`; `ops/daily_page.py` @ `573a1a4`; `.claude/hooks/book_state.py` @ `573a1a4`; `docs/SYSTEM.md` @ `573a1a4` (§5, the three events rows, and the changes and tests, are in the commit that carries this entry)
+- supports: §5
+- status: current. On branch `events-pnl-of-record`, committed locally, not pushed, not merged, installed nowhere. The `--eod-from 2026-11-20` value is written into docs/RUNBOOK.md 8.6 and quantt/sleeves/deploy/README.md for the weekend release

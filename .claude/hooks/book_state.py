@@ -120,7 +120,10 @@ def collect(vm: str = "live") -> dict:
     "cached" (the status line: never ssh), or "skip"."""
     lap = ps.laptop()
     if vm == "live":
-        v = ps.vm(timeout=BANNER_VM_TIMEOUT_S)
+        # The install_vm books only, not the events book (release check of 573a1a4): the banner
+        # prints no per-book line, and the events reads add eight remote commands and three
+        # python starts to a call with a 3-second budget. orient reads them (ps.VM_BOOK_READS).
+        v = ps.vm(timeout=BANNER_VM_TIMEOUT_S, books=ps.OTHER_VM_BOOKS)
         _write_vm_cache(v)
     elif vm == "cached":
         v = _read_vm_cache()

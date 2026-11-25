@@ -41,10 +41,16 @@ decision files only.
 ## Install
 
 Outside 12:30–13:00 and 15:30–16:00 New York, on the VM:
-`sudo sh /home/quantt/prod/quantt-alpaca/quantt/sleeves/deploy/install_events_vm.sh --vault <vault-name> --eod-from YYYY-MM-DD`
-(add `--keep-state` once the book has a ledger). `--eod-from` is required since 2026-11-25: the date the events
-paper account was first funded, the team lead's to state. Alpaca returns equity 0 for days before funding and
-the collector drops them, so a date on or before funding gives the same file; a later one cuts real rows.
+`sudo sh /home/quantt/prod/quantt-alpaca/quantt/sleeves/deploy/install_events_vm.sh --vault <vault-name> --eod-from 2026-11-20`
+(add `--keep-state` once the book has a ledger: the installer refuses without it and says so). `--eod-from` is required since
+2026-11-25: the start of the account's P&L of record, the team lead's to state. **For this account it is
+`2026-11-20`** (team lead, 2026-11-25): its first plan, on 2026-11-20, read $100,000 (E-2026-11-20-10), and
+nothing traded before it. Alpaca returns equity 0 for days before funding and the collector drops them, so a
+date on or before funding gives the same file; a later one cuts real rows.
+
+**Rolling back to a release before the collect unit**: stop and remove `quantt-events-collect.service` and
+`.timer` by hand first (docs/RUNBOOK.md 8.6, "Rolling back past that release"). The older installers neither
+know nor remove them, and `install_vm --book c4` or `--reports` at the old tag refuses on them.
 
 What it does, in order. It stops at the first check that fails and prints why.
 
