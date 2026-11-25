@@ -1,0 +1,59 @@
+"""The optional book keys (public, decides, compare_to): absent means what every book did before; bad values refuse."""
+import json
+from pathlib import Path
+
+import pytest
+
+from shadow import book as book_mod
+
+BOOKS = Path(__file__).resolve().parents[1] / "books"
+C4 = ("c4_mirror", "c4_spy_hedge")
+BASE = {"slug": "t1", "card": "none", "signal": "shadow.tests._signals:last_return", "fill": "next_close",
+        "panels": {}, "refresh": [], "notional_usd": 1_000_000, "started": "2026-01-05", "enabled": True}
+
+
+def _write(d, **over):
+    raw = {**BASE, **over}
+    f = d / f"{raw['slug']}.json"
+    f.write_text(json.dumps(raw))
+    return f
+
+
+def test_the_eleven_other_books_carry_no_new_key_and_load_as_before():
+    others = [p for p in sorted(BOOKS.glob("*.json")) if p.stem not in C4]
+    assert len(others) == 11
+    for p in others:
+        assert not set(json.loads(p.read_text())) & set(book_mod.OPTIONAL), p.name
+        b = book_mod.load(p)
+        assert (b.public, b.decides, b.compare_to) == (True, "any", None)
+
+
+def test_the_c4_books_are_private_decide_in_the_morning_and_refresh_once_in_slug_order():
+    books = {b.slug: b for b in book_mod.load_all(BOOKS)}
+    order = [b.slug for b in book_mod.load_all(BOOKS)]
+    assert order.index("c4_mirror") < order.index("c4_spy_hedge")      # the mirror's refresh runs first
+    m, h = books["c4_mirror"], books["c4_spy_hedge"]
+    assert (m.public, m.decides, h.public, h.decides) == (False, "morning", False, "morning")
+    assert m.refresh and h.refresh == () and h.compare_to == "c4_mirror" and m.compare_to is None
+
+
+@pytest.mark.parametrize("over, match", [
+    ({"public": "no"}, "public"),
+    ({"decides": "evening"}, "decides"),
+    ({"compare_to": "t1"}, "compare_to"),
+    ({"compare_to": "Bad Slug"}, "compare_to"),
+])
+def test_a_bad_optional_key_refuses(tmp_path, over, match):
+    with pytest.raises(book_mod.BookError, match=match):
+        book_mod.load(_write(tmp_path, **over))
+
+
+def test_compare_to_must_name_a_book_with_the_same_notional(tmp_path):
+    _write(tmp_path, slug="aa", compare_to="bb")
+    with pytest.raises(book_mod.BookError, match="same notional"):
+        book_mod.load_all(tmp_path)
+    _write(tmp_path, slug="bb", notional_usd=5)
+    with pytest.raises(book_mod.BookError, match="same notional"):
+        book_mod.load_all(tmp_path)
+    _write(tmp_path, slug="bb")
+    assert [b.slug for b in book_mod.load_all(tmp_path)] == ["aa", "bb"]

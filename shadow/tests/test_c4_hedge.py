@@ -225,6 +225,12 @@ def test_the_two_books_differ_by_the_spy_leg_alone(tmp_path):
         assert diff == pytest.approx(leg, abs=0.02)
     # the decision fills at the plan's own session's close: the first scored session is the one after it
     assert scored[0] == next_trading_day(next_trading_day(A)).isoformat()
+    # the private page's pair compares exactly these sessions, and the difference is the SPY leg
+    from shadow import scoreboard
+    pr, why = scoreboard.paired(st, books[1], books[0])
+    assert [str(d) for d in pr["date"]] == list(scored) and why["different decision"] == why["different panels"] == 0
+    legs = sum(1_000_000 * h * (spy[d] / spy[sc["c4_mirror"].at[d, "prev"]] - 1) for d in scored)
+    assert float(pr["pnl_price_usd_a"].sum() - pr["pnl_price_usd_b"].sum()) == pytest.approx(legs, abs=0.05)
 
 
 def test_a_decision_does_not_change_when_later_rows_are_removed(tmp_path):
@@ -291,14 +297,18 @@ def test_a_flat_plan_holds_nothing_in_either_book(tmp_path):
 
 # ------------------------------------------------------------------ the committed book files
 
-def test_the_two_book_files_differ_only_in_slug_and_signal():
+def test_the_two_book_files_differ_only_in_slug_signal_refresh_and_pairing():
+    """One refresh, the mirror's: it sorts first, so the hedge reads the panels the mirror just built."""
     raw = {s: json.loads((BOOKS / f"{s}.json").read_text()) for s in SLUGS}
     for s in SLUGS:
         book_mod.load(BOOKS / f"{s}.json")
-    same = {k: v for k, v in raw["c4_mirror"].items() if k not in ("slug", "signal")}
-    assert same == {k: v for k, v in raw["c4_spy_hedge"].items() if k not in ("slug", "signal")}
+    diff = ("slug", "signal", "refresh", "compare_to")
+    same = {k: v for k, v in raw["c4_mirror"].items() if k not in diff}
+    assert same == {k: v for k, v in raw["c4_spy_hedge"].items() if k not in diff}
     assert raw["c4_mirror"]["signal"].endswith(":mirror") and raw["c4_spy_hedge"]["signal"].endswith(":spy_hedge")
-    assert raw["c4_mirror"]["fill"] == "next_close"
+    assert raw["c4_mirror"]["fill"] == "next_close" and raw["c4_spy_hedge"]["refresh"] == []
+    assert len(raw["c4_mirror"]["refresh"]) == 2 and sorted(SLUGS) == list(SLUGS)
+    assert (raw["c4_mirror"]["public"], raw["c4_mirror"]["decides"]) == (False, "morning")
 
 
 def test_the_price_window_covers_a_beta():
