@@ -49,7 +49,13 @@ are notes and are ignored.
                        (the send window fits about a hundred; docs/RUNNER.md).
   execution            {mode: "late_market", window_minutes_before_close: [a, b]}: the paper
                        exception of 2026-09-29 (CLAUDE.md order-path rule 3). No other mode is
-                       built here.
+                       built here. Optionally `bp_shortfall`, the core book's key of the same
+                       name (team lead 2026-10-07 for the core; 2026-11-25 for this book, "1.8x
+                       + send scales to buying power"): ABSENT or "refuse" is the send as before
+                       (a set short of Alpaca's buying power is refused whole); "scale" fits the
+                       day's OPENING orders to the buying power read at SEND and sends the
+                       closing ones in full (`quantt/sleeves/fit.py`). Any other value, or any
+                       other key in the block, raises.
 """
 from __future__ import annotations
 
@@ -63,6 +69,8 @@ REQUIRED = ("book", "sleeves", "min_order_usd", "max_gross_x_equity", "max_name_
             "max_stale_sessions", "max_orders", "execution")
 SLEEVE_KEYS = ("slug", "family", "full_capital_usd", "backtest_vol_annual", "capital_usd", "enabled")
 OPTIONAL_SLEEVE_KEYS = ("modelled_fill_cost_bp", "promotion_waived")   # absent = not set; see the docstring
+# execution.bp_shortfall, as the core book's json spells it (quantt/session/run.py execution_for).
+BP_SHORTFALL = ("refuse", "scale")
 
 
 class ConfigError(ValueError):
@@ -101,6 +109,7 @@ class Config:
     max_stale_sessions: int
     max_orders: int
     window_minutes_before_close: tuple   # (first, last), e.g. (8, 2)
+    bp_shortfall: str = "refuse"         # execution.bp_shortfall; absent = "refuse", today's send
 
     def sleeve(self, slug: str) -> Sleeve:
         for s in self.sleeves:
@@ -172,10 +181,19 @@ def load(path: Path) -> Config:
     if (not isinstance(w, list) or len(w) != 2 or any(isinstance(x, bool) or not isinstance(x, int) for x in w)
             or not w[0] > w[1] > 0):
         raise ConfigError(f"{path}: execution.window_minutes_before_close must be [first, last] whole minutes, first > last > 0")
+    extra = sorted(k for k in ex if not k.startswith("_")
+                   and k not in ("mode", "window_minutes_before_close", "bp_shortfall"))
+    if extra:
+        raise ConfigError(f"{path}: unknown key(s) {extra} in execution; a typo here would leave a "
+                          "setting off without saying so")
+    short = ex.get("bp_shortfall", "refuse")
+    if short not in BP_SHORTFALL:
+        raise ConfigError(f"{path}: execution.bp_shortfall {short!r} is not one of {list(BP_SHORTFALL)} "
+                          "(absent: refuse)")
     return Config(book=book, sleeves=tuple(sleeves),
                   min_order_usd=_num(path, "min_order_usd", raw["min_order_usd"], positive=False),
                   max_gross_x_equity=_num(path, "max_gross_x_equity", raw["max_gross_x_equity"]),
                   max_name_usd=_num(path, "max_name_usd", raw["max_name_usd"]),
                   max_stale_sessions=_int(path, "max_stale_sessions", raw["max_stale_sessions"]),
                   max_orders=_int(path, "max_orders", raw["max_orders"]),
-                  window_minutes_before_close=(w[0], w[1]))
+                  window_minutes_before_close=(w[0], w[1]), bp_shortfall=short)

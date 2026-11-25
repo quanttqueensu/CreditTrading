@@ -831,8 +831,11 @@ def test_send_exposure_at_the_released_cap():
     equity has fallen at all (the lower of planned and live equity), and by Reg T only below
     50% x the cap of the planned equity (90% at 1.8), which binds a plan that does not add
     gross. And with the book held at the cap, a rotation that adds no gross (sell one name,
-    buy another) is refused WHOLE when its opening buy needs more than Alpaca's buying power,
-    which on a multiplier-2 account is (2 - 1.8) x equity: the runner does not scale it.
+    buy another) is refused by the gate when its opening buy needs more than Alpaca's buying
+    power, which on a multiplier-2 account is (2 - 1.8) x equity. Until 2026-11-25 SEND refused
+    that set WHOLE; with the released `execution.bp_shortfall = "scale"` (team lead 2026-11-25,
+    "1.8x + send scales to buying power") SEND first fits the buy to the buying power and sends
+    the sell in full, and the fitted set passes the gate (quantt/sleeves/fit.py).
     Synthetic: a statement about the code with the released multiple, not about the account."""
     from quantt.session.decide import Order
     cfg = config.load(sr.BOOK_PATH)
@@ -878,6 +881,17 @@ def test_send_exposure_at_the_released_cap():
     assert round(bp2) == round((2 - cap) * eq)
     assert rotate(bp2, bp2) == []
     assert [r.detail for r in rotate(bp2 + 100.0, bp2)][0].startswith("orders need")
+    # The released book file scales instead: the sell is sent in full, the buy is fitted.
+    from quantt.sleeves import fit
+    assert cfg.bp_shortfall == "scale"
+    q = int((bp2 + 10_000.0) / 100.0)
+    wide = [Order("AAA", "sell", q, 1, "events-20261130-AAA-1", shares, shares - q, 100.0, "fixture", "day"),
+            Order("BBB", "buy", q, 1, "events-20261130-BBB-1", 0, q, 100.0, "fixture", "day")]
+    fitted, rec = fit.fit_openings(wide, keep, closes2, bp2)
+    assert [(o.symbol, o.qty) for o in fitted] == [("AAA", q), ("BBB", int((bp2 - 0.01) / 100.0))]
+    assert rec["binding"] == "buying_power"
+    assert gt.gate_exposure(fitted, keep, closes2, eq, bp2, float("inf"), cap, sized_equity=eq,
+                            current_gross=gross, maintenance_margin=maint) == []
 
 
 # -------------------------------------------------------------------------- prices

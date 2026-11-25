@@ -226,7 +226,7 @@ gets one recorded exception, **paper only**: `ops/books/cef_discount_book.json`
   print (`fill_vs_auction_bp`), beside the shadow benchmark. Revisit after a week.
 - **Revert:** delete the `execution` block; the runner sends `cls` exactly as before.
 
-## As built (2026-11-24): four rulings after the health check (late NAVs, the drawdown read, unnamed corporate actions, the events cap)
+## As built (2026-11-24): four rulings after the health check (late NAVs, the drawdown read, unnamed corporate actions, the events cap), and the events book's buying-power fit (2026-11-25)
 
 The team lead ruled these by question prompt on 2026-11-24, after the health check of the
 three paper books (`results/ops/HEALTH_CHECK_2026-11-24.md`, which carries the measurements
@@ -382,16 +382,83 @@ supersedes 2026-11-24's "Raise the cap to 1.6x instead", which dcb447f built.
     buys and short sales need more buying power than that is refused: exit 11, nothing sent,
     and verify reads a MISSED day. The backup slot retries on fresh reads, but it is refused
     again unless buying power has changed. PLAN shows the same check as
-    `would_refuse_at_send`, and does not scale for it either.
+    `would_refuse_at_send`, and does not scale for it either. *Superseded 2026-11-25 (team
+    lead, "1.8x + send scales to buying power"): the events book file sets
+    `execution.bp_shortfall = "scale"`, and SEND scales the opening orders to the buying power
+    instead (item 5). The stress rule, Reg T and maintenance still refuse whole.*
   - **max_name_usd.** Not moved by the cap: the largest net name is the IWM hedge, bounded by
     the sleeves' `capital_usd`.
 - `quantt/sleeves/tests/test_run.py` pins 1.8 and runs these gates at the released cap. That
-  includes a rotation, with the book held at the cap, that is refused whole on buying power on
-  a multiplier-2 account.
+  includes a rotation, with the book held at the cap, that the gate refuses on buying power on
+  a multiplier-2 account, and that the released fit (item 5) scales so that it passes.
 - **Revert:** set 1.6 (or 1.5), and only between a send and the next PLAN. A plan decided at
   the higher cap and sent under a lower one is refused at SEND if it adds gross above the lower
   cap × the lower of planned and live equity, so the day is missed (reviewer of dcb447f).
   Raising the cap has no such trap.
+
+**5. The events book's buying power at SEND: `execution.bp_shortfall = "scale"`**
+(`ops/sleeves/events_sleeves.json`). Team lead 2026-11-25, "1.8x + send scales to buying
+power". A set whose opening orders need more than Alpaca's live `buying_power` is scaled, not
+refused.
+- **Why.** With the book held near 1.8×, buying power is small. The coordinating session read
+  "Alpaca buying_power $49,802.32" in the 2026-11-24 SEND log, at equity $99,741 with $146,287
+  held [S, not re-read here]. That points to multiplier 2; the multiplier itself is [U], and
+  `send.json` now records it. The recorded 2026-11-24 plan's opening orders need $126,840.81
+  by the gate's own estimate [V: re-computed here from the VM's plan.json, copied 2026-11-24].
+- **The rule** (`quantt/sleeves/fit.py`; `quantt/sleeves/run.py`, BUYING POWER AT SEND). It is
+  applied at SEND, before the gates, on the account SEND has just read:
+  - Every OPENING order is scaled by one factor, (buying power − $0.01) ÷ what the openings
+    need, and rounded down to whole shares.
+  - CLOSING orders go in full; an opening order rounded to zero is dropped.
+  - The gates then judge the fitted set, so the stress rule, Reg T and maintenance refuse as
+    before. This is the core's 2026-10-07 rule on buying power alone. The core's four-factor
+    fit is not reused because it scales reductions to keep one sleeve dollar-neutral.
+  - A `buying_power` that is NaN, infinite or negative refuses, naming it. A missing one is
+    already the client's refusal.
+- **Why at SEND, not PLAN.** Buying power is read at order time, six hours after the 09:45
+  plan. A factor applied at PLAN would still need this check at SEND, which would then have to
+  refuse or scale a second time. The plan's orders and `plan_sha` stay the full set, so an
+  approval covers what goes: the same orders, at fewer shares.
+- **What it writes.**
+  - PLAN records what the fit would do on its own read as `bp_scale` (`applied: false`). It
+    judges `would_refuse_at_send`'s exposure check on the fitted set.
+  - SEND records `bp_scale_at_send` in `send.json` and in STARTED, before the first order. The
+    record holds the buying power read, the opening notional before and after, the factor, the
+    share of the traded notional kept, the orders in and out, the account's multiplier, and
+    each scaled order's planned and sent quantity.
+- **The ledger.** VERIFY accepts a logged quantity below the plan's only where STARTED says the
+  fit scaled that opening order of this plan. It books a scaled order as a smaller fill with
+  the rule that already books partial fills (`ledger.allocate`):
+  - sleeves on the other side of a symbol's net are met in full;
+  - the net's side shares the rest pro rata, in whole shares;
+  - the largest remainders take the odd shares, and ties go to the first slug.
+
+  The sleeves still sum to the broker's positions symbol by symbol. A fit that sends nothing
+  is a MISSED day, said as such.
+- **The proofs.**
+  - With the key absent, the runner is b4d4954's byte for byte, on four fixture scenarios
+    (`quantt/sleeves/tests/test_bp_shortfall_noop.py`).
+  - The same holds on the recorded 2026-11-24 events plan (205 orders), with buying power
+    ample and short, by a scratch run on both trees. That plan is live state and is not in the
+    repository.
+  - With the key on and $49,802.32 of buying power, that plan sends 200 of 205 orders:
+    - factor 0.3926, applied to all 180 opening orders, 5 of which round to zero;
+    - all 25 closing orders in full;
+    - $47,899.90 of the $126,840.81 opening.
+
+    VERIFY books it with the ledger equal to the broker in all 219 symbols and the cash
+    conserved. Tests: `quantt/sleeves/tests/test_fit.py` and `test_bp_scale_at_send.py`.
+- **The send budget is unchanged.** The fit makes no broker call. It runs before the gate's
+  clock read, and it never adds an order. The budget is 3 s an order plus 42 s; the [20, 2]
+  window ends at 15:58 (12:58 on a 13:00 close).
+  - **15:41 slot (12:41 on a half day):** 1,020 s to the window's end, less the reads.
+    On 2026-11-24 the reads took about 78 s: the send started at 15:41:00 and its first fill
+    was at 15:42:18. That leaves room for about 300 orders, which is `max_orders`.
+  - **15:46 slot (12:46 on a half day):** about 200 orders.
+  - **Transmit time:** the 205 orders of 2026-11-24 transmitted in about 168 s (first fill to
+    last), against 657 s of budget.
+- **Revert:** delete the key (absent = refuse). VERIFY reads the fit from STARTED, never from
+  the key, so the key can be deleted on any day.
 
 ## As built (2026-11-09): the daily P&L report, beside the runner and outside its order path
 

@@ -33,9 +33,10 @@ WHAT STOPS A SEND (every one a refusal; nothing is sent, no STARTED is written):
   can stop this one book without a commit); the Alpaca clock outside the window or too late for
   the set to finish; STARTED already there, any order at Alpaca with this book's id prefix for
   F, any open order, or an order list that could not be read; a short the account or the asset
-  does not allow; a set that adds gross above the limit (below), Reg T, or buying power; a
-  malformed order; positions that moved since the plan; a client whose trading endpoint is not
-  the paper one.
+  does not allow; a set that adds gross above the limit (below), Reg T, or buying power
+  (unless the book file sets `execution.bp_shortfall = "scale"`: BUYING POWER AT SEND, below);
+  a malformed order; positions that moved since the plan; a client whose trading endpoint is
+  not the paper one.
 
 WHAT IS BOOKED IS WHAT WAS SENT (review of stage 2, 2026-11-16). STARTED holds the whole plan
 the send loaded and its `record_sha`, as the core's does. VERIFY refuses to book unless
@@ -51,8 +52,28 @@ multiple x the LOWER of the plan's equity and live equity AND the set adds gross
 takes gross down always goes. Judging the multiple as a hard ceiling on live equity refused
 every set, de-grossing ones included, after any fall in equity since PLAN (the core's
 2026-10-09 incident). Reg T and buying power stay hard checks on live numbers. NOT BUILT: the
-core's send-time re-fit (`fit_to_buying_power`), so a set that ADDS gross and was sized exactly
-at the limit is still refused if equity is lower at the send.
+core's four-factor re-fit (`fit_to_buying_power`) to the stress cap and the margin limits, so a
+set that ADDS gross and was sized exactly at the limit is still refused if equity is lower at
+the send.
+
+BUYING POWER AT SEND (team lead, 2026-11-25, "1.8x + send scales to buying power"). With the
+book held near 1.8x equity, Alpaca's buying power can be below what a normal day's openings
+need, and gate 8 refused such a set WHOLE: a missed day. With `execution.bp_shortfall =
+"scale"` in the book file (absent: refuse, as before) SEND fits the set to the buying power it
+reads, before the gates: every OPENING order is scaled by one factor and rounded down to whole
+shares, CLOSING orders go in full (`fit.py`, which says why the core's fit is not reused). The
+gates then judge the fitted set, so the stress cap, Reg T and maintenance still refuse as
+before. The fit is made at SEND, not at PLAN, because buying power is an order-time number
+read six hours after the 09:45 plan, and a plan-time factor would still need this check at
+SEND; PLAN records what the fit would do on its own read (`bp_scale`, not applied). What goes
+is still a subset of the approved plan (smaller quantities, the same orders). STARTED records
+each scaled order's planned and sent quantity BEFORE the first order, and VERIFY accepts a
+logged quantity below the plan's only where STARTED says the fit scaled that opening order.
+The ledger needs no new rule: a scaled order is a smaller fill, and `ledger.allocate` books
+it as it books paper's partial fills (pro rata to what each sleeve wanted, whole shares, the
+largest remainders taking the odd shares, ties to the first slug), so the sleeves still sum
+to the broker's positions symbol by symbol. send.json carries the record as
+`bp_scale_at_send`.
 
 A HELD NAME WITH NO CLOSE on D (no daily bar: halted, delisted) is held by every sleeve that
 owns it (`net.py`) and valued in the gross at the last close THIS RUNNER recorded for it: the
@@ -102,7 +123,7 @@ from quantt.session.run import (EXIT_DRY, EXIT_FAIL, EXIT_IDLE, EXIT_NAMES, EXIT
                                 approval_for, asof_for, hard_to_borrow_short_opens,
                                 load_decided_plan, order_table)
 from quantt.session.verify import DELIBERATE_GATES, RecordError, _session_window, parse_fill
-from quantt.sleeves import config, inputs, ledger, net, prices
+from quantt.sleeves import config, fit, inputs, ledger, net, prices
 from src.deploy.sleeve import EQUITY, FLAT, LONG, SHORT, PositionTarget
 
 REPO = Path(__file__).resolve().parents[2]
@@ -450,10 +471,25 @@ def _plan(deps: Deps, preview: bool) -> int:
     if len(orders) > cfg.max_orders:
         raise Refused(f"the plan holds {len(orders)} orders, above max_orders {cfg.max_orders}; "
                       "nothing is planned (the send window fits about a hundred)")
+    # The buying-power fit SEND would make on PLAN's read (module docstring, BUYING POWER AT
+    # SEND): recorded and shown, NOT applied. The plan's orders and plan_sha are the full set;
+    # SEND fits on its own read. Only with the key set, so a book without it writes the same file.
+    bp_scale, judged, bp_would = None, orders, []
+    if cfg.bp_shortfall == "scale" and orders:
+        try:
+            judged, bp_scale = fit.fit_openings(orders, pos, valued, acct["buying_power"])
+            bp_scale = {**bp_scale, "applied": False,
+                        "multiplier": acct.get("multiplier"),
+                        "note": "what SEND's fit would do on PLAN's account read; SEND fits on its own"}
+        except fit.FitError as e:
+            bp_scale = {"error": str(e), "applied": False}
+            bp_would = [gt.Refusal("exposure", f"buying-power fit: {e}")]
     # The broker-facing gates on the plan as it stands, SHOWN and recorded, not enforced: SEND
     # judges them on fresh reads, and a plan refused here would leave VERIFY nothing to book.
+    # With the fit on, the exposure gate is judged on the set the fit would send, as SEND does.
     would = [*gt.gate_shortability(orders, pos, shortable, acct["shorting_enabled"]),
-             *gt.gate_exposure(orders, pos, valued, acct["equity"], acct["buying_power"],
+             *bp_would,
+             *gt.gate_exposure(judged, pos, valued, acct["equity"], acct["buying_power"],
                                math.inf, cfg.max_gross_x_equity,
                                sized_equity=acct["equity"], current_gross=_gross_now(acct),
                                maintenance_margin=acct["maintenance_margin"]),
@@ -483,6 +519,8 @@ def _plan(deps: Deps, preview: bool) -> int:
         "orders": [o.to_dict() for o in orders], "plan_sha": decision.plan_sha,
         "would_refuse_at_send": [{"gate": r.gate, "detail": r.detail} for r in would],
     }
+    if bp_scale is not None:
+        record["bp_scale"] = bp_scale            # not in SHA_FIELDS: a record of the fit, not an input
     record["record_sha"] = _record_sha(record)
     print(f"{cfg.book} PLAN {F} (as-of {D}), equity ${acct['equity']:,.2f}, gross after "
           f"${gross:,.2f} (limit {cfg.max_gross_x_equity} x equity, factor {factor:.4f}), "
@@ -498,6 +536,8 @@ def _plan(deps: Deps, preview: bool) -> int:
                 print(f"  NOTE {sym}: {n}", file=out)
     for w in hard_to_borrow_short_opens(orders, pos, flags):
         print(f"  WARNING {w}", file=out)
+    if bp_scale is not None and "error" not in bp_scale:
+        print(fit.line(bp_scale).replace("  BUYING POWER", "  AT SEND, ON THIS READ, BUYING POWER", 1), file=out)
     for r in would:
         print(f"  WOULD REFUSE AT SEND {r}", file=out)
     if preview:
@@ -587,6 +627,17 @@ def _send(deps: Deps, preview: bool) -> int:
     # Stale prices value a held, unpriced name in the gates only; no order is ever in one.
     closes = {**{s: float(v["price"]) for s, v in plan_d["stale_closes"].items()},
               **{k: float(v) for k, v in plan_d["closes"].items()}}
+    # BUYING POWER AT SEND (module docstring): with the key set, the openings are fitted to the
+    # buying power read above, BEFORE the gates and before the budget's clock read, so every
+    # gate judges what would go. A buying power the fit cannot use refuses, naming it.
+    fit_refusals = []
+    if cfg.bp_shortfall == "scale" and orders:
+        try:
+            orders, bp_rec = fit.fit_openings(orders, pos, closes, acct["buying_power"])
+            record["bp_scale_at_send"] = {**bp_rec, "multiplier": acct.get("multiplier")}
+        except fit.FitError as e:
+            record["bp_scale_at_send"] = {"error": str(e)}
+            fit_refusals.append(gt.Refusal("exposure", f"buying-power fit: {e}"))
     approve_sha = approval_for(day)
     started_before = (day / "STARTED").exists()
     # Gate 6's lists: the last broker read before the gate's clock read (`_gate6_orders`).
@@ -604,6 +655,7 @@ def _send(deps: Deps, preview: bool) -> int:
         *gt.gate_no_set_in_auction(started_before, orders_recent, orders_open,
                                    cfg.book, F, unread=orders_unread),
         *gt.gate_shortability(orders, pos, shortable, acct["shorting_enabled"]),
+        *fit_refusals,
         # The gross limit is the core's stress rule on the multiple (module docstring, THE
         # GROSS LIMIT AT SEND); there is no separate dollar ceiling in the book file, so
         # `max_gross_usd` is infinite and Reg T is the hard limit on live equity.
@@ -626,6 +678,8 @@ def _send(deps: Deps, preview: bool) -> int:
           f"${acct['equity']:,.2f}, window {win[0]:%H:%M}-{win[1]:%H:%M} ET", file=out)
     print(order_table(orders), file=out)
     print(f"plan_sha {plan_d['plan_sha']}", file=out)
+    if "error" not in record.get("bp_scale_at_send", {"error": None}):
+        print(fit.line(record["bp_scale_at_send"]), file=out)
     for x in skipped:
         print(f"  SKIPPED {x}", file=out)
     for r in refusals:
@@ -648,7 +702,9 @@ def _send(deps: Deps, preview: bool) -> int:
             "final": record.get("final", {}), "unfilled": record.get("unfilled", {}),
             "not_final": record.get("not_final", []),
             "transmit_failure": record.get("transmit_failure"),
-            "budget_short": "; ".join(r.detail for r in budget_short) or None})
+            "budget_short": "; ".join(r.detail for r in budget_short) or None,
+            # only with execution.bp_shortfall set: a book without it writes the same file
+            **({"bp_scale_at_send": record["bp_scale_at_send"]} if "bp_scale_at_send" in record else {})})
         return _finish(record, day, stamp, "send", code, out)
 
     gates_hit = {r.gate for r in refusals}
@@ -661,6 +717,10 @@ def _send(deps: Deps, preview: bool) -> int:
                "written_utc": deps.utcnow(), "execution": "late_market", "book": cfg.book,
                "record_sha": plan_d["record_sha"],
                "client_order_ids": [o.client_order_id for o in orders], "plan": plan_d}
+    if "bp_scale_at_send" in record:
+        # BEFORE the first order, like the rest of STARTED: VERIFY reads each scaled order's
+        # sent quantity from here, never from the log it is checking.
+        started["bp_scale_at_send"] = record["bp_scale_at_send"]
     # Rule 2: the record that a set started exists BEFORE the first order, exclusively.
     if not rec.create_exclusive(day / "STARTED", started):
         print("  REFUSED [no_set_in_auction] STARTED appeared between gate and record", file=out)
@@ -698,6 +758,9 @@ def _approve(deps: Deps, sha, date) -> int:
     print(sleeve_table(plan_d["sleeves"]), file=out)
     print(order_table(orders), file=out)
     print(f"plan_sha {plan_d['plan_sha']}", file=out)
+    if "bp_scale" in plan_d:
+        print("  execution.bp_shortfall is scale: SEND may send the OPENING orders above at fewer "
+              "shares, fitted to the buying power it reads; closing orders go in full", file=out)
     if sha is None:
         print(f"NOT APPROVED: to approve this list, run approve --date {F} --sha {plan_d['plan_sha']}", file=out)
         return EXIT_PREVIEW
@@ -833,6 +896,33 @@ def verify(deps: Deps, *, date: dt.date | None = None) -> int:
     return _guard(lambda: _verify(deps, date), deps, "verify", VERIFY_FAIL, VERIFY_FAIL)
 
 
+def _scaled_at_send(bp_send: dict, plan_orders, positions: dict, problems: list) -> dict:
+    """{client_order_id: (symbol, side, sent qty)} for the orders the buying-power fit scaled,
+    read from STARTED (module docstring, BUYING POWER AT SEND). An entry is trusted only if it
+    describes what the fit may do: an order of THIS plan, with the plan's quantity, that wholly
+    opens from the plan's positions, sent at fewer shares (0 = dropped, never logged). Anything
+    else is a problem, and the ledger is not booked: a smaller logged quantity that no record
+    explains is an order the plan did not hold."""
+    if "error" in bp_send:
+        return {}
+    by_cid = {o.client_order_id: o for o in plan_orders}
+    out = {}
+    for cid, pair in sorted((bp_send.get("scaled") or {}).items()):
+        o = by_cid.get(cid)
+        ok = (o is not None and isinstance(pair, list) and len(pair) == 2
+              and all(type(x) is int for x in pair) and pair[0] == o.qty and 0 <= pair[1] < o.qty)
+        try:
+            ok = ok and fit.opening(o, positions)
+        except fit.FitError:
+            ok = False
+        if not ok:
+            problems.append(f"STARTED records the buying-power fit sending {pair!r} of {cid}, which is "
+                            "not an opening order of this plan scaled down; the record cannot be trusted")
+            continue
+        out[cid] = (o.symbol, o.side, pair[1])
+    return out
+
+
 def _verify(deps: Deps, date) -> int:
     cfg, state = _setup(deps)
     c, out = deps.client, deps.out
@@ -907,6 +997,14 @@ def _verify(deps: Deps, date) -> int:
         else:
             recorded = recorded_orders(day / "orders.jsonl")
         planned = {o.client_order_id: (o.symbol, o.side, o.qty) for o in plan_orders}
+        bp_send = st.get("bp_scale_at_send")
+        if bp_send is not None:
+            planned.update(_scaled_at_send(bp_send, plan_orders, plan_d["positions"], problems))
+            if bp_send.get("binding") is not None:
+                notes.append(f"buying power scaled the opening orders at send x{bp_send['factor']}: "
+                             f"{bp_send['orders_out']} of {bp_send['orders_in']} order(s) went, "
+                             f"${bp_send['opening_usd_after']:,.2f} of ${bp_send['opening_usd']:,.2f} "
+                             f"opening (buying power ${bp_send['buying_power']:,.2f}); closing orders in full")
         for cid, r in sorted(recorded.items()):
             if planned.get(cid) != (r["symbol"], r["side"], r["qty"]):
                 problems.append(f"{cid}: orders.jsonl records {r['side']} {r['qty']} {r['symbol']}, which is "
@@ -989,7 +1087,13 @@ def _verify(deps: Deps, date) -> int:
     else:
         gates = {r["gate"] for r in send_d.get("refusals", [])}
         head = f"no trade: send ended {send_d.get('exit')}"
-        if not (gates and gates <= DELIBERATE_GATES):
+        emptied = send_d.get("bp_scale_at_send") or {}
+        if emptied.get("binding") is not None and emptied.get("orders_out") == 0:
+            # the core's `_fit_emptied`: a fit that left nothing is a missed day, said as such
+            fails.append(f"MISSED: the buying-power fit at send left none of the plan's "
+                         f"{len(plan_orders)} order(s): buying power ${emptied['buying_power']:,.2f}, "
+                         f"openings needing ${emptied['opening_usd']:,.2f}")
+        elif not (gates and gates <= DELIBERATE_GATES):
             fails.append(f"MISSED: the plan held {len(plan_orders)} order(s); send ended {send_d.get('exit')}: "
                          + ("; ".join(r["detail"] for r in send_d.get("refusals", []))
                             or f"skipped {send_d.get('skipped')}"))
