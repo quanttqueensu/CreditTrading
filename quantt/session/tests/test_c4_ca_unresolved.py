@@ -184,10 +184,14 @@ def test_held_c4_halt_refuses_every_session_on_all_three(tmp_path):
 # ------------------------------------------------- the C4 runner end to end, DRY
 
 def _dry_decide(tmp_path, monkeypatch, asof: dt.date, mode=None):
-    """One evening DRY decide of the C4 book, built by default_deps from its book json on
+    """One DRY decide of the C4 book, built by default_deps from its book json on
     test_c4_book's generated panel (ending `asof`), with C4's client reading the replica
     through the real parser. `mode` overrides the book json's gate mode (None: as deployed).
-    (exit code, plan.json)."""
+    (exit code, plan.json). At the 14:30 slot of the session after `asof` since 2026-11-24:
+    the book's stale-NAV gate runs `wait` (team lead, "Wait on repeated NAVs") and the
+    generated NAVs repeat on some as-of rows, so an evening decide would wait; at the final
+    check it decides on the panel as it is. The corporate-action windows read dates, not the
+    clock, so the measurement is the one the evening decide made until then."""
     from quantt.session.tests import test_c4_book as t4
     from quantt.session.tests.test_run import FakeClient
     from src.deploy.sleeves import cef_discount as cefmod
@@ -198,7 +202,7 @@ def _dry_decide(tmp_path, monkeypatch, asof: dt.date, mode=None):
     for name in ("PX_PATH", "NAV_PATH", "GRP_PATH"):     # the core's panel: absent
         monkeypatch.setattr(cefmod, name, root / "data/cef" / "absent.parquet")
     monkeypatch.setitem(rn.DATA_BOOK_DIRS, "c4", root / "data" / "cef_c4")
-    now = dt.datetime.combine(asof, dt.time(22, 0), tzinfo=ET)
+    now = dt.datetime.combine(next_trading_day(asof), dt.time(14, 30, 1), tzinfo=ET)
     state = tmp_path / "quantt_state" / "c4"
     state.mkdir(parents=True)
     parser = _parser(tmp_path)

@@ -526,11 +526,12 @@ def test_stale_nav_setting_that_is_not_a_mode_raises(tmp_path, data):
         rn.stale_nav_for(rn.Book("cef", "cef", Path("x"), path))
 
 
-def test_the_released_book_runs_the_gate_in_report_mode():
-    """The release setting (team lead 2026-10-13: report first, `on` after a
-    measured week). Changing it is a reviewed book-json edit; this test moves
-    with it."""
-    assert rn.stale_nav_for(rn.BOOKS["cef"]) == ng.REPORT
+def test_the_released_book_runs_the_gate_in_wait_mode():
+    """The release setting. `report` from 2026-10-13 (team lead: report first, `on`
+    after a measured week) to 2026-11-24, then `wait` (team lead 2026-11-24, "Wait on
+    repeated NAVs"; quantt/session/tests/test_nav_gate_wait.py). Changing it is a
+    reviewed book-json edit; this test moves with it."""
+    assert rn.stale_nav_for(rn.BOOKS["cef"]) == ng.WAIT
 
 
 # ------------------------------------------------------------- the real panel, report mode

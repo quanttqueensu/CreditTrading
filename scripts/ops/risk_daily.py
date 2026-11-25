@@ -33,11 +33,16 @@ absent, they stay UNMEASURED and named). Those are stated gaps, not silent zeros
 THE DRAWDOWN READ. At 22:15 the as-of day's EOD row is not written yet, so
 `drawdown.check` says UNMEASURED. The team lead ruled (2026-11-08) that this report
 reads the freshest row: the as-of's own row if it exists, else D-1, labelled stale.
-PR #55 adds that reader (`read_through`) to `drawdown.py`; it is not merged, so this
-script calls `check` as it stands, uses the stale figure it already records, says
-so on the line, and carries `FOLLOWUP_DRAWDOWN` (switch to `read_through` when #55
-lands). A line breached on the newest row available is an ACT either way: a stop
-that fires on D-1's close has fired.
+Until 2026-11-24 this script emulated that with `check`'s stale figure and carried a
+follow-up line, because the reader (`read_through`, PR #55) was not merged. It now
+reads `drawdown.freshest`, the reader the runner's step 2b uses for the same rule
+since the team lead's ruling of 2026-11-24 ("Previous close, labelled"), with the
+session before the as-of from nyse_calendar (this job reads no broker calendar). The
+row read and its staleness are on the block's first line (`drawdown.read_label`) and
+in its data (`read_through`, `reading.stale`). A row older than D-1, or a bad file,
+is UNMEASURED, as the rule says. A line breached on the newest row available is an
+ACT either way: a stop that fires on D-1's close has fired, and so has one on an
+older row, whose line says how old it is.
 
 SEVERITY (the design's table)
   INFO   inside every limit.
@@ -81,9 +86,6 @@ WATCH_GROSS_FRACTION = 0.95       # of the spec's max_gross_stress
 WATCH_MARGIN_USED = 0.90          # maintenance margin / equity
 MIN_CORR_DAYS = 20                # below this a correlation is not worth printing
 
-FOLLOWUP_DRAWDOWN = ("FOLLOW-UP: when PR #55 merges, read the drawdown through "
-                     "`drawdown.read_through` (the team lead's freshest-row rule, 2026-11-08) "
-                     "instead of `check`'s stale figure")
 STOPS_SCRIPT = "results/cef/prereg_voltarget/stops.py"
 OTHER_BOOK = {"cef": "c4", "c4": "cef"}
 GROUP_SOURCES = {"cef": "data/cef/cef_universe.csv", "c4": "results/cef/c4/c4_universe_frozen_2026-10-14.csv"}
@@ -147,22 +149,26 @@ def pnl_block(state: Path, asof: dt.date) -> dict:
 # ------------------------------------------------------------------- drawdown
 
 def drawdown_block(state: Path, spec: dict, asof: dt.date) -> dict:
-    """Wraps `quantt.session.drawdown.check`. ACT when the newest row it has read
-    is at or past a line (module docstring, THE DRAWDOWN READ). The figures are
-    `check`'s own; a test proves they match."""
-    rec = dd.check(state, spec, asof, dd.REPORT)
+    """Wraps `quantt.session.drawdown.freshest` (module docstring, THE DRAWDOWN READ).
+    ACT when the newest row it has read is at or past a line, however old, and the
+    line says how old; UNMEASURED when the rule finds no row it may read (none on or
+    after D-1, or a bad file); else WATCH or INFO. The figures and the label are the
+    reader's own; a test proves they match."""
+    from ops.schedule.nyse_calendar import previous_trading_day
+    rec = dd.freshest(state, spec, asof, dd.REPORT, previous_trading_day(asof))
     lines = list(dd.lines(rec))
     status = rec["status"]
     reading = rec.get("reading")
-    data = {"check_status": status, "reading": _jsonable(reading), "levels": rec.get("levels"), "why": rec.get("why")}
+    data = {"check_status": status, "reading": _jsonable(reading), "levels": rec.get("levels"),
+            "why": rec.get("why"), "read_through": _jsonable(rec.get("read_through"))}
     level_status = (reading or {}).get("status", status)
-    stale = status == dd.UNMEASURED and reading is not None and reading["last_date"] != asof
+    stale = reading is not None and reading["last_date"] != asof
     if level_status in (dd.HALVE, dd.KILL):
         tag = f"{level_status} line reached" + (f" on the newest row {reading['last_date']} (stale)" if stale else "")
         lines.insert(0, f"ACT: {tag}: the spec's {level_status} stop (report mode). "
                         f"The team lead reads the `on` semantics in quantt/session/drawdown.py and acts")
         st = ACT
-    elif status == dd.UNMEASURED and reading is None:
+    elif status == dd.UNMEASURED:
         st = UNMEASURED
     else:
         lv = rec.get("levels")
@@ -170,7 +176,6 @@ def drawdown_block(state: Path, spec: dict, asof: dt.date) -> dict:
         st = WATCH if lv and ddv is not None and ddv >= WATCH_DRAWDOWN_FRACTION * lv["halve"] else INFO
     if stale:
         lines.append(f"(stale: EOD row for {asof} not written yet; figures are {reading['last_date']}'s)")
-        lines.append(FOLLOWUP_DRAWDOWN)
     return block(st, lines, **data)
 
 

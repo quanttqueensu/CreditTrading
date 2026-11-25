@@ -45,7 +45,9 @@ Q6 ADV-floor margin   an ADV dip of `q6_margin` would leave fewer than `min_name
                       eligible names ("one ADV dip from thin"; the count, not the
                       least liquid name alone, for the reason in `q6_margin_flag`).
 Q7 corporate actions  the runner's last corporate-action gate record: any blocking
-                      event, any unresolved-party row, or UNMEASURED.
+                      event, any unresolved-party row, or UNMEASURED. A row that
+                      names no security (no symbol, no CUSIP) is listed too, labelled
+                      as recorded and blocking nothing (team lead 2026-11-24).
 Q8 first-fetch vs seed (C4, first nights only) rows the fetch replaced differ from
                       the seed beyond half a cent. Needs `--seed-dir`.
 Q9 NAV second source  the collector's own record of tonight's NAV cross-check
@@ -610,12 +612,21 @@ def q7_corporate_actions(plan: dict | None, plan_path: str | None) -> tuple[str,
                           f"{b.get('symbol')} (the gate's window)",
                           evidence={k: b.get(k) for k in ("id", "type", "date", "date_field", "role", "held")}))
     for u in rec.get("unresolved", []) or []:
+        # A row that names nothing (the gate's `names_nothing`; team lead 2026-11-24, "Record,
+        # don't block"): still listed here, as the ruling asks, and labelled, so the flag says
+        # it can concern no fund of ours and that the gate recorded it without blocking.
+        nothing = u.get("names_nothing") and not u.get("blocks")
+        evidence = {k: u.get(k) for k in ("id", "row_id", "type", "date", "date_field",
+                                          "parties", "blocks", "acknowledged")}
+        if u.get("names_nothing"):
+            evidence["names_nothing"] = u["names_nothing"]
         flags.append(Flag("Q7", None, str(plan.get("asof")),
                           f"unresolved-party corporate action {u.get('type')} {u.get('id')} "
                           f"(parties {u.get('parties')}, missing {u.get('missing')})"
-                          + ("; it blocks" if u.get("blocks") else "; it does not block"),
-                          evidence={k: u.get(k) for k in ("id", "row_id", "type", "date", "date_field",
-                                                          "parties", "blocks", "acknowledged")}))
+                          + ("; it names no security (no symbol, no CUSIP): recorded, it blocks "
+                             "nothing" if nothing else
+                             "; it blocks" if u.get("blocks") else "; it does not block"),
+                          evidence=evidence))
     return (FLAG if flags else OK), flags, None
 
 

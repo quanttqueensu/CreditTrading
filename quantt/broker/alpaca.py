@@ -1543,7 +1543,11 @@ class AlpacaClient:
         the gate's names in the missing role, and is otherwise recorded only.
         A row whose dates cannot be read is UNDATED (`_ca_event`): keyed by its
         hash and treated as inside every window, so it blocks until
-        acknowledged. A row naming one of `symbols` with a null, empty or
+        acknowledged. A ROW THAT NAMES NOTHING (team lead 2026-11-24, "Record,
+        don't block"): an unresolved row with no party symbol, no value in the
+        party fields it is missing and no CUSIP anywhere carries `names_nothing`
+        (`_ca_names_nothing`), and the gate records it and blocks on nothing;
+        a row naming a symbol or carrying a CUSIP is judged as before. A row naming one of `symbols` with a null, empty or
         non-string id, and every row of an id listed with different content,
         is keyed by its hash too (`_ca_key_events`) and judged on the windows
         like any other; it names ours, so it halts whenever the gate would halt
@@ -1917,7 +1921,10 @@ def _ca_event(r: dict, kind: str, date_field: str, parties, unread: list, bad: d
     symbol is null or empty, and `undated` (each unreadable date field and its
     raw value) when a date is absent or not YYYY-MM-DD; an unreadable date is
     None. Never raises: what the gate cannot read it judges fail-closed
-    (corp_actions.blocking_events: an undated event is inside every window)."""
+    (corp_actions.blocking_events: an undated event is inside every window).
+    `names_nothing` (team lead 2026-11-24, "Record, don't block"): set only on an
+    unresolved row that carries no identifier at all, no party symbol and no
+    CUSIP (`_ca_names_nothing`); the gate records it and it blocks nothing."""
     def day(f):
         return None if f in bad else _ca_date(r.get(f))[0]
     ev = {"type": kind, "date": day(date_field), "date_field": date_field,
@@ -1939,7 +1946,66 @@ def _ca_event(r: dict, kind: str, date_field: str, parties, unread: list, bad: d
         # Any other field unreadable (a ratio, a cash amount, a price, a CUSIP,
         # another date): its terms cannot be read, so it is fail-closed too.
         ev["faults"] = faults
+    nameless = None if (undated or faults) else _ca_names_nothing(r, parties, unread)
+    if nameless is not None:
+        # Only on a row the gate can read: an undated or faulted one stays fail-closed,
+        # so the label never sits on a row that blocks (`_ca_names_nothing`).
+        ev["names_nothing"] = nameless
     return ev
+
+
+NAMES_NOTHING = ("no party symbol and no CUSIP anywhere on the row: it names no security, "
+                 "so nothing on it ties it to any fund of ours; recorded only (team lead "
+                 "2026-11-24, \"Record, don't block\")")
+
+
+def _ca_names_nothing(r, parties, unread) -> str | None:
+    """NAMES_NOTHING when an unresolved row carries no identifier at all, else None.
+
+    THE ROWS (results/ops/HEALTH_CHECK_2026-11-24.md §2 [S]): both books' gate read
+    BLOCKING on every session only because Alpaca publishes rows that name nothing.
+    The core's read for 2026-11-24 held one, 3d567376, a worthless removal processed
+    2026-11-23 with its subject symbol missing, no other party and no CUSIP; judged as
+    each of the gate's names in the missing role (corp_actions.blocking_events,
+    UNRESOLVED ROWS) it blocked for all 13 held funds. The team lead ruled on
+    2026-11-24, by question prompt, "Record, don't block": such a row is recorded,
+    in the gate's record and in data QA, labelled, and blocks nothing.
+
+    WHAT "NOTHING" MEANS, read narrowly on purpose, because a row classified here
+    leaves the gate (the same care as `_ca_bond_isin`). All of:
+      * the row is an object and has a missing party (`unread`);
+      * no party symbol on it reads as a ticker (`parties` empty): a row naming a
+        symbol is judged exactly as before;
+      * every missing party field sent NO value: absent, null or "". A value that is
+        not a ticker (a CUSIP, an ISIN, garbage) is something, which `saw` records,
+        so that row stays as before; so does a `stock_movements` that is not a list
+        or a leg that is not an object;
+      * no CUSIP anywhere on the row: no `*cusip` field and no leg `cusip` holding
+        anything but null or "". A row with a CUSIP keeps today's logic, the CUSIP
+        table included (`_CaCusipTable`).
+    `_ca_event` asks only about a row whose dates and terms it could read: an undated or
+    otherwise unreadable row stays fail-closed (corp_actions.blocking_events, UNDATED)
+    and carries no label, so the label sits only on rows the gate records without
+    blocking. Never raises (EVERY FIELD VALIDATED, NOTHING RAISES)."""
+    if not isinstance(r, dict) or not unread or parties:
+        return None
+    for u in unread:
+        f = u["field"]
+        if u.get("saw") or f == "stock_movements" or re.fullmatch(r"stock_movements\[\d+\]", f):
+            return None                       # a value was sent there, or a leg is unreadable
+    for k, v in r.items():
+        if k.endswith("cusip") and v is not None and v != "":
+            return None
+    legs = r.get("stock_movements")
+    if legs is not None:
+        if not isinstance(legs, list):
+            return None
+        for m in legs:
+            if not isinstance(m, dict):
+                return None
+            if m.get("cusip") is not None and m.get("cusip") != "":
+                return None
+    return NAMES_NOTHING
 
 
 def _ca_key_events(cands: list, out: list, raw_rows: dict | None) -> None:

@@ -20,7 +20,14 @@ Then, through `corp_actions.check` under `halt`:
       malformed, or listed as unresolved); a held-fund row always blocks;
   (c) every blocking key is addressable by `ca-ack`: one token, returned by
       ca-ack's own read, with one raw row;
-  (d) the unmodified rows read exactly as well-formed rows do.
+  (d) the unmodified rows read exactly as well-formed rows do;
+  (e) a row that NAMES NOTHING once the value is in (team lead 2026-11-24, "Record,
+      don't block": no party symbol, no value in its party fields, no CUSIP
+      anywhere) is RECORDED under `unresolved`, labelled `names_nothing`, and
+      blocks nothing, held-fund row or not: with its only identifier gone it names
+      no fund. Until that ruling (b) required such a held-fund row to block; the
+      reference partial call carries no CUSIP, so its `symbol` set to None or ""
+      is the case (`_names_nothing`, written out here).
 A value the field's rule ACCEPTS (a ticker such as "TBD" in a symbol field, any
 token in `id`) makes a well-formed row about something else; only (a) is
 asserted for it. The rules are written out here, independently of the code's.
@@ -79,6 +86,29 @@ def _is_number(v, zero_ok):
 
 def _is_cusip(v):
     return isinstance(v, str) and v != "" and v == v.strip() and v.isprintable()
+
+
+def _names_nothing(kind, r):
+    """The 2026-11-24 rule, written out independently of `alpaca._ca_names_nothing`: an
+    object row whose every party field of its type is absent, None or "", with no
+    reorganization leg naming anything, and no `*cusip` field or leg CUSIP holding a value;
+    and its dates readable, because a row whose dates cannot be read stays fail-closed (the
+    UNDATED rule, which the ruling leaves as it was: the whole-row `{}` is such a row)."""
+    if not isinstance(r, dict):
+        return False
+    date_field = al.CORPORATE_ACTION_TYPES[kind][1]
+    if not (_is_date(r.get(date_field)) and _is_date(r.get("process_date"))):
+        return False
+    if any(r.get(f) not in (None, "") for f, _, _ in al.CORPORATE_ACTION_TYPES[kind][2]):
+        return False
+    if any(k.endswith("cusip") and v not in (None, "") for k, v in r.items()):
+        return False
+    legs = r.get("stock_movements")
+    if legs is None:
+        return True
+    return isinstance(legs, list) and all(
+        isinstance(m, dict) and m.get("symbol") in (None, "") and m.get("cusip") in (None, "")
+        for m in legs)
 
 
 def accepted(kind, field, value, row):
@@ -178,12 +208,17 @@ def _outcome(feed, key, row):
     return rec, (events, rows)
 
 
-def _violations(kind, variant, field, value, rec, ack_read, row):
+def _violations(kind, variant, field, value, rec, ack_read, row, mutated=None):
     if isinstance(rec, Exception):
         return [f"(a) raised {type(rec).__name__}: {str(rec)[:100]}"]
     if accepted(kind, field, value, row):
         return []
     out = []
+    if _names_nothing(kind, mutated):
+        nothing = [e for e in rec.get("unresolved", []) if e.get("names_nothing")]
+        if rec["status"] != cam.CLEAR or not nothing or any(e["blocks"] for e in nothing):
+            out.append(f"(e) a row that names nothing is not recorded-only: {rec['status']}")
+        return out
     if isinstance(ack_read, Exception):
         return [f"(c) ca-ack's read raised {type(ack_read).__name__}"]
     events, rows = ack_read
@@ -228,6 +263,6 @@ def test_no_single_field_can_break_the_read(tmp_path, kind, variant):
         for value in ADVERSARIAL:
             r = _mutate(row, field, value)
             rec, ack_read = _outcome(feed, key, r)
-            for v in _violations(kind, variant, field, value, rec, ack_read, row):
+            for v in _violations(kind, variant, field, value, rec, ack_read, row, r):
                 failures.append(f"{field}={value!r:.30}: {v}")
     assert not failures, f"{len(failures)} failing case(s):\n" + "\n".join(failures[:40])

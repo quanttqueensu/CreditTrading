@@ -27,7 +27,15 @@ import datetime as dt
 import json
 
 from quantt.session import run as rn
-from quantt.session.tests.test_c4_book import EVE, SEND, SESSION, _c4, _spec, c4_world  # noqa: F401
+from quantt.session.tests.test_c4_book import FINAL, SEND, SESSION, _c4, _spec, c4_world  # noqa: F401
+
+# THE DECIDE IS AT THE FINAL CHECK (since 2026-11-24). C4's book json runs the stale-NAV gate in
+# `wait` (team lead, "Wait on repeated NAVs"), and the fixture panel's generated NAVs repeat to the
+# cent on some funds' as-of rows, so the evening decide waits (test_c4_book). These tests are about
+# the opening-session rule and the first-session gate, which read the account, not the clock: they
+# decide at the 14:30 slot on the session date, where the released book decides on the panel as it
+# is. Until 2026-11-24 they decided at 22:00 on the as-of date.
+DECIDE_AT = FINAL
 from quantt.session.tests.test_run import FakeClient
 
 # Two fills the research loop made in the shared account, both since flattened, and
@@ -54,7 +62,7 @@ def _client(state, now, closed, positions=None, open_=None):
 def _session(state, now, monkeypatch, *, closed=(), armed: bool, positions=None, open_=None,
              key_absent: bool = False):
     """One C4 run built by default_deps from its book json on the fixture panel: the
-    evening decide at EVE or the late-market send at SEND. Armed: DRY_RUN=0 and AUTO_ARMED
+    decide at DECIDE_AT or the late-market send at SEND. Armed: DRY_RUN=0 and AUTO_ARMED
     in C4's state dir. `key_absent`: the book json's opening_session_fills as if deleted
     (its REVERT), i.e. the default "any" rule. Returns (exit, client)."""
     from quantt.broker import alpaca
@@ -92,7 +100,7 @@ def _gross(plan):
 
 def _decide(tmp_path, monkeypatch, expect=rn.EXIT_PLANNED, **kw):
     state = _state(tmp_path)
-    code, c = _session(state, EVE, monkeypatch, **kw)
+    code, c = _session(state, DECIDE_AT, monkeypatch, **kw)
     assert code == expect, _read(state, "plan.json")["refusals"]
     assert c.submits() == []                            # a late-market decide never sends
     return state, _read(state, "plan.json")
@@ -280,7 +288,7 @@ def test_on_the_cls_path_the_armed_first_session_is_refused_at_the_decide(
     from quantt.broker import alpaca
     pos, closed = {"ADX": 10}, LAB_FILLS[:1]
     state = _state(tmp_path)
-    c = _client(state, EVE, closed, pos)
+    c = _client(state, DECIDE_AT, closed, pos)
     monkeypatch.setattr(alpaca.AlpacaClient, "from_environment",
                         classmethod(lambda cls, name, **kw: c))
     spec = _spec()
@@ -290,7 +298,7 @@ def test_on_the_cls_path_the_armed_first_session_is_refused_at_the_decide(
     (state / "AUTO_ARMED").touch()
     deps.refresh = lambda a, t: rn.RefreshResult(exit=0, tail="fixture")
     deps.halts = lambda: []
-    deps.utcnow = lambda: EVE.astimezone(dt.timezone.utc)
+    deps.utcnow = lambda: DECIDE_AT.astimezone(dt.timezone.utc)
     deps.out = type("Quiet", (), {"write": lambda self, s: None, "flush": lambda self: None})()
     code = rn.run_session(_c4(), spec, deps)
     plan = _read(state, "plan.json")
