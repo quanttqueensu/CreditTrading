@@ -61,6 +61,11 @@ def test_a_file_named_for_another_session_or_two_plans_for_one_asof_refuse(tmp_p
         c4_plans.read_feed(tmp_path)
 
 
+def test_the_symbol_pattern_is_the_exporters():
+    """The same literal is pinned on main against scripts/ops/c4_shadow_feed.py's _SYMBOL."""
+    assert c4_plans._SYMBOL.pattern == r"[A-Z]{1,5}(?:[./][A-Z])?"
+
+
 def test_no_feed_directory_refuses(tmp_path):
     with pytest.raises(c4_plans.FeedError, match="not a directory"):
         c4_plans.read_feed(tmp_path / "absent")
