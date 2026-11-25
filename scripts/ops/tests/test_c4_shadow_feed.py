@@ -147,6 +147,8 @@ def test_sessions_before_the_window_are_not_read(tmp_path):
     ({"targets": {"AAA": {"target": True}}}, "whole shares"),
     ({"closes": {"AAA": -1.0}}, "close"),
     ({"closes": None}, "closes"),
+    ({"targets": {"AAA1": {"target": 1}}}, "ticker"),
+    ({"targets": {"brk.b": {"target": 1}}}, "ticker"),
 ])
 def test_a_malformed_plan_refuses_by_name(tmp_path, over, match):
     p = _plan(**over)
@@ -182,6 +184,11 @@ def test_outside_its_sandbox_it_refuses(tmp_path, monkeypatch, capsys):
     assert feed.sandbox_problems(st) == ["an internet socket can be opened"]
 
 
+def test_the_symbol_pattern_is_the_shadow_readers():
+    """The same literal is pinned on the shadow branch against shadow/fetch/c4_plans.py's _SYMBOL."""
+    assert feed._SYMBOL.pattern == r"[A-Z]{1,5}(?:[./][A-Z])?"
+
+
 def test_it_imports_only_the_standard_library():
     tree = ast.parse(Path(feed.__file__).read_text())
     mods = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
@@ -203,7 +210,8 @@ def test_the_unit_is_sandboxed_and_runs_the_script_with_its_check():
     assert s["ExecStart"].endswith("--require-sandbox") and " -I " in s["ExecStart"]
     assert "/home/quantt/prod/quantt-alpaca/scripts/ops/c4_shadow_feed.py" in s["ExecStart"]
     want = {"PrivateNetwork": "yes", "RestrictAddressFamilies": "AF_UNIX", "ProtectSystem": "strict",
-            "ProtectHome": "tmpfs", "ReadWritePaths": "/srv/quantt-shadow-feed/c4", "NoNewPrivileges": "yes"}
+            "ProtectHome": "tmpfs", "ReadWritePaths": "/srv/quantt-shadow-feed/c4", "NoNewPrivileges": "yes",
+            "ProtectProc": "invisible", "ProcSubset": "pid"}
     assert {k: s[k] for k in want} == want
     assert s["BindReadOnlyPaths"].split()[0] == "/home/quantt/quantt_state/c4"
     assert "ReadWritePaths" in s and "/home" not in s["ReadWritePaths"]
@@ -228,8 +236,17 @@ def test_the_timer_runs_after_c4s_evening_slots_and_before_the_shadow_runs_0720(
     cal = [v for k, v in timer if k == "OnCalendar"]
     assert cal == ["*-*-* 22,23,00:15,45:00", "*-*-* 01:15:00", "*-*-* 06:15,45:00", "*-*-* 07:15:00"]
     shadow = (REPO / "shadow" / "deploy" / "install_shadow_vm.sh").read_text()
-    assert "OnCalendar=Tue..Sat *-*-* 07:20:00" in shadow
+    assert "OnCalendar=Mon..Sat *-*-* 07:20:00" in shadow                # Monday too: a 06:00 Monday decide is read
     assert dict(timer)["Persistent"] == "false"
+
+
+def test_nothing_that_leaves_the_vm_reads_the_private_scoreboard_or_the_feed():
+    """The site copies SCOREBOARD.md only (team lead, 2026-11-25: keep the C4 books off the site)."""
+    site = (REPO / "dashboard" / "deploy" / "install_site_vm.sh").read_text()
+    assert 'SHADOW_SCOREBOARD="/home/quantt-shadow/shadow_state/SCOREBOARD.md"' in site
+    for p in [*(REPO / "dashboard").rglob("*.py"), *(REPO / "dashboard").rglob("*.sh"), *(REPO / "dashboard").rglob("*.js")]:
+        text = p.read_text()
+        assert "SCOREBOARD_ALL" not in text and "quantt-shadow-feed" not in text, p
 
 
 def test_the_installer_has_a_dry_run_and_writes_only_its_two_units():
@@ -239,3 +256,5 @@ def test_the_installer_has_a_dry_run_and_writes_only_its_two_units():
     body = sh.split("set -eu", 1)[1]                      # it is run under sudo; it never calls it itself
     assert not re.search(r"(^|[;&|(`]\s*)sudo\s", body, flags=re.M)
     assert subprocess.run(["sh", "-n", str(INSTALLER)]).returncode == 0
+    un = body.split("do_uninstall() {", 1)[1].split("\n}\n", 1)[0]
+    assert 'if [ "${DRY}" -eq 1 ]; then\n    step "dry run: nothing was removed"' in un   # no "units removed" in a dry run

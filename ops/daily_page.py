@@ -16,7 +16,9 @@ repository), files the VM already writes:
   * `<state>/<book>/eod_equity.csv`: Alpaca's end-of-day equity history, the P&L of record
     (team lead, 2026-10-19), written by the collector;
   * `<state>/<book>/reports/risk/<newest>.json`: that book's risk report, block by block;
-  * the shadow runner's `SCOREBOARD.md` (simulated books; every figure there is SIMULATED).
+  * the shadow runner's `SCOREBOARD_ALL.md` when it exists, else `SCOREBOARD.md` (simulated books;
+    every figure there is SIMULATED). The first carries every book; the second, which the public
+    site copies, leaves out the books kept off the site (team lead, 2026-11-25).
 It makes no broker call, holds no key, and no code path from here sends, changes or cancels
 an order (CLAUDE.md: any monitor is read-only). It prints no position list: only equity,
 counts, and the risk report's own summary lines, which may name a book's largest holding.
@@ -51,6 +53,7 @@ from ops import prod_state as ps
 BOOKS = ("cef", "c4")
 STATE_ROOT = "/home/quantt/quantt_state"
 SHADOW_SCOREBOARD = "/home/quantt-shadow/shadow_state/SCOREBOARD.md"
+SHADOW_SCOREBOARD_ALL = "/home/quantt-shadow/shadow_state/SCOREBOARD_ALL.md"   # every book; never copied to the site
 EOD_COLUMNS = ("date", "equity", "change_usd", "read_at_utc")
 TIMEOUT_S = 20
 BEGIN, END, MISSING, DONE = "@@BEGIN ", "@@END ", "@@MISSING ", "@@DONE"
@@ -63,7 +66,8 @@ REMOTE_SCRIPT = "\n".join(
 r=$(sudo ls -1 {STATE_ROOT}/{b}/reports/risk 2>/dev/null | grep '\\.json$' | sort | tail -1)
 if [ -n "$r" ]; then emit risk_{b} {STATE_ROOT}/{b}/reports/risk/$r; else echo "{MISSING}risk_{b} {STATE_ROOT}/{b}/reports/risk/*.json"; fi"""
        for b in BOOKS]
-    + [f"emit shadow {SHADOW_SCOREBOARD}", f"echo {DONE}", ""])
+    + [f"if sudo test -r {SHADOW_SCOREBOARD_ALL}; then emit shadow {SHADOW_SCOREBOARD_ALL}; "
+       f"else emit shadow {SHADOW_SCOREBOARD}; fi", f"echo {DONE}", ""])
 
 
 class PageError(RuntimeError):

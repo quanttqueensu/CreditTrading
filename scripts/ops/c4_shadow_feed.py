@@ -20,6 +20,7 @@ FILE_MODE = 0o640                 # owner quantt, group the shadow user's (the f
 KEY_GLOB = "/run/quantt*"         # every book's tmpfs key directory; the unit makes each inaccessible, the check proves it
 NY = ZoneInfo("America/New_York")
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+_SYMBOL = re.compile(r"[A-Z]{1,5}(?:[./][A-Z])?")   # the reader's (shadow/fetch/c4_plans.py); each side's test pins it
 
 
 class FeedError(RuntimeError):
@@ -53,6 +54,8 @@ def feed_record(plan: dict, day: str, raw: bytes) -> dict:
         raise FeedError(f"{where}: targets or closes is not an object")
     out = {}
     for sym, t in sorted(targets.items()):
+        if not (isinstance(sym, str) and _SYMBOL.fullmatch(sym)):
+            raise FeedError(f"{where}: {sym!r} is not a ticker the shadow reader accepts")
         q = t.get("target") if isinstance(t, dict) else None
         if not (isinstance(q, int) and not isinstance(q, bool)):
             raise FeedError(f"{where}: {sym}: target {q!r} is not whole shares")

@@ -19,8 +19,8 @@
 # prod's home, which would let that user pass into every directory below it that is world-searchable.
 #
 # THE SANDBOX. No network (PrivateNetwork, AF_UNIX only); /home hidden but for C4's state directory and the
-# script, both read-only; every book's key directory under /run inaccessible; one writable path, the feed
-# directory. The script runs with --require-sandbox and refuses if C4's state is writable, a key directory is
+# script, both read-only; every book's key directory under /run inaccessible; no other process visible in
+# /proc (ProtectProc, ProcSubset); one writable path, the feed directory. The script runs with --require-sandbox and refuses if C4's state is writable, a key directory is
 # reachable or an internet socket opens.
 #
 # TIMING. C4 decides in its evening slots (22:00 to 00:30) or its morning backstop (06:00 to the 14:30 final
@@ -174,6 +174,8 @@ ReadWritePaths=${FEED}
 InaccessiblePaths=$(for d in ${KEY_DIRS}; do printf -- '-%s ' "${d}"; done | sed 's/ $//')
 PrivateTmp=yes
 PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectKernelTunables=yes
@@ -283,7 +285,11 @@ do_uninstall() {
   if [ -f "${UNIT_DIR}/${TIMER}" ]; then act systemctl disable --now "${TIMER}"; fi
   act rm -f "${UNIT_DIR}/${SERVICE}" "${UNIT_DIR}/${TIMER}"
   act systemctl daemon-reload
-  step "units removed; ${FEED} and its files are left in place (remove them by hand if meant)"
+  if [ "${DRY}" -eq 1 ]; then
+    step "dry run: nothing was removed"
+  else
+    step "units removed; ${FEED} and its files are left in place (remove them by hand if meant)"
+  fi
 }
 
 main() {

@@ -1172,7 +1172,7 @@ follows the branch `shadow`, so a new book is a commit to that branch.
 | state | `quantt_state/<book>` | `/home/quantt-shadow/shadow_state` |
 | key file | `/run/quantt/alpaca.env` | `/run/quantt-shadow/alpaca.env`: a copy of the core account's key, for reading prices |
 | units | `quantt-cef-*`, `quantt-c4-*` | `quantt-shadow-secret.service`, `quantt-shadow.service`, `quantt-shadow.timer` |
-| schedule (New York) | section 8.3 | 18:50 and 20:50 Monday to Friday, 07:20 Tuesday to Saturday |
+| schedule (New York) | section 8.3 | 18:50 and 20:50 Monday to Friday, 07:20 Monday to Saturday (Tuesday to Saturday until 2026-11-25; the Monday run reads a plan C4 decides at 06:00, section 8.15) |
 
 **Install (the team lead, once; it needs sudo).** Outside prod's windows (not 15:45–16:00,
 17:25–17:40 or 22:00–01:00, and not at :10 or :40 past an hour); the script refuses while a
@@ -1194,7 +1194,15 @@ systemctl list-timers 'quantt-shadow*'
 ```
 
 With no book file on the branch the run prints "no enabled book" and exits 0. The page for
-every book is `/home/quantt-shadow/shadow_state/SCOREBOARD.md`.
+every book is `/home/quantt-shadow/shadow_state/SCOREBOARD_ALL.md`. `SCOREBOARD.md` beside it,
+which the public site copies (8.13), leaves out every book whose file says `"public": false`
+(team lead, 2026-11-25: "Keep them off the site"); `ops/daily_page.py` reads
+`SCOREBOARD_ALL.md` when it exists.
+
+**The timer changed on 2026-11-25** (Monday added to the 07:20 run). Re-running this installer
+from the branch rewrites it. Re-running it also resets the events runner's ACL mask on the
+shadow state (`quantt/sleeves/deploy/install_events_vm.sh`, ONE TRAP), so re-run that installer
+straight after.
 
 **Stop it:** `sudo systemctl disable --now quantt-shadow.timer`. Nothing else depends on it.
 
@@ -1572,6 +1580,38 @@ safe; every step checks before it acts). `shadow/deploy/install_shadow_vm.sh`, o
 `gh api -X DELETE repos/quanttqueensu/CreditTrading/keys/<id>`. While the repository is
 public, `git remote set-url origin https://github.com/quanttqueensu/CreditTrading.git` in
 each clone restores the old path.
+
+### 8.15 The C4 plan feed for the C4 shadow books (2026-11-24)
+
+Team lead, 2026-11-24: shadow C4 with a SPY hedge, in the shadow runner. The books
+`c4_mirror` and `c4_spy_hedge` (8.10) need C4's decided plan, which sits in C4's state
+(0700, `quantt`). `scripts/ops/c4_shadow_feed.py`, run as `quantt` by
+`quantt-c4-shadow-feed.timer`, copies only the session date, as-of, `plan_sha`, equity and
+each symbol's target shares and close of every decided plan into
+`/srv/quantt-shadow-feed/c4/<session>.json` (`quantt:quantt-shadow`, 2750; files 0640). The
+unit has no network, sees only C4's state and the script under `/home`, both read-only, and no
+book's key directory; the script refuses to run outside that sandbox. Times: 22:15 to 01:15
+every 30 minutes, then 06:15, 06:45 and 07:15; the shadow runner reads the feed at 07:20.
+
+**Install, and again at every release**, after the core's install has moved the prod clone to
+the tag (the script refuses a clone that is not at a release tag holding it):
+
+```bash
+sudo sh /home/quantt/prod/quantt-alpaca/scripts/ops/deploy/install_c4_shadow_feed_vm.sh --dry-run
+sudo sh /home/quantt/prod/quantt-alpaca/scripts/ops/deploy/install_c4_shadow_feed_vm.sh
+sudo ls -l /srv/quantt-shadow-feed/c4
+journalctl -u quantt-c4-shadow-feed.service -n 20 --no-pager
+```
+
+It refuses in the weekday send windows, while a `quantt-` job runs, and with a drop-in or a
+changed unit file on disk; it runs the export once and checks the access both ways before it
+enables the timer. The unit names are registered in `quantt/deploy/install_vm.py`
+`C4_FEED_UNIT_FILES`.
+
+**Rollback below this release: uninstall the feed first.** An older `install_vm.py` does not
+know the feed's two units and refuses a C4 install beside them (8.10, "Beside a C4 or
+`--reports` install"). `sudo sh .../install_c4_shadow_feed_vm.sh uninstall` removes the units
+and leaves `/srv/quantt-shadow-feed/c4`.
 
 ## Open questions (for the TL)
 
