@@ -768,8 +768,9 @@ def test_the_released_book_file_loads_and_every_slug_is_a_shadow_book():
     books in a $1M account, gross to 1.5x, the small-name book capped at $25,000; 2026-11-18:
     equal risk per family, every new sleeve at a quarter of its full size; 2026-11-24, by
     question prompt, "Raise the cap to 1.6x instead", because the 1.5x cap bound at quarter
-    size) and the order limits derived from them, so a change to the file is a deliberate
-    edit of this test too.
+    size; 2026-11-25, "Cap 1.8x now + bigger account", because at quarter size the book
+    wanted about 1.63x on 2026-11-25) and the order limits derived from them, so a change to
+    the file is a deliberate edit of this test too.
     The window must fit max_orders by the core's own send budget, or the first session, which
     builds every book, could never start."""
     cfg = config.load(sr.BOOK_PATH)
@@ -804,7 +805,7 @@ def test_the_released_book_file_loads_and_every_slug_is_a_shadow_book():
     # team lead, 2026-11-19: the ten-session promotion rule is waived for all eight
     assert all(s.promotion_waived for s in cfg.sleeves)
     assert (cfg.min_order_usd, cfg.max_gross_x_equity, cfg.max_name_usd, cfg.max_stale_sessions, cfg.max_orders,
-            cfg.window_minutes_before_close) == (25, 1.6, 50000, 2, 300, (20, 2))
+            cfg.window_minutes_before_close) == (25, 1.8, 50000, 2, 300, (20, 2))
     # The cap must stay inside the overnight Reg T limit SEND enforces on live equity
     # (gate.margin_limits: 50% of gross <= equity), or a plan sized to the cap could never go.
     assert gt.REG_T_INITIAL * cfg.max_gross_x_equity < 1.0
@@ -824,12 +825,15 @@ def test_the_released_book_file_loads_and_every_slug_is_a_shadow_book():
 
 def test_send_exposure_at_the_released_cap():
     """What SEND's exposure gate (gate.gate_exposure, called with this book's multiple)
-    allows at the released max_gross_x_equity (team lead 2026-11-24: 1.6). On a flat account
+    allows at the released max_gross_x_equity (team lead 2026-11-25: 1.8). On a flat account
     of $100,000, synthetic prices: a plan exactly at the cap goes; one that adds a share past
     the cap is refused by the stress rule; the same plan at the cap is refused once live
     equity has fallen at all (the lower of planned and live equity), and by Reg T only below
-    80% of the planned equity, which binds a plan that does not add gross. Synthetic: a
-    statement about the code with the released multiple, not about the account."""
+    50% x the cap of the planned equity (90% at 1.8), which binds a plan that does not add
+    gross. And with the book held at the cap, a rotation that adds no gross (sell one name,
+    buy another) is refused WHOLE when its opening buy needs more than Alpaca's buying power,
+    which on a multiplier-2 account is (2 - 1.8) x equity: the runner does not scale it.
+    Synthetic: a statement about the code with the released multiple, not about the account."""
     from quantt.session.decide import Order
     cfg = config.load(sr.BOOK_PATH)
     cap, eq = cfg.max_gross_x_equity, 100_000.0
@@ -847,15 +851,33 @@ def test_send_exposure_at_the_released_cap():
     assert any("max_gross_stress" in r.detail for r in refusals(shares + 1, eq))
     assert any("max_gross_stress" in r.detail for r in refusals(shares, eq - 1.0))
     # A plan that does not add gross passes the stress rule at any equity; Reg T (50% of the
-    # gross after the plan <= live equity) refuses it only below 80% of the planned equity.
+    # gross after the plan <= live equity) refuses it only below REG_T_INITIAL x cap of the
+    # planned equity.
     keep, gross = {"AAA": shares}, shares * 100.0
     maint = 0.3 * gross                                  # a fixture ratio, not a measurement
+    edge = gt.REG_T_INITIAL * cap * eq                   # 90,000 at 1.8
 
     def held(live):
         return gt.gate_exposure([], keep, closes, live, 4 * eq, float("inf"), cap,
                                 sized_equity=eq, current_gross=gross, maintenance_margin=maint)
-    assert held(0.8 * eq) == []
-    assert [r.detail for r in held(0.8 * eq - 1.0)][0].startswith("projected Reg T initial margin")
+    assert held(edge) == []
+    assert [r.detail for r in held(edge - 1.0)][0].startswith("projected Reg T initial margin")
+    # Buying power on a multiplier-2 account: 2 x (equity - initial margin) = (2 - 1.8) x equity
+    # with the book at the cap (Alpaca's account reference, fetched 2026-11-24). A rotation of
+    # x dollars from AAA into BBB adds no gross, so only buying power can refuse it.
+    bp2 = 2 * (eq - gt.REG_T_INITIAL * gross)
+    closes2 = {"AAA": 100.0, "BBB": 100.0}
+
+    def rotate(dollars, bp):
+        q = int(dollars / 100.0)
+        orders = [Order("AAA", "sell", q, 1, "events-20261130-AAA-1", shares, shares - q, 100.0,
+                        "fixture", "day"),
+                  Order("BBB", "buy", q, 1, "events-20261130-BBB-1", 0, q, 100.0, "fixture", "day")]
+        return gt.gate_exposure(orders, keep, closes2, eq, bp, float("inf"), cap, sized_equity=eq,
+                                current_gross=gross, maintenance_margin=maint)
+    assert round(bp2) == round((2 - cap) * eq)
+    assert rotate(bp2, bp2) == []
+    assert [r.detail for r in rotate(bp2 + 100.0, bp2)][0].startswith("orders need")
 
 
 # -------------------------------------------------------------------------- prices

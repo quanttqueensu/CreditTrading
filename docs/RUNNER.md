@@ -343,33 +343,55 @@ lists it, labelled, at level INFO, so it never makes the day's data QA a FLAG (t
 2026-11-24, "Show them as INFO"). The example is 2026-11-24's 3d567376, which blocked all 13
 held names.
 
-**4. The events book's gross cap: `max_gross_x_equity` 1.5 -> 1.6**
-(`ops/sleeves/events_sleeves.json`, "Raise the cap to 1.6x instead").
-- On 2026-11-24 the 1.5 cap bound with every sleeve at a quarter of its size: the plan scaled
-  every sleeve by 0.9586, to 1.46× equity. Alpaca's paper docs say a paper balance cannot be
-  changed after the account is created, so the other route was a new account.
+**4. The events book's gross cap: `max_gross_x_equity` 1.5 -> 1.8**
+(`ops/sleeves/events_sleeves.json`). Team lead 2026-11-25, "Cap 1.8x now + bigger account". It
+supersedes 2026-11-24's "Raise the cap to 1.6x instead", which dcb447f built.
+- **Why.** At a quarter of full size the book wants more gross than 1.5 allowed. The VM's
+  events plans scaled every sleeve by `gross_factor` 0.9586 on 2026-11-24 (about 1.53× wanted)
+  and 0.9012 on 2026-11-25 (about 1.63× wanted), so 1.6 would still have scaled it. These were
+  read from the VM by the coordinating session on 2026-11-25 and not re-read here [S].
+- **The account.** A larger events paper account comes later, before any sleeve reaches half
+  size; its size is not decided. It has to be a new account: Alpaca's paper docs say a paper
+  balance cannot be changed after the account is created.
 - What SEND's exposure gate (`gate.gate_exposure`, called from `quantt/sleeves/run.py` with
-  this multiple) allows at 1.6:
-  - **The stress rule.** A set that adds gross is refused above 1.6 × the lower of planned and
-    live equity, so it binds before Reg T for any adding set.
+  this multiple) allows at 1.8, on equity of about $99,800:
+  - **The stress rule.** A set that adds gross is refused above 1.8 × the lower of planned and
+    live equity: about $179,600. For any adding set it binds before Reg T.
   - **Reg T initial margin.** 50% of the gross after the plan must not exceed live equity. A
-    plan at the cap uses 80% of equity. A set that does not add gross passes the stress rule
-    at any equity, and Reg T refuses it only once live equity is below 80% of the plan's (75%
-    at 1.5).
+    plan at the cap uses 90% of equity (about $89,800). A set that does not add gross passes
+    the stress rule at any equity, and Reg T refuses it only once live equity is below 90% of
+    the plan's: a 10% fall, where it was 20% at 1.6 and 25% at 1.5.
   - **Maintenance.** The account's own measured ratio (maintenance_margin / gross held) times
-    the gross after must not exceed equity; this passes while the ratio is at most 62.5%
-    (66.7% at 1.5). The events account's ratio is not in the repository.
+    the gross after must not exceed equity. This passes while the ratio is at most 1/1.8, 55.6%
+    (62.5% at 1.6). Alpaca's table gives 30% for longs above $6 and for shorts at $5 or more,
+    with more for cheaper names [S: Alpaca margin docs, fetched 2026-11-24]. The events
+    account's ratio is not in the repository [U].
   - **Buying power.** The opening notional, shorts at 1.03×, must not exceed Alpaca's live
-    `buying_power`. Alpaca's account reference [S, fetched 2026-11-24] defines it as
-    (last_equity − last maintenance_margin) × 4 for multiplier 4, and max(equity −
-    initial_margin, 0) × 2 for multiplier 2. The events account's multiplier is not in the
-    repository.
+    `buying_power`. Alpaca's account reference [S, fetched 2026-11-24] gives two formulas:
+    - **Multiplier 2:** max(equity − initial_margin, 0) × 2, which is (2 − the held gross
+      multiple) × equity. That is 20% of equity (about $20,000) with 1.8× held, and 35%
+      (about $34,900) with 1.65× held.
+    - **Multiplier 4:** (last_equity − last maintenance_margin) × 4. That is about 1.8× equity
+      at a 30% maintenance ratio with 1.8× held.
+
+    **The events account's multiplier is [U]:** it is not in the repository and was not read.
+    The core's account, a different one, had `buying_power` $188.5k against `regt_buying_power`
+    $80.8k on 2026-10-06 ("As built (2026-10-07)"), which looks like multiplier 4.
+  - **A refused set is refused whole, not scaled.** The events runner has no send-time re-fit
+    (`quantt/sleeves/run.py`, THE GROSS LIMIT AT SEND). So a rebalancing day whose opening
+    buys and short sales need more buying power than that is refused: exit 11, nothing sent,
+    and verify reads a MISSED day. The backup slot retries on fresh reads, but it is refused
+    again unless buying power has changed. PLAN shows the same check as
+    `would_refuse_at_send`, and does not scale for it either.
   - **max_name_usd.** Not moved by the cap: the largest net name is the IWM hedge, bounded by
     the sleeves' `capital_usd`.
-- `quantt/sleeves/tests/test_run.py` pins 1.6 and runs these gates at the released cap.
-- **Revert:** set 1.5, and only between a send and the next PLAN. A plan decided at 1.6 and
-  sent under 1.5 is refused at SEND if it adds gross above 1.5 × the lower of planned and live
-  equity, so the day is missed (reviewer of dcb447f). Raising the cap has no such trap.
+- `quantt/sleeves/tests/test_run.py` pins 1.8 and runs these gates at the released cap. That
+  includes a rotation, with the book held at the cap, that is refused whole on buying power on
+  a multiplier-2 account.
+- **Revert:** set 1.6 (or 1.5), and only between a send and the next PLAN. A plan decided at
+  the higher cap and sent under a lower one is refused at SEND if it adds gross above the lower
+  cap × the lower of planned and live equity, so the day is missed (reviewer of dcb447f).
+  Raising the cap has no such trap.
 
 ## As built (2026-11-09): the daily P&L report, beside the runner and outside its order path
 
