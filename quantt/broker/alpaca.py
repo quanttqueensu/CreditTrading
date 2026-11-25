@@ -544,6 +544,16 @@ class AlpacaClient:
         present in the 2026-09-28 probe of the cef account; if one ever goes
         missing the session must stop, not size against a default.
         `equity` is "cash + long_market_value + short_market_value" [V].
+
+        EVERY ACCOUNT NUMBER MUST BE FINITE (independent review of 4b1890c, 2026-11-25).
+        `_num` reads Alpaca's strings through Decimal, which accepts "NaN", "nan",
+        "Infinity", "-Infinity" and turns "1e999" into infinity on the way to float. A NaN
+        is worse than a missing field: every comparison with it is False, so a NaN live
+        equity disabled gate 8 entirely and a NaN buying_power passed its buying-power
+        check (the reviewer's probe, run on both books' gate). So the account read raises
+        here, naming the field and the value, before any gate sees it. It is checked in
+        this one place and NOT in `_num`, so the fill, order and price paths, which have
+        their own checks, parse exactly as before; a finite string parses as it always did.
         """
         raw = self._get(self._base, "/v2/account")
         w = "GET /v2/account"
@@ -552,6 +562,10 @@ class AlpacaClient:
         out = {"id": raw["id"], "status": raw["status"], "currency": raw["currency"],
                "multiplier": str(raw["multiplier"]), "raw": raw}
         out.update({f: _num(raw, f, w) for f in self.ACCOUNT_NUMERIC})
+        bad = [f for f in self.ACCOUNT_NUMERIC if not math.isfinite(out[f])]
+        if bad:
+            raise UnexpectedResponse(w + ": " + "; ".join(
+                f"field {f!r} = {raw[f]!r} is not a finite number" for f in bad))
         out.update({f: _bool(raw, f, w) for f in self.ACCOUNT_BOOL})
         return out
 

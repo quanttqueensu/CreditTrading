@@ -460,6 +460,22 @@ refused.
 - **Revert:** delete the key (absent = refuse). VERIFY reads the fit from STARTED, never from
   the key, so the key can be deleted on any day.
 
+**6. A non-finite account number stops the run, on every book** (independent review of
+4b1890c, 2026-11-25). Alpaca sends account numbers as strings, and `alpaca._num` reads them
+through Decimal. Decimal accepts "NaN", "nan", "Infinity" and "-Infinity", and "1e999"
+becomes infinity on the way to float. Every comparison with NaN is False, so a NaN live
+equity disabled gate 8 entirely, and a NaN `buying_power` passed its buying-power check. The
+reviewer probed this on the gate both runners call.
+- **The fix, in one place:** `AlpacaClient.account()` now raises `UnexpectedResponse` for any
+  non-finite account number, naming the field and the value. `_num` itself is unchanged, so
+  the fill, order and price paths parse exactly as before.
+- **Tests:** `quantt/tests/test_alpaca_client.py`. Those five values in `equity` and in
+  `buying_power` raise; all ten cases fail on 4b1890c. Finite strings parse to what they
+  always did.
+- **No-op:** re-run unchanged and identical, the REAL ones on a copy of the real panels with
+  no pin skipped: `test_rulings_20261124_noop` (SYN, REAL, C4), `test_combine_noop`,
+  `test_panels_noop`, `test_trade_eligible_noop` and `test_bp_shortfall_noop`.
+
 ## As built (2026-11-09): the daily P&L report, beside the runner and outside its order path
 
 **The job.** `scripts/ops/pnl_report.py` (timers `quantt-{cef,c4}-pnl`, 20:30 and 20:35 ET;
