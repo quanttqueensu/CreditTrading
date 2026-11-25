@@ -30,7 +30,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
-ENTRY = ["scripts/ops/data_qa.py", "scripts/ops/risk_daily.py", "scripts/ops/report_notify.py"]
+ENTRY = ["scripts/ops/data_qa.py", "scripts/ops/risk_daily.py", "scripts/ops/report_notify.py",
+         "scripts/ops/c4_shadow_feed.py"]       # the C4 plan feed for the shadow books (2026-11-24)
 # The daily P&L report's modules: the GET-only reader, and the two research tools it drives,
 # whose fetch path is injectable so that none of them imports the broker client
 # (docs: scripts/ops/alpaca_read.py; the job, scripts/ops/pnl_report.py, joins with its commit).
