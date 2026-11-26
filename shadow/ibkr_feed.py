@@ -37,7 +37,8 @@ SIMULATED. `volume` is IBKR's number in IBKR's units [U: not measured]. Whether 
 bars at all, and which market-data type, is measured by the feed's first run on the VM, not here.
 
 THE REQUEST writes `<feed>/requests/<slug>.txt`, one ticker a line, mode 0640, by temporary file and
-rename, for the producer's next run (its 20:20 run reads what the 18:50 shadow run asked for). The producer
+rename, for the producer's next run (its 19:05 run reads what the 18:50 shadow run asked for; moved from
+20:20, quantt/twin/feed.py THE TIMES, at the twin's final review on 2026-11-25). The producer
 reads it as hostile input; this writer refuses anything it would reject.
 """
 from __future__ import annotations
