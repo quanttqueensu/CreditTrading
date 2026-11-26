@@ -146,6 +146,26 @@ With `--book cef` or `--book c4` every command, call, file and line is unchanged
 (quantt/collect/tests/test_collect_events.py runs both books through this file and
 through f1003a8's, with no events file anywhere, and compares every output).
 
+A BOOK THAT TRADES AT IBKR (contract B9; quantt/session/switch.py)
+------------------------------------------------------------------
+When the book's settings file sets `broker` and the data day D is on or after its `from`,
+`eod_equity` reads NO Alpaca account: it stops appending Alpaca's EOD rows to
+`eod_equity.csv`, and instead writes the book's daily equity from the twin's verify output,
+the book's capital plus its ledger P&L at the official close (`switch.eod_point`), with
+`change_usd` the change of that ledger value from the previous NYSE session's twin record.
+The file keeps EOD_COLUMNS exactly, so its readers (orient, the daily page, prod_state, the
+site export, the drawdown record) keep working. The change of source is dated BESIDE it, in
+`<state>/eod_equity_sources.json` (one segment per source, first and last date each), with a
+`SOURCE_CHANGE` line in data.log, so the series is never silently spliced: each row's source
+is the segment that holds its date, `change_usd` is never a difference across two sources,
+and the drawdown record's high-water mark stays inside one segment
+(quantt/session/drawdown.py). The equity LEVEL does change at the switch (Alpaca's account
+equity since funding, then capital plus ledger P&L since the twin first booked the book);
+orient shows that day as a change_usd/equity disagreement. Rows from before the switch are
+kept as they are. After a REVERT (the key deleted) the Alpaca rows resume on the session after
+the last ledger row, and ledger rows are never replaced by Alpaca's. With no key and no
+sources file, the step is the one above, byte for byte (`_eod_by_source` is never called).
+
 EXIT CODES
 ----------
 0  complete, or idle (nothing to do). Complete may carry a second source that
@@ -359,6 +379,11 @@ class Ctx:
     # A book with no constant start (BOOKS[...]["eod_from"] None, C4): the
     # installer's QUANTT_EOD_FROM, set by `main` (eod_from_from_env). None: unset.
     eod_from: dt.date | None = None
+    # THE SWITCH (module docstring, A BOOK THAT TRADES AT IBKR): the book's `broker` setting
+    # (a quantt.session.switch.Setting) and the twin's state directory, both set by `main`.
+    # None, the released settings files: the eod_equity step as before.
+    broker: Any = None
+    twin_state_dir: Path | None = None
 
 
 # ------------------------------------------------------------------ the data day
@@ -968,7 +993,13 @@ def step_eod_equity(ctx: Ctx, day: dt.date, clk: dict, status: dict) -> dict:
     A regular step, not a WATCH step: a shape the client refuses, or a file
     in the wrong format, makes the day INCOMPLETE in data.log. The monitor
     reading this file must not lose it quietly.
+
+    A BOOK THAT TRADES AT IBKR, or one that has (module docstring): `_eod_by_source`.
     """
+    from quantt.session import switch as sw
+    at_ibkr = ctx.broker is not None and day >= ctx.broker.start
+    if at_ibkr or sw.sources_path(ctx.state_dir).exists():
+        return _eod_by_source(ctx, day, clk, at_ibkr)
     eod_from = BOOKS[ctx.book]["eod_from"]
     if eod_from is None:
         eod_from = ctx.eod_from          # C4, events: the installer's QUANTT_EOD_FROM (main)
@@ -1021,6 +1052,242 @@ def step_eod_equity(ctx: Ctx, day: dt.date, clk: dict, status: dict) -> dict:
                          f"{mine[0].stamp.astimezone(ET).isoformat()}, after this run's clock "
                          f"{now.astimezone(ET).isoformat()}: its day has not closed; written "
                          f"once the stamp has passed", detail)
+    return detail
+
+
+# ------------------------------------------------------------------ a book that trades at IBKR
+
+SOURCES_NOTE = ("Which source wrote each row of eod_equity.csv (the collector, step eod_equity; "
+                "quantt/session/switch.py, contract B9). A row's source is the segment that holds "
+                "its date. change_usd is never a difference across two sources; the equity LEVEL "
+                "changes where a segment begins. Written by the collector only; never edit it by hand.")
+
+
+def _book_capital(book: str, setting) -> float:
+    """The capital the switched book's equity is built on: the frozen spec's `capital_usd` for the
+    core and C4 (read by the runner's own reader), the settings file's `broker.capital_usd` for
+    the events book (switch.parse requires it there)."""
+    if book == "events":
+        return float(setting.capital_usd)
+    from quantt.session import run as rn
+    return rn.spec_params(rn.load_spec(rn.BOOKS[book].spec_path))["capital_usd"]
+
+
+def _sessions(first: dt.date, last: dt.date) -> list:
+    out, d = [], first if is_trading_day(first) else next_trading_day(first)
+    while d <= last:
+        out.append(d)
+        d = next_trading_day(d)
+    return out
+
+
+def _twin_change(twin: Path, day: dt.date, book: str, pnl_now: float) -> tuple:
+    """(change in USD or None, why not): the book's ledger value on `day` minus its value at the
+    previous NYSE session, both from the twin's verify records. A slug the previous record does
+    not list held nothing and had no cash then (its ledger row starts at zero), so it adds 0."""
+    from quantt.session import switch as sw
+    prev = previous_trading_day(day)
+    try:
+        v = sw.read_verify(twin, prev)
+        if v is None:
+            return None, f"the twin's verify for the previous session {prev} is not there"
+        return pnl_now - sum(sw.slug_pnl(v, book, sw.verify_path(twin, prev)).values()), None
+    except sw.SwitchError as e:
+        return None, f"the previous session {prev}: {e}"
+
+
+def _eod_by_source(ctx: Ctx, day: dt.date, clk: dict, at_ibkr: bool) -> dict:
+    """eod_equity.csv for a book that trades at IBKR, or has (module docstring, A BOOK THAT
+    TRADES AT IBKR). Same file, same columns, same temp + fsync + rename; the sources file beside
+    it says which rows are whose.
+
+    AT IBKR (the data day on or after `broker.from`). No Alpaca read. On the first such run the
+    sources file is written: the rows already there are Alpaca's, through the session before
+    `from`; the ledger's segment opens at `from`. Refused, naming them, if the file already holds
+    rows dated on or after `from` (they are Alpaca's, and a row is never relabelled). Then every
+    session from `from` to D gets the book's capital plus its ledger P&L at the official close
+    (`switch.eod_point`) and its change from the previous session's twin record
+    (`_twin_change`). A session whose twin record cannot give it is a gap; D's own is the step's
+    failure, retried next slot (the twin verifies at 17:45 ET, an hour after D is ready here). A
+    ledger row whose value changes on a later read is rewritten and logged, as Alpaca's are.
+
+    BACK ON ALPACA (no key, or a data day before `from`, with the sources file present). The open
+    ledger segment closes at its last row and an Alpaca segment opens the session after it; the
+    history is read as above, but only dates in Alpaca segments are written, and change_usd for
+    the first Alpaca row after a ledger segment is Alpaca's own previous-session point, never the
+    ledger row's."""
+    from quantt.session import switch as sw
+    path = ctx.state_dir / EOD_FILE
+    old = _read_eod(path)
+    segs = sw.read_sources(ctx.state_dir)
+    read_at = _utc_now()
+    flags, gaps, opened = [], [], []
+
+    def fail(msg):
+        raise StepFailed(msg, {"flags": flags, "gaps": gaps})
+
+    if at_ibkr:
+        start = ctx.broker.start
+        if ctx.twin_state_dir is None:
+            fail(f"broker.from {start} has come and the twin's state directory is not set "
+                 f"({sw.TWIN_STATE_ENV}); the P&L of record is not written")
+        later = sorted(d for d in old if d >= start.isoformat())
+        if segs is None or segs[-1]["source"] != sw.SOURCE_TWIN:
+            if later:
+                fail(f"{path} already holds rows {later} dated on or after broker.from {start}; they "
+                     f"are Alpaca's and are never relabelled. Set `from` to a session after the "
+                     f"last of them (docs/RUNBOOK.md, switching a book to IBKR)")
+            segs = [dict(x) for x in (segs or [])]
+            if segs:                                     # an Alpaca segment after a revert
+                if previous_trading_day(start) < segs[-1]["first"]:
+                    fail(f"broker.from {start} is not after the Alpaca segment that began "
+                         f"{segs[-1]['first']}")
+                segs[-1]["last"] = previous_trading_day(start)
+            elif old:
+                segs.append({"source": sw.SOURCE_ALPACA, "label": sw.LABELS[sw.SOURCE_ALPACA],
+                             "first": dt.date.fromisoformat(min(old)),
+                             "last": previous_trading_day(start), "opened_utc": None})
+            seg = {"source": sw.SOURCE_TWIN, "label": sw.LABELS[sw.SOURCE_TWIN], "first": start,
+                   "last": None, "opened_utc": read_at, "book": ctx.book,
+                   "capital_usd": _book_capital(ctx.book, ctx.broker),
+                   "twin_state_dir": str(ctx.twin_state_dir)}
+            segs.append(seg)
+            opened.append(seg)
+        elif segs[-1]["last"] is None and segs[-1]["first"] != start:
+            fail(f"the ledger segment of {sw.SOURCES_FILE} began {segs[-1]['first']} and broker.from "
+                 f"is now {start}; which date the source changed on is a person's to settle")
+        seg = segs[-1]
+        cap = _book_capital(ctx.book, ctx.broker)
+        rows = {d: dict(r) for d, r in old.items()}
+        written, revised, mine = 0, [], None
+        for F in _sessions(seg["first"], day):
+            try:
+                pt = sw.eod_point(ctx.twin_state_dir, F, ctx.book, cap)
+            except sw.SwitchError as e:
+                gaps.append({"date": F.isoformat(), "reason": str(e)})
+                if F == day:
+                    mine = str(e)
+                continue
+            ch, why = _twin_change(ctx.twin_state_dir, F, ctx.book, pt["pnl"])
+            if ch is None:
+                gaps.append({"date": F.isoformat(), "reason": f"change_usd left empty: {why}"})
+            d = F.isoformat()
+            new = {"date": d, "equity": repr(float(pt["equity"])),
+                   "change_usd": "" if ch is None else f"{ch:.2f}", "read_at_utc": read_at}
+            if d not in rows:
+                rows[d] = new
+                written += 1
+            elif (rows[d]["equity"], rows[d]["change_usd"]) != (new["equity"], new["change_usd"]):
+                revised.append((d, rows[d]["equity"], new["equity"]))
+                flags.append({"check": "eod_revised", "date": d, "old": rows[d]["equity"],
+                              "new": new["equity"], "read_at_utc": read_at, "source": sw.SOURCE_TWIN})
+                rows[d] = new
+        out = [{k: rows[d][k] for k in EOD_COLUMNS} for d in sorted(rows)]
+        if out:
+            _write_eod(path, out)
+        sw.write_sources(ctx.state_dir, segs, note=SOURCES_NOTE)
+        for x in opened:
+            _append_log(ctx.state_dir, f"{day} DATA SOURCE_CHANGE eod_equity.csv: {x['source']} from "
+                                       f"{x['first']} ({x['label']}); rows before it stay as written")
+        for d, o, n in revised:
+            _append_log(ctx.state_dir, f"{day} DATA EOD_REVISED {d} equity {o} -> {n} "
+                                       f"(the twin's ledger, read {read_at})")
+        detail = {"flags": flags, "gaps": gaps, "written_now": written, "revised": len(revised),
+                  "rows": len(out), "first": out[0]["date"] if out else None,
+                  "last": out[-1]["date"] if out else None, "source": sw.SOURCE_TWIN}
+        if mine is not None:
+            raise StepFailed(f"the P&L of record for {day} is the twin's ledger, and {mine}; read "
+                             "again next slot", detail)
+        return detail
+
+    # BACK ON ALPACA, with ledger segments to protect
+    segs = [dict(x) for x in segs]
+    if segs[-1]["source"] == sw.SOURCE_TWIN:
+        if segs[-1]["last"] is None:
+            mine_rows = sorted(d for d in old if dt.date.fromisoformat(d) >= segs[-1]["first"])
+            if not mine_rows:
+                fail(f"the ledger segment of {sw.SOURCES_FILE} from {segs[-1]['first']} has no row "
+                     "and the book is back on Alpaca; which date the source changed on is a person's "
+                     "to settle")
+            last = dt.date.fromisoformat(mine_rows[-1])
+            segs[-1]["last"] = last
+            seg = {"source": sw.SOURCE_ALPACA, "label": sw.LABELS[sw.SOURCE_ALPACA],
+                   "first": next_trading_day(last), "last": None, "opened_utc": read_at}
+            segs.append(seg)
+            opened.append(seg)
+        else:
+            fail(f"{sw.SOURCES_FILE}'s newest segment is a closed ledger segment; not continued")
+
+    def source(d: dt.date):
+        sg = sw.segment_of(segs, d)
+        if sg is None and d < segs[0]["first"] and segs[0]["source"] == sw.SOURCE_ALPACA:
+            return sw.SOURCE_ALPACA
+        return None if sg is None else sg["source"]
+
+    eod_from = BOOKS[ctx.book]["eod_from"] or ctx.eod_from
+    if eod_from is None:
+        fail(f"BOOKS[{ctx.book!r}]['eod_from'] is not set and {EOD_FROM_ENV} is not in this run's "
+             f"environment: the date this book's paper account was first funded is not recorded")
+    points = ctx.client.eod_equity_history(eod_from, day)
+    now = clk["timestamp"]
+    rows = {d: dict(r) for d, r in old.items()}
+    alp = {p.date: float(p.equity) for p in points if p.stamp <= now}
+    revised, written = [], 0
+    for p in points:
+        if p.stamp > now or source(p.date) != sw.SOURCE_ALPACA:
+            continue
+        d, new = p.date.isoformat(), repr(float(p.equity))
+        if d not in rows:
+            rows[d] = {"date": d, "equity": new, "read_at_utc": read_at}
+            written += 1
+        elif float(rows[d]["equity"]) != float(p.equity):
+            revised.append((d, rows[d]["equity"], new))
+            flags.append({"check": "eod_revised", "date": d, "old": rows[d]["equity"], "new": new,
+                          "read_at_utc": read_at})
+            rows[d] = {"date": d, "equity": new, "read_at_utc": read_at}
+    read_dates = {p.date.isoformat() for p in points}
+    for d in sorted(set(old) - read_dates):
+        if source(dt.date.fromisoformat(d)) == sw.SOURCE_ALPACA:
+            flags.append({"check": "eod_absent_from_read", "date": d, "kept": old[d]["equity"],
+                          "reason": f"recorded earlier, not in Alpaca's history read {read_at}"})
+    for d in sorted(rows):                        # change_usd: Alpaca rows only, same source
+        F = dt.date.fromisoformat(d)
+        if source(F) != sw.SOURCE_ALPACA:
+            continue
+        prev = previous_trading_day(F)
+        if source(prev) == sw.SOURCE_ALPACA and prev.isoformat() in rows:
+            base = float(rows[prev.isoformat()]["equity"])
+        elif source(prev) != sw.SOURCE_ALPACA and prev in alp:
+            base = alp[prev]                      # Alpaca's own point, never the ledger row
+        else:
+            base = None
+        if base is None:
+            rows[d]["change_usd"] = ""
+            if d != min(rows):
+                gaps.append({"date": d, "reason": f"the previous session {prev} is not in Alpaca's "
+                                                  f"EOD history; change_usd left empty"})
+        else:
+            rows[d]["change_usd"] = f"{float(rows[d]['equity']) - base:.2f}"
+    out = [{k: rows[d][k] for k in EOD_COLUMNS} for d in sorted(rows)]
+    if out:
+        _write_eod(path, out)
+    sw.write_sources(ctx.state_dir, segs, note=SOURCES_NOTE)
+    for x in opened:
+        _append_log(ctx.state_dir, f"{day} DATA SOURCE_CHANGE eod_equity.csv: {x['source']} from "
+                                   f"{x['first']} ({x['label']}); rows before it stay as written")
+    for d, o, n in revised:
+        _append_log(ctx.state_dir, f"{day} DATA EOD_REVISED {d} equity {o} -> {n} "
+                                   f"(Alpaca EOD history, read {read_at})")
+    detail = {"flags": flags, "gaps": gaps, "written_now": written, "revised": len(revised),
+              "rows": len(out), "first": out[0]["date"] if out else None,
+              "last": out[-1]["date"] if out else None, "source": sw.SOURCE_ALPACA}
+    mine = [p for p in points if p.date == day]
+    if not mine:
+        raise StepFailed(f"Alpaca's EOD history has no point for {day} yet; read again next slot", detail)
+    if mine[0].stamp > now:
+        raise StepFailed(f"Alpaca's point for {day} is stamped {mine[0].stamp.astimezone(ET).isoformat()}, "
+                         f"after this run's clock {now.astimezone(ET).isoformat()}: its day has not "
+                         f"closed; written once the stamp has passed", detail)
     return detail
 
 
@@ -1454,6 +1721,16 @@ def main(argv=None, *, make_ctx=build_ctx, env=None) -> int:
     except ValueError as e:          # a malformed installer setting: before anything is written
         print(f"DATA ERROR {e}", file=sys.stderr)
         return EXIT_UNEXPECTED
+    # THE SWITCH (module docstring, A BOOK THAT TRADES AT IBKR): None for the released files.
+    # A bad key, or a set key without the twin's state directory, stops here, before anything
+    # is written, as a malformed installer setting does.
+    from quantt.session import switch as sw
+    try:
+        broker = sw.setting_for(args.book)
+        twin_state = sw.twin_state_dir(env) if broker is not None else None
+    except sw.SwitchError as e:
+        print(f"DATA ERROR {e}", file=sys.stderr)
+        return EXIT_UNEXPECTED
     lock = _CollectorLock(state_dir / "data" / ".collect.lock")
     if not lock.acquire():
         print(f"BUSY another collector run holds {lock.path}; the next slot retries")
@@ -1463,6 +1740,8 @@ def main(argv=None, *, make_ctx=build_ctx, env=None) -> int:
         ctx = make_ctx(args.book, state_dir)
         if eod_from is not None:     # C4 and events only (eod_from_from_env); the core's ctx is untouched
             ctx.eod_from = eod_from
+        if broker is not None:       # only a book whose settings file sets `broker`
+            ctx.broker, ctx.twin_state_dir = broker, twin_state
         return collect(ctx)
     except Exception as e:  # noqa: BLE001 -- recorded below, traceback to stderr, exit 20
         traceback.print_exc()

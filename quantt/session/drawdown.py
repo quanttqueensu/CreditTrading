@@ -313,6 +313,32 @@ def read_series(path: Path, asof: dt.date) -> list:
     return out
 
 
+def one_source(state_dir: Path, series: list) -> tuple | None:
+    """(the rows of `series` from the newest row's source, its segment record), or None when the
+    book has never switched broker (no `eod_equity_sources.json`: quantt/session/switch.py,
+    contract B9). A book that trades at IBKR records its EOD equity as capital plus ledger P&L
+    from the switch on, so the equity LEVEL changes where a source begins; a high-water mark
+    measured across that line would compare two different bases and report a drawdown, or hide
+    one, that never happened. So the mark is taken inside the newest row's segment only, and the
+    record says from which date (`source_segment`). The cost, accepted: just after a switch the
+    mark restarts, so a drawdown carried across it is not seen until the new segment has its own
+    history. Raises `Unmeasured` when the sources file cannot be read or the newest row is in no
+    segment. Absent file: None, and the reading is exactly what it always was."""
+    from quantt.session import switch as sw
+    try:
+        segs = sw.read_sources(state_dir)
+    except sw.SwitchError as e:
+        raise Unmeasured(str(e)) from None
+    if segs is None:
+        return None
+    seg = sw.segment_of(segs, series[-1][0])
+    if seg is None:
+        raise Unmeasured(f"the newest row {series[-1][0]} is in no segment of {sw.SOURCES_FILE}")
+    kept = [(d, e) for d, e in series if sw.segment_of(segs, d) is seg]
+    return kept, {"source": seg["source"], "label": seg["label"], "first": seg["first"],
+                  "last": seg["last"], "rows": len(kept), "rows_before_it": len(series) - len(kept)}
+
+
 def measure(series: list, lv: dict) -> dict:
     """The drawdown of the newest row from the high-water mark of `series`, the
     worst drawdown in it (on the running HWM), and the first date each line was
@@ -396,7 +422,11 @@ def check(state_dir: Path, spec: dict, asof: dt.date, mode: str,
     try:
         lv = levels(spec)
         rec["levels"] = lv
-        reading = measure(read_series(path, upto), lv)   # NO LOOKAHEAD: rows <= upto <= asof
+        series = read_series(path, upto)                 # NO LOOKAHEAD: rows <= upto <= asof
+        seg = one_source(state_dir, series)              # None: the book never switched broker
+        if seg is not None:
+            series, rec["source_segment"] = seg
+        reading = measure(series, lv)
         if read_through is not None:
             reading["stale"] = {"row_date": reading["last_date"],
                                 "sessions": sessions_after(reading["last_date"], asof)}

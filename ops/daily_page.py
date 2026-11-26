@@ -23,6 +23,17 @@ It makes no broker call, holds no key, and no code path from here sends, changes
 an order (CLAUDE.md: any monitor is read-only). It prints no position list: only equity,
 counts, and the risk report's own summary lines, which may name a book's largest holding.
 
+A BOOK THAT TRADES AT IBKR (contract B9; quantt/session/switch.py). From its switch, a book's
+`eod_equity.csv` holds the book's capital plus its IBKR twin ledger P&L at the official close, and
+the date its source changed is recorded beside it in `eod_equity_sources.json` (the collector,
+quantt/collect/collect.py). The equity LEVEL changes on that date, so a to-date figure or a
+high-water mark taken across it would mix two bases. When that file exists, the book's section
+and its rows in the combined line run over its NEWEST source only, and the page says which
+source and from which date; the rows before it are another source's and are not joined. The file
+is read like the others, and only when it is there (no MISSING line for a book that never
+switched). This module still imports no `quantt` code (its read-only test), so the file's few
+fields are checked here.
+
 NO FALLBACKS. A file that cannot be read is UNMEASURED and named, for that book only. The
 combined line is printed only over the sessions EVERY account it sums has an official row for,
 and says how many; a book whose newest official row is older than another's is named, never
@@ -77,6 +88,7 @@ SHADOW_SCOREBOARD = "/home/quantt-shadow/shadow_state/SCOREBOARD.md"
 SHADOW_SCOREBOARD_ALL = "/home/quantt-shadow/shadow_state/SCOREBOARD_ALL.md"   # every book; never copied to the site
 EOD_COLUMNS = ("date", "equity", "change_usd", "read_at_utc")
 TIMEOUT_S = 20
+SOURCES_FILE = "eod_equity_sources.json"    # quantt/session/switch.py SOURCES_FILE (pinned by a test)
 BEGIN, END, MISSING, DONE = "@@BEGIN ", "@@END ", "@@MISSING ", "@@DONE"
 
 # One fixed, read-only script. `sudo cat` only: the state directories are another user's
@@ -84,6 +96,9 @@ BEGIN, END, MISSING, DONE = "@@BEGIN ", "@@END ", "@@MISSING ", "@@DONE"
 REMOTE_SCRIPT = "\n".join(
     [f"""emit() {{ if sudo test -r "$2"; then echo "{BEGIN}$1"; sudo cat "$2"; echo; echo "{END}$1"; else echo "{MISSING}$1 $2"; fi; }}"""]
     + [f"emit eod_{b} {STATE_ROOT}/{b}/eod_equity.csv" for b in EOD_ONLY_BOOKS]
+    # A BOOK THAT TRADES AT IBKR (module docstring): the sources file, only when it is there.
+    + [f"if sudo test -r {STATE_ROOT}/{b}/{SOURCES_FILE}; then emit src_{b} {STATE_ROOT}/{b}/{SOURCES_FILE}; fi"
+       for b in (*BOOKS, *EOD_ONLY_BOOKS)]
     + [f"""if sudo test -r {STATE_ROOT}/{b}/{VERIFY_LOG}; then echo "{BEGIN}verify_{b}"; sudo cat {STATE_ROOT}/{b}/{VERIFY_LOG} | grep -E '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}} (PASS|WATCH|FAIL) {b} ' | tail -n 1; echo; echo "{END}verify_{b}"; else echo "{MISSING}verify_{b} {STATE_ROOT}/{b}/{VERIFY_LOG}"; fi""" for b in EOD_ONLY_BOOKS]
     + [f"""emit eod_{b} {STATE_ROOT}/{b}/eod_equity.csv
 r=$(sudo ls -1 {STATE_ROOT}/{b}/reports/risk 2>/dev/null | grep '\\.json$' | sort | tail -1)
@@ -161,6 +176,26 @@ def eod_rows(text: str, where: str) -> list:
     return out
 
 
+def newest_source(text: str, rows: list, where: str) -> tuple:
+    """(the rows of the newest source segment, its record) from eod_equity_sources.json's text
+    (module docstring, A BOOK THAT TRADES AT IBKR). Raises ValueError naming what is wrong: a
+    file that cannot be read is never read as "one source"."""
+    try:
+        segs = json.loads(text)["segments"]
+        seg = segs[-1]
+        first, last, label = seg["first"], seg["last"], seg["label"]
+    except (ValueError, KeyError, TypeError, IndexError) as e:
+        raise ValueError(f"{where}: not a sources record ({type(e).__name__}: {e})") from None
+    if not (isinstance(first, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", first)) or not isinstance(label, str) \
+            or not (last is None or (isinstance(last, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", last))):
+        raise ValueError(f"{where}: the newest segment's first {first!r}, last {last!r} or label is not readable")
+    kept = [r for r in rows if r[0] >= first and (last is None or r[0] <= last)]
+    if not kept:
+        raise ValueError(f"{where}: no official row in the newest source's segment (from {first})")
+    return kept, {"source": seg.get("source"), "label": label, "first": first,
+                  "rows_before_it": len(rows) - len(kept)}
+
+
 def drawdown(equity: list) -> tuple:
     """(high-water mark, its index, drawdown fraction of the last value from it)."""
     hwm = max(equity)
@@ -175,11 +210,16 @@ def book_reading(book: str, got: dict, missing: dict, risk_report: bool = True) 
     if key in got:
         try:
             rows = eod_rows(got[key], f"{STATE_ROOT}/{book}/eod_equity.csv")
+            src = None
+            if f"src_{book}" in got:           # A BOOK THAT TRADES AT IBKR: its newest source only
+                rows, src = newest_source(got[f"src_{book}"], rows, f"{STATE_ROOT}/{book}/{SOURCES_FILE}")
             eq = [e for _, e, _ in rows]
             hwm, i, dd = drawdown(eq)
             out["official"] = {"first": rows[0][0], "start_equity": eq[0], "last": rows[-1][0], "equity": eq[-1],
                                "day_change": rows[-1][2], "to_date": eq[-1] - eq[0], "sessions": len(rows) - 1,
                                "hwm": hwm, "hwm_date": rows[i][0], "drawdown": dd}
+            if src is not None:
+                out["official"]["source"] = src
             out["_rows"] = rows
         except ValueError as e:
             out["unmeasured"].append(f"official P&L: {e}")
@@ -334,6 +374,10 @@ def render(page: dict) -> str:
             out.append(f"- Official: equity ${o['equity']:,.2f} at the {o['last']} close, that session {_usd(o['day_change'])}, "
                        f"to date {_usd(o['to_date'])} over {o['sessions']} session(s) since {o['first']}")
             out.append(f"- Drawdown {o['drawdown']:.2%} from the high-water mark ${o['hwm']:,.2f} ({o['hwm_date']})")
+            if o.get("source"):
+                src = o["source"]
+                out.append(f"- Source since {src['first']}: {src['label']}; the {src['rows_before_it']} earlier "
+                           f"row(s) are another source's and are not joined (eod_equity_sources.json)")
         v = b.get("verify")
         if v:
             out.append(f"- Last VERIFY {v['date']}: **{v['word']}** ({v['reason'][:160]})")

@@ -515,6 +515,93 @@ def _session_window(clk: dict, day: dt.date) -> str | None:
     return None
 
 
+# ------------------------------------------------------- a book that trades at IBKR
+
+def verify_at_ibkr(client, state_dir: Path, book: str, day: dt.date | None, *, setting, env,
+                   condition: str = "M") -> tuple[Verdict, bool]:
+    """(verdict, whether it stood down) for a book whose json sets `broker`
+    (quantt/session/switch.py, contract B9). A session before the key's `from` is
+    `verify_day`'s, exactly. From `from` on the book trades at IBKR: its fills, its
+    reconcile and its score are the twin's verify (17:45 ET), and this verify STANDS
+    DOWN: it reports that the session is on IBKR, points at the twin's record, and is
+    neither a FAIL nor a MISSED day. What it still checks is what an Alpaca record can
+    prove: no STARTED for D in this book's state directory, and no order at Alpaca with
+    this book's D prefix (a set sent from Alpaca beside the twin's would double the book
+    across two brokers; CLAUDE.md order-path rule 2). Either is a FAIL naming it. The same
+    clock rule as `verify_day` (`_session_window`), so a run before the close cannot pass
+    a day whose orders could still come. The twin's state directory is required
+    (QUANTT_TWIN_STATE_DIR, no default): without it there is no record to point at, and
+    the line FAILs naming it. Reads only GETs: clock, calendar, orders."""
+    from quantt.session import switch as sw
+    clk = client.clock()
+    read_at = clk["timestamp"].astimezone(ET).isoformat()
+    if day is None:
+        day = clk["timestamp"].astimezone(ET).date()
+    if not sw.active(setting, day):
+        return verify_day(client, state_dir, book, day, condition=condition), False
+    twin = sw.twin_state_dir(env)
+    day_dir = state_dir / day.isoformat()
+    started = (day_dir / "STARTED").exists()
+
+    def verdict(ok, reason, **kw):
+        return Verdict(date=day, book=book, ok=ok, reason=reason, read_at=read_at,
+                       condition=condition, traded=False, **kw)
+
+    cal = client.calendar(day - dt.timedelta(days=PREV_SESSION_LOOKBACK_DAYS), day)
+    sessions = sorted(r["date"] for r in cal)
+    if day not in sessions:
+        if started:
+            return verdict(False, f"{day} is not a trading day per Alpaca /v2/calendar, "
+                                  f"yet {day}/STARTED exists"), True
+        return verdict(True, "not a trading day (Alpaca /v2/calendar has no session)"), True
+    earlier = [d for d in sessions if d < day]
+    if not earlier:
+        raise ValueError(f"no trading day in the {PREV_SESSION_LOOKBACK_DAYS} days before "
+                         f"{day} per Alpaca /v2/calendar")
+    prev = earlier[-1]
+    why_not_now = _session_window(clk, day)
+    if why_not_now:
+        return verdict(False, f"not verifiable now: {why_not_now}"), True
+    after = dt.datetime.combine(prev, dt.time(0, 0), tzinfo=ET)
+    until = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(0, 0), tzinfo=ET)
+    prefix_d = f"{book}-{day:%Y%m%d}-"
+    at_alpaca = sorted(o["client_order_id"] for o in client.orders(status="all", after=after,
+                                                                   until=until)
+                       if str(o.get("client_order_id") or "").startswith(prefix_d))
+    problems = []
+    if started:
+        problems.append(f"{day}/STARTED exists in this book's Alpaca state directory, and the "
+                        f"book trades at IBKR from {setting.start}")
+    if at_alpaca:
+        problems.append(f"Alpaca holds {at_alpaca} for {day}, and the book trades at IBKR from "
+                        f"{setting.start}: a set went from Alpaca beside the twin's")
+    rec_path = sw.verify_path(twin, day)
+    tv = sw.read_verify(twin, day)
+    twin_now = ("not written yet (the twin verifies at 17:45 ET)" if tv is None else
+                f"{'PASS' if tv.get('ok') is True else 'FAIL'}: {str(tv.get('reason'))[:200]}")
+    detail = {"read_at": read_at, "prev_session": prev.isoformat(), "started": started,
+              "broker": {**sw.record(setting, day), "twin_verify": str(rec_path),
+                         "twin_verify_at_this_read": twin_now},
+              "alpaca_orders_for_day": at_alpaca}
+    if problems:
+        return verdict(False, "AT IBKR, and: " + "; ".join(problems)
+                       + f" | the session's record is the twin's verify: {rec_path}",
+                       detail=detail), True
+    return verdict(True, f"AT IBKR: {sw.REFUSAL} from {setting.start} (book json "
+                         f"{sw.KEY}); nothing was sent from Alpaca for {day} (no STARTED, no "
+                         f"order {prefix_d}*); the session's record is the twin's verify, "
+                         f"{rec_path} ({twin_now})", detail=detail), True
+
+
+def _broker_setting(book: str):
+    """The book json's `broker` setting (switch.setting_for), or None for a book that has no
+    settings file the switch knows (switch.BOOK_FILES) or no key."""
+    from quantt.session import switch as sw
+    if book not in sw.BOOK_FILES:
+        return None
+    return sw.setting_for(book)
+
+
 # ----------------------------------------------------------------- the day
 
 def verify_day(client, state_dir: Path, book: str, day: dt.date | None = None, *,
@@ -844,10 +931,19 @@ def main(argv=None) -> int:
         return 2
 
     client = None
+    at_ibkr = False
     try:
         client = _make_client(args.book)
-        v = verify_day(client, state_dir, args.book, args.date,
-                       condition=args.condition)
+        # THE SWITCH (verify_at_ibkr): None for the released book json, and verify_day runs
+        # exactly as before.
+        setting = _broker_setting(args.book)
+        if setting is None:
+            v = verify_day(client, state_dir, args.book, args.date,
+                           condition=args.condition)
+        else:
+            v, at_ibkr = verify_at_ibkr(client, state_dir, args.book, args.date,
+                                        setting=setting, env=os.environ,
+                                        condition=args.condition)
     except Exception as e:  # noqa: BLE001 -- every failure becomes a FAIL line naming it
         # The date labels the line only. Without the broker's clock the best
         # label is this machine's ET date, and the line says it crashed.
@@ -856,7 +952,13 @@ def main(argv=None) -> int:
                     reason=f"verify error: {type(e).__name__}: {e}")
     v = write_outputs(state_dir, v)
     print(v.line())
-    if client is not None:
+    if at_ibkr:
+        # The modelled shadow score and the distribution score read this book's Alpaca
+        # reconcile and positions, which a switched session does not have; the twin's verify
+        # scores the IBKR fills. Not run, and said so.
+        print("shadow and distributions hooks: not run, the session is at IBKR (the twin's "
+              "verify scores it)")
+    elif client is not None:
         # Each post-verdict hook is guarded on its own (review 2026-10-09): a failure
         # inside a hook's own error recording must not escape and turn a PASS day's
         # exit code into 1, nor stop the next hook. The verdict line is already

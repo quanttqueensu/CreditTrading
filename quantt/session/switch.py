@@ -1,0 +1,424 @@
+"""The switch: one book's `broker` setting, and everything a book that trades at IBKR reads instead of Alpaca.
+
+WHY (team lead, 2026-11-25; results/ops/IBKR_PAPER_MOVE_2026-11-25.md §1, §4 and §7 step 11, on
+branch ibkr-paper-plan-20261125; contract item B9). The three paper books move to one IBKR paper
+account. The IBKR twin (`quantt/twin/`, contract B2, its own build) reads each book's saved
+plan.json, nets the books per symbol, sends MOC to IBKR and books the fills to a ledger with ten
+slugs: "cef", "c4" and "events/<sleeve-slug>" for the eight event sleeves. A book CUTS OVER after
+one clean side-by-side session, on the team lead's ruling. From then on:
+  * its DECIDE sizes from the twin's ledger, not from its Alpaca account: holdings are the
+    ledger's shares for the book's slug(s), and equity is the book's capital plus its ledger
+    P&L at the closes the decide already values on (`ledger.pnl`);
+  * its Alpaca SEND refuses, naming why, and writes no STARTED: the twin sends;
+  * its Alpaca VERIFY stands down and points at the twin's verify record;
+  * its P&L of record (`<state>/eod_equity.csv`) is the ledger's value at the official close,
+    from the twin's verify output, and the change of source is dated beside the file
+    (SOURCES_FILE), so the series is never silently spliced.
+
+THE SETTING (book json key `broker`; absent = Alpaca, every file byte for byte as before)
+    "broker": {"name": "ibkr", "from": "YYYY-MM-DD", "_note": "..."}
+  name         "ibkr", the only value built. Absent means Alpaca; there is no other spelling of
+               Alpaca, so the REVERT is to delete the key.
+  from         REQUIRED, an ISO date: the first SESSION the book trades at IBKR. The decide for
+               that session (its evening before, or its morning backstop), its send, its verify
+               and its EOD row are the first on IBKR; every earlier session runs exactly as
+               without the key. NOT in the contract as written; it is here because the P&L of
+               record must say on which date its source changed, and inferring that date from
+               when a release happened to land would date the splice by accident (CLAUDE.md:
+               no silent fallbacks). It also lets the key be set before the session it starts.
+  capital_usd  REQUIRED for the events book, REFUSED for the core and C4. The core's and C4's
+               capital is their frozen spec's `capital_usd`, the existing key that already sizes
+               them (CLAUDE.md: the frozen spec is the only authority on a live parameter). The
+               events book has no book-level capital key: each sleeve is sized from its own
+               `capital_usd`, and the account's equity is only the base of `max_gross_x_equity`.
+               Summing the sleeves' capitals (170,500 USD in the 2026-11-25 file) would RAISE
+               that base above the account it replaces, so the team lead states the figure at
+               the switch instead; there is no default.
+  _...         notes, ignored.
+Any other key or value raises, naming it.
+
+WHAT A SWITCHED BOOK DOES NOT READ FROM ALPACA: its account (equity, buying power, margin,
+shorting flag, account flags) and its positions, and, for the core and C4, its order history
+and open orders. Those are Alpaca-account facts; the twin applies IBKR's at its own send
+(buying power with 3% headroom, `reqAllOpenOrders`, the rule-2 guard; contract §4.1, §4.4).
+What it still reads from Alpaca is MARKET DATA, which stays on Alpaca (contract §4.7): the clock,
+the calendar, the asset flags (shortability can only drop a short, never add one), the events
+book's daily bars, and corporate-action announcements.
+
+THE TWIN'S RECORDS THIS MODULE READS, AND WHO OWNS THEM. The twin build owns every file in its
+state directory. Holdings and cash are read ONLY through `quantt.twin.ledger_view`. Three
+further facts come from the twin's per-session verify record, `<twin>/<D>/verify.json`, in the
+format of the twin build's verify (branch ibkr-twin-build, read 2026-11-25): `session_date`,
+`started`, `ledger_applied` (whether that session's fills are in the ledger), `slug_pnl` ({slug:
+cash + shares x official close after booking, or null}) and `bookings` ([{slug, symbol, shares,
+...}]), and `<twin>/<D>/STARTED`'s `written_utc`. A field that is absent or of the wrong type
+raises, naming the field and the file: if the twin build changes its format, a switched book
+stops loudly, never sizes from a guess.
+"""
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+import json
+import math
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+KEY = "broker"
+IBKR = "ibkr"
+NAMES = (IBKR,)
+TWIN_STATE_ENV = "QUANTT_TWIN_STATE_DIR"
+# The twin's own state directory is named `twin` (the twin build's config.STATE_DIR_NAME). Checked,
+# because the events book's state directory holds a ledger.json in the SAME format: pointed there,
+# a switched book would size from the events runner's own ledger without an error.
+TWIN_STATE_DIR_NAME = "twin"
+EVENTS_PREFIX = "events/"
+BOOKS = ("cef", "c4", "events")
+# Each book's settings file: the core's and C4's book json (quantt/session/run.py BOOKS, pinned by
+# a test), and the events book's sleeves file (quantt/sleeves/run.py BOOK_PATH).
+BOOK_FILES = {"cef": REPO / "ops" / "books" / "cef_discount_book.json",
+              "c4": REPO / "ops" / "books" / "c4_families_book.json",
+              "events": REPO / "ops" / "sleeves" / "events_sleeves.json"}
+REFUSAL = "this book trades at IBKR"
+
+# THE P&L OF RECORD'S SOURCES, beside eod_equity.csv (quantt/collect/collect.py step_eod_equity).
+# The file's columns stay exactly the collector's EOD_COLUMNS, so every reader keeps working; which
+# source each row came from, and the date each source began, are recorded here. Written only for a
+# book that has switched at least once: for every other book the file does not exist.
+SOURCES_FILE = "eod_equity_sources.json"
+SOURCE_ALPACA = "alpaca_eod_history"
+SOURCE_TWIN = "ibkr_twin_ledger"
+LABELS = {
+    SOURCE_ALPACA: "Alpaca end-of-day portfolio history of the book's paper account (equity, USD)",
+    SOURCE_TWIN: ("the book's capital plus its IBKR twin ledger P&L at the primary exchange's official "
+                  "close (the twin's verify.json slug_pnl for the book's slugs, USD); paper fills, "
+                  "neither broker runs the auction"),
+}
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+class SwitchError(RuntimeError):
+    """The switch's setting or a twin record cannot be used; the message names the file and field."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Setting:
+    name: str                       # "ibkr"
+    start: dt.date                  # the key's `from`: the first session at IBKR
+    capital_usd: float | None       # the events book's stated capital; None for the core and C4
+
+
+# ------------------------------------------------------------------ the setting
+
+def _date(v, what: str) -> dt.date:
+    if not isinstance(v, str) or not _DAY.fullmatch(v):
+        raise SwitchError(f"{what} is {v!r}, not an ISO date YYYY-MM-DD")
+    try:
+        return dt.date.fromisoformat(v)
+    except ValueError:
+        raise SwitchError(f"{what} is {v!r}, not a calendar date") from None
+
+
+def parse(doc: dict, *, book: str, where) -> Setting | None:
+    """The book's `broker` setting from its parsed settings file `doc`, or None when the key is
+    ABSENT (module docstring). Raises SwitchError naming the file and the key otherwise."""
+    if not isinstance(doc, dict):
+        raise SwitchError(f"{where}: the settings file is not one JSON object")
+    if KEY not in doc:
+        return None
+    b = doc[KEY]
+    if book not in BOOKS:
+        raise SwitchError(f"{where}: {KEY} is set for book {book!r}, which has no twin slug; the "
+                          f"switch is built for {list(BOOKS)}")
+    if not isinstance(b, dict):
+        raise SwitchError(f"{where}: {KEY} is {b!r}; it must be an object such as "
+                          f'{{"name": "ibkr", "from": "YYYY-MM-DD"}}, or the key must be deleted '
+                          f"(absent = Alpaca)")
+    allowed = ("name", "from", "capital_usd")
+    extra = sorted(k for k in b if not k.startswith("_") and k not in allowed)
+    if extra:
+        raise SwitchError(f"{where}: unknown key(s) {extra} in {KEY}; a typo here would leave a "
+                          "setting off without saying so")
+    if b.get("name") not in NAMES:
+        raise SwitchError(f"{where}: {KEY}.name is {b.get('name')!r}; the only value built is "
+                          f"{IBKR!r} (absent = Alpaca: delete the key to trade there)")
+    if "from" not in b:
+        raise SwitchError(f"{where}: {KEY}.from is missing: the first session at IBKR has no "
+                          "default (the P&L of record must say when its source changed)")
+    start = _date(b["from"], f"{where}: {KEY}.from")
+    cap = b.get("capital_usd")
+    if book == "events":
+        if cap is None:
+            raise SwitchError(f"{where}: {KEY}.capital_usd is missing: the events book has no "
+                              "book-level capital key, and its equity for sizing is that capital "
+                              "plus its ledger P&L; the team lead states it at the switch")
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) \
+                or cap <= 0:
+            raise SwitchError(f"{where}: {KEY}.capital_usd {cap!r} is not a finite number > 0")
+        cap = float(cap)
+    elif "capital_usd" in b:
+        raise SwitchError(f"{where}: {KEY}.capital_usd is set for book {book!r}, whose capital is "
+                          "its frozen spec's capital_usd; one number has one authority")
+    return Setting(name=IBKR, start=start, capital_usd=cap)
+
+
+def setting_for(book: str, path=None) -> Setting | None:
+    """`parse` of the book's settings file (BOOK_FILES[book], or `path`)."""
+    p = Path(path) if path is not None else BOOK_FILES[book]
+    try:
+        doc = json.loads(p.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        raise SwitchError(f"{p} could not be read: {type(e).__name__}: {e}") from None
+    return parse(doc, book=book, where=p)
+
+
+def active(setting: Setting | None, session_date: dt.date) -> bool:
+    """Whether `session_date` is a session the book trades at IBKR."""
+    return setting is not None and session_date >= setting.start
+
+
+def record(setting: Setting, session_date: dt.date) -> dict:
+    """The setting as plan.json, send.json and the run records carry it."""
+    out = {"name": setting.name, "from": setting.start, "session_date": session_date,
+           "note": f"{REFUSAL}: the IBKR twin (quantt/twin) sends this book's orders, as MOC, from "
+                   f"its saved plan; nothing is sent from Alpaca for it"}
+    if setting.capital_usd is not None:
+        out["capital_usd"] = setting.capital_usd
+    return out
+
+
+def twin_state_dir(env) -> Path:
+    """QUANTT_TWIN_STATE_DIR: required, an existing directory named `twin`, no default."""
+    v = env.get(TWIN_STATE_ENV, "")
+    if not v:
+        raise SwitchError(f"{TWIN_STATE_ENV} is not set: a book that trades at IBKR reads the "
+                          "twin's state directory, and there is no default")
+    p = Path(v).expanduser()
+    if not p.is_dir():
+        raise SwitchError(f"{TWIN_STATE_ENV}={v} is not an existing directory")
+    if p.name != TWIN_STATE_DIR_NAME:
+        raise SwitchError(f"{TWIN_STATE_ENV}={v}: the twin's state directory is named "
+                          f"{TWIN_STATE_DIR_NAME!r} (a book's own state directory can hold a "
+                          "ledger.json in the same format, which is not the twin's)")
+    return p
+
+
+# ------------------------------------------------------------------ the ledger
+
+def is_book_slug(book: str, slug: str) -> bool:
+    if book in ("cef", "c4"):
+        return slug == book
+    if book == "events":
+        return slug.startswith(EVENTS_PREFIX) and len(slug) > len(EVENTS_PREFIX)
+    raise SwitchError(f"book {book!r} has no twin slug")
+
+
+def book_view(view: dict, book: str) -> dict:
+    """The book's own rows of `quantt.twin.ledger_view(...)`. Raises when it has none: the twin has
+    never booked the book, and a book switches only after a side-by-side session."""
+    mine = {s: r for s, r in sorted(view.items()) if is_book_slug(book, s)}
+    if not mine:
+        raise SwitchError(f"the twin's ledger has no row for book {book!r} (slugs {sorted(view)}): "
+                          "it has never booked this book, so there is nothing to size from")
+    return mine
+
+
+def holdings(bview: dict) -> dict:
+    """{symbol: signed whole shares}: the sum of the book's slugs, zeros left out."""
+    tot: dict = {}
+    for r in bview.values():
+        for s, q in r["shares"].items():
+            tot[s] = tot.get(s, 0) + q
+    return {s: q for s, q in sorted(tot.items()) if q}
+
+
+def sleeve_shares(bview: dict) -> dict:
+    """{events sleeve slug (no prefix): {symbol: shares}}, for the events runner's own tables."""
+    return {s[len(EVENTS_PREFIX):]: dict(r["shares"]) for s, r in bview.items()}
+
+
+def ledger_equity(capital: float, bview: dict, marks: dict) -> dict:
+    """The book's equity for sizing: `capital` plus its slugs' ledger P&L at `marks`
+    (`quantt.sleeves.ledger.pnl`: cash + shares x mark). Raises, naming the symbol, when a held
+    name has no mark. `marks` are the closes the decide already values the book on."""
+    from quantt.sleeves import ledger
+    if isinstance(capital, bool) or not isinstance(capital, (int, float)) or not math.isfinite(capital) \
+            or capital <= 0:
+        raise SwitchError(f"the book's capital {capital!r} is not a finite number > 0")
+    by = ledger.pnl({"sleeves": bview}, marks)
+    pnl = sum(by.values())
+    return {"equity": float(capital) + pnl, "capital_usd": float(capital), "ledger_pnl_usd": pnl,
+            "by_slug": by}
+
+
+# ------------------------------------------------------------------ the twin's verify records
+
+def verify_path(twin_state: Path, day: dt.date) -> Path:
+    return Path(twin_state) / day.isoformat() / "verify.json"
+
+
+def read_verify(twin_state: Path, day: dt.date) -> dict | None:
+    """The twin's verify record for `day`, or None when it is not written. Raises when it exists
+    and cannot be read, or is another session's."""
+    p = verify_path(twin_state, day)
+    if not p.exists():
+        return None
+    try:
+        d = json.loads(p.read_text())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise SwitchError(f"{p} could not be read: {type(e).__name__}: {e}") from None
+    if not isinstance(d, dict):
+        raise SwitchError(f"{p} is not a JSON object")
+    if d.get("session_date") != day.isoformat():
+        raise SwitchError(f"{p} is for session {d.get('session_date')!r}, not {day}")
+    return d
+
+
+def _flag(d: dict, key: str, p) -> bool:
+    if type(d.get(key)) is not bool:
+        raise SwitchError(f"{p}: {key} is {d.get(key)!r}, not true or false")
+    return d[key]
+
+
+def booked_through(twin_state: Path, asof: dt.date) -> dict:
+    """Refuses (SwitchError) unless the twin's ledger holds every fill of the as-of session.
+
+    The decide for session F sizes on the as-of D's holdings. The twin books D at its verify
+    (17:45 ET on D). Its record must exist and say either that D's set was booked
+    (`ledger_applied`) or that no set went (`started` false: nothing to book). A record that
+    says a set went and was NOT booked, or no record, means the ledger may lack D's fills: a plan
+    sized on it would be sized on shares the book may not hold, exactly the case the events
+    runner refuses with an unbooked session. The next slot retries; a person repairs a failed
+    booking (the twin's runbook)."""
+    p = verify_path(twin_state, asof)
+    d = read_verify(twin_state, asof)
+    if d is None:
+        raise SwitchError(f"the twin's verify record for the as-of session {asof} is not at {p}: "
+                          "its ledger may not hold that session's fills, so this book is not "
+                          "decided on it (the twin verifies at 17:45 ET; a later slot retries)")
+    if _flag(d, "ledger_applied", p):
+        return {"asof": asof, "record": str(p), "state": "booked"}
+    if not _flag(d, "started", p):
+        return {"asof": asof, "record": str(p), "state": "no set went: nothing to book"}
+    raise SwitchError(f"{p}: a set went for {asof} and the twin did NOT book it "
+                      f"({str(d.get('reason'))[:300]!r}); the ledger lacks that session's fills, so "
+                      "this book is not decided on it until the twin's ledger is repaired")
+
+
+def closed_orders(twin_state: Path, book: str) -> list:
+    """The twin's bookings of the book's slugs, in the shape of a closed-order history
+    (`corp_actions.held_since` reads symbol, filled_qty, submitted_at), one row per booking,
+    stamped with that session's STARTED time. The twin build's own `slug_history` does the same
+    for its send; this is the decide's copy, from the same records (module docstring)."""
+    out = []
+    root = Path(twin_state)
+    for d in sorted(x for x in root.iterdir() if x.is_dir() and _DAY.fullmatch(x.name)):
+        day = dt.date.fromisoformat(d.name)
+        v = read_verify(root, day)
+        if v is None or not _flag(v, "ledger_applied", verify_path(root, day)):
+            continue
+        st = d / "STARTED"
+        if not st.exists():
+            raise SwitchError(f"{verify_path(root, day)} says its set was booked and {st} is missing")
+        at = json.loads(st.read_text()).get("written_utc")
+        if not isinstance(at, str):
+            raise SwitchError(f"{st}: written_utc is {at!r}")
+        books = v.get("bookings")
+        if not isinstance(books, list):
+            raise SwitchError(f"{verify_path(root, day)}: bookings is {books!r}, not a list")
+        for b in books:
+            if not isinstance(b, dict) or not isinstance(b.get("slug"), str) \
+                    or not isinstance(b.get("symbol"), str) or type(b.get("shares")) is not int:
+                raise SwitchError(f"{verify_path(root, day)}: booking {b!r} is not slug/symbol/shares")
+            if is_book_slug(book, b["slug"]) and b["shares"]:
+                out.append({"client_order_id": f"twin-{d.name}-{b['symbol']}", "symbol": b["symbol"],
+                            "filled_qty": str(abs(b["shares"])), "submitted_at": at})
+    return out
+
+
+def slug_pnl(v: dict, book: str, where) -> dict:
+    """{slug: P&L} for the book's slugs in a twin verify record's `slug_pnl`. Raises when the
+    field is absent or a value is not a finite number (null: a held symbol had no close)."""
+    sp = v.get("slug_pnl")
+    if not isinstance(sp, dict):
+        raise SwitchError(f"{where}: slug_pnl is {sp!r}; the twin records the ledger's value at "
+                          "the official close only there")
+    out = {}
+    for s, x in sorted(sp.items()):
+        if not is_book_slug(book, s):
+            continue
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+            raise SwitchError(f"{where}: slug_pnl[{s!r}] is {x!r}: a held symbol had no official "
+                              "close, so the slug's value that day is not known")
+        out[s] = float(x)
+    return out
+
+
+def eod_point(twin_state: Path, day: dt.date, book: str, capital: float) -> dict:
+    """The book's EOD equity on `day` from the twin's verify: capital + the book's slug_pnl.
+    Raises SwitchError naming what is missing (no record yet, no slug_pnl, no row for the book)."""
+    p = verify_path(twin_state, day)
+    v = read_verify(twin_state, day)
+    if v is None:
+        raise SwitchError(f"the twin's verify record for {day} is not at {p} yet")
+    pnl = slug_pnl(v, book, p)
+    if not pnl:
+        raise SwitchError(f"{p}: slug_pnl has no slug of book {book!r}")
+    return {"equity": float(capital) + sum(pnl.values()), "pnl": sum(pnl.values()),
+            "slugs": sorted(pnl), "record": str(p)}
+
+
+# ------------------------------------------------------------------ the sources of the record
+
+def sources_path(state: Path) -> Path:
+    return Path(state) / SOURCES_FILE
+
+
+def read_sources(state: Path) -> list | None:
+    """The segments of `<state>/eod_equity_sources.json`, oldest first, or None when the file is
+    absent (the book has never switched). Each is {source, label, first, last}; `last` None is
+    the open segment, which only the newest may be. Raises on anything else."""
+    p = sources_path(state)
+    if not p.exists():
+        return None
+    try:
+        d = json.loads(p.read_text())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise SwitchError(f"{p} could not be read: {type(e).__name__}: {e}") from None
+    segs = d.get("segments") if isinstance(d, dict) else None
+    if not isinstance(segs, list) or not segs:
+        raise SwitchError(f"{p} has no segments list")
+    out, prev_last = [], None
+    for i, s in enumerate(segs):
+        if not isinstance(s, dict) or s.get("source") not in LABELS:
+            raise SwitchError(f"{p}: segment {i} has source {s.get('source') if isinstance(s, dict) else s!r}")
+        first = _date(s.get("first"), f"{p}: segment {i} first")
+        last = None if s.get("last") is None else _date(s.get("last"), f"{p}: segment {i} last")
+        if last is not None and last < first:
+            raise SwitchError(f"{p}: segment {i} ends {last}, before it starts {first}")
+        if last is None and i != len(segs) - 1:
+            raise SwitchError(f"{p}: segment {i} is open and is not the newest")
+        if prev_last is not None and first <= prev_last:
+            raise SwitchError(f"{p}: segment {i} starts {first}, not after the last one's end {prev_last}")
+        if i and out[-1]["last"] is None:
+            raise SwitchError(f"{p}: segment {i - 1} is open and another follows it")
+        out.append({**s, "first": first, "last": last})
+        prev_last = last
+    return out
+
+
+def write_sources(state: Path, segments: list, *, note: str) -> None:
+    """The whole file, atomically (quantt.session.records.write_json_atomic)."""
+    from quantt.session import records as rec
+    rec.write_json_atomic(sources_path(state), {
+        "file": "eod_equity.csv", "segments": segments,
+        "_note": note})
+
+
+def segment_of(segments: list, d: dt.date) -> dict | None:
+    """The segment whose dates include `d`, or None when `d` is in none of them."""
+    for s in segments:
+        if s["first"] <= d and (s["last"] is None or d <= s["last"]):
+            return s
+    return None

@@ -61,6 +61,11 @@ are notes and are ignored.
                        openings to, 0 < x <= 1. There is no default: a spare nobody chose is a
                        limit nobody chose. With "refuse" or no `bp_shortfall` it is not read,
                        so reverting by deleting `bp_shortfall` alone is safe.
+  broker               OPTIONAL, the one key that is (contract B9): {"name": "ibkr", "from":
+                       "YYYY-MM-DD", "capital_usd": dollars, "_note": ...}. ABSENT = Alpaca, the
+                       runner exactly as before. From `from` the book trades at IBKR: PLAN sizes
+                       from the twin's ledger, SEND and VERIFY stand down. Checked by
+                       quantt/session/switch.py `parse` (OPTIONAL below), not here.
 """
 from __future__ import annotations
 
@@ -72,6 +77,13 @@ from pathlib import Path
 
 REQUIRED = ("book", "sleeves", "min_order_usd", "max_gross_x_equity", "max_name_usd",
             "max_stale_sessions", "max_orders", "execution")
+# `broker` (contract B9, the switch to IBKR): the ONE optional top-level key. Absent = Alpaca,
+# the runner exactly as before. It is accepted here and CHECKED by quantt/session/switch.py
+# `parse`, which the runner (quantt/sleeves/run.py `_broker`) and the collector call on this same
+# file: this module may import nothing but the standard library (test_promote's AST test), and
+# one parser for the key keeps the three readers from disagreeing. Not a field of `Config`: no
+# number here sizes from it, and promote.py never reads it.
+OPTIONAL = ("broker",)
 SLEEVE_KEYS = ("slug", "family", "full_capital_usd", "backtest_vol_annual", "capital_usd", "enabled")
 OPTIONAL_SLEEVE_KEYS = ("modelled_fill_cost_bp", "promotion_waived")   # absent = not set; see the docstring
 # execution.bp_shortfall, as the core book's json spells it (quantt/session/run.py execution_for).
@@ -147,7 +159,7 @@ def load(path: Path) -> Config:
     missing = [k for k in REQUIRED if k not in raw]
     if missing:
         raise ConfigError(f"{path}: missing key(s) {missing}")
-    unknown = [k for k in raw if k not in REQUIRED and not k.startswith("_")]
+    unknown = [k for k in raw if k not in REQUIRED + OPTIONAL and not k.startswith("_")]
     if unknown:
         raise ConfigError(f"{path}: unknown key(s) {unknown}; a note key starts with '_'")
     book = raw["book"]

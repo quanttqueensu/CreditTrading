@@ -98,6 +98,17 @@ official close and the daily bar's close are the same number for most listings b
 checked here; the score file is this runner's attribution of the account's P&L between sleeves,
 and the P&L of record stays Alpaca's end-of-day equity (team lead, 2026-10-19).
 
+THE SWITCH TO IBKR (contract B9; quantt/session/switch.py; DORMANT, the book file ships without
+the key). With the book file's `broker` set and the session on or after its `from`: PLAN reads
+each sleeve's holding from its own `events/<slug>` row of the twin's ledger
+(`quantt.twin.ledger_view`), not from the account or this runner's ledger.json, and refuses unless
+the twin's ledger is booked through D; the book's equity is the file's `broker.capital_usd` plus
+those rows' ledger P&L at the closes the plan values on; each sleeve's stale count comes from the
+newest earlier plan (`_previous_stale`). SEND refuses with gate `broker` and writes no STARTED;
+VERIFY stands down, books nothing, and points at the twin's record (`_send_at_ibkr`,
+`_verify_at_ibkr`). A plan PLAN wrote for IBKR is never sent from Alpaca. Absent, every phase is
+727b5c7's byte for byte (quantt/session/tests/test_broker_switch_noop.py).
+
 EXIT CODES are the core's (`quantt.session.run.EXIT_NAMES`) for plan and send, and the core
 verify's for verify (0 PASS, 1 FAIL).
 """
@@ -120,6 +131,7 @@ from typing import Callable
 from quantt.session import decide as dec
 from quantt.session import gate as gt
 from quantt.session import records as rec
+from quantt.session import switch as sw
 from quantt.session.run import (EXIT_DRY, EXIT_FAIL, EXIT_IDLE, EXIT_NAMES, EXIT_NOTHING,
                                 EXIT_PLANNED, EXIT_PREVIEW, EXIT_REFUSED, EXIT_SENT,
                                 FINAL_ORDER_STATES, SessionError, _finish, _gate6_orders,
@@ -170,7 +182,7 @@ class Refused(RuntimeError):
 
 
 REFUSALS = (Refused, config.ConfigError, ledger.LedgerError, net.NetError, prices.PriceError,
-            dec.DecisionError, SessionError, rec.StateDirError, RecordError)
+            dec.DecisionError, SessionError, rec.StateDirError, RecordError, sw.SwitchError)
 
 
 def _repo_halts(book: str) -> list:
@@ -212,6 +224,51 @@ def _setup(deps: Deps):
                                 f"{cfg.book!r}; {state} is not (another book's STARTED and "
                                 "plan.json for the same session would be read as this one's)")
     return cfg, state
+
+
+def _broker(deps: "Deps", cfg):
+    """The book file's `broker` setting (quantt/session/switch.py; contract B9), or None (ABSENT:
+    Alpaca, every phase exactly as before). config.load accepts the key; this checks it."""
+    return sw.parse(json.loads(Path(deps.book_path).read_text()), book=cfg.book, where=deps.book_path)
+
+
+def _previous_stale(state: Path, F: dt.date) -> dict:
+    """{sleeve: stale_sessions} from the newest plan.json of a session before F, or {} when there
+    is none. A switched book's sleeves count their sessions without a decision here, because
+    the events ledger that kept the count is no longer booked (its verify stands down) and the
+    twin's ledger keeps no count. On Alpaca the ledger held the count of the last BOOKED plan,
+    and every plan was booked; the newest earlier plan is that plan. A sleeve that plan does
+    not list counts 0, as a sleeve absent from the ledger always has (net.plan_sleeves)."""
+    for d in sorted((x for x in state.iterdir() if x.is_dir() and _DAY_DIR.fullmatch(x.name)
+                     and x.name < F.isoformat() and (x / "plan.json").exists()), reverse=True):
+        p = json.loads((d / "plan.json").read_text())
+        out = {}
+        for s in p.get("sleeves") or []:
+            n = s.get("stale_sessions") if isinstance(s, dict) else None
+            if not isinstance(s, dict) or not isinstance(s.get("slug"), str) or type(n) is not int or n < 0:
+                raise Refused(f"{d / 'plan.json'}: sleeve {s!r} has no stale_sessions count")
+            out[s["slug"]] = n
+        return out
+    return {}
+
+
+def _at_ibkr_ledger(deps: "Deps", state: Path, setting, D: dt.date, F: dt.date) -> dict:
+    """PLAN's holdings for a book that trades at IBKR (module docstring, THE SWITCH TO IBKR): the twin ledger's
+    `events/<slug>` rows, read through `quantt.twin.ledger_view`, in this runner's ledger shape
+    ({slug: shares, cash, stale_sessions}), with the stale counts of `_previous_stale`.
+    ALIGNMENT: the twin's ledger must be booked through the as-of D (`switch.booked_through`)."""
+    from quantt.twin import ledger_view
+    twin = sw.twin_state_dir(deps.env)
+    booked = sw.booked_through(twin, D)
+    bview = sw.book_view(ledger_view(twin), "events")
+    stale = _previous_stale(state, F)
+    led = {"version": 1, "session": D.isoformat(), "sleeves": {
+        slug: {"shares": dict(r["shares"]), "cash": r["cash"], "stale_sessions": stale.get(slug, 0)}
+        for slug, r in ((s[len(sw.EVENTS_PREFIX):], r) for s, r in sorted(bview.items()))}}
+    check_ledger(led, f"the twin ledger's events rows ({twin / 'ledger.json'})")
+    return {"positions": sw.holdings(bview), "ledger": led, "bview": bview,
+            "record": {"twin_state": str(twin), "ledger_booked_through": booked,
+                       "slugs": sorted(bview), "stale_sessions_from": "the newest earlier plan.json"}}
 
 
 def _session(client, cfg):
@@ -439,16 +496,22 @@ def _plan(deps: Deps, preview: bool) -> int:
     day = state / F.isoformat()
     if (day / "STARTED").exists():
         raise Refused(f"a set already STARTED for {F}; its plan is never overwritten")
-    acct = c.account()
-    pos = c.positions().qty
-    led, led_present = read_ledger(state, pos)
-    if led["session"] is not None and led["session"] >= F.isoformat():
-        raise Refused(f"the ledger is already booked to {led['session']}; VERIFY has run for {F}")
-    unbooked = _unbooked_sessions(state, led, F)
-    if unbooked:
-        raise Refused(f"VERIFY has not booked {unbooked} (ledger booked to {led['session']}); a "
-                      "plan built on this ledger would be sized on shares the sleeves do not hold")
-    ledger.check_against_broker(led, pos)
+    setting = _broker(deps, cfg)
+    at_ibkr = sw.active(setting, F)           # THE SWITCH; False for the released book file
+    if at_ibkr:
+        acct, ibkr = None, _at_ibkr_ledger(deps, state, setting, D, F)
+        pos, led, led_present = ibkr["positions"], ibkr["ledger"], True
+    else:
+        acct = c.account()
+        pos = c.positions().qty
+        led, led_present = read_ledger(state, pos)
+        if led["session"] is not None and led["session"] >= F.isoformat():
+            raise Refused(f"the ledger is already booked to {led['session']}; VERIFY has run for {F}")
+        unbooked = _unbooked_sessions(state, led, F)
+        if unbooked:
+            raise Refused(f"VERIFY has not booked {unbooked} (ledger booked to {led['session']}); a "
+                          "plan built on this ledger would be sized on shares the sleeves do not hold")
+        ledger.check_against_broker(led, pos)
 
     enabled = [s.slug for s in cfg.sleeves if s.enabled]
     decs = inputs.read(decisions_dir(deps.env), enabled, D, F)
@@ -469,15 +532,25 @@ def _plan(deps: Deps, preview: bool) -> int:
                           "close for it in any earlier session; it cannot be valued, so nothing is planned")
         stale[sym] = got
     valued = {**{s: v["price"] for s, v in stale.items()}, **cl}
+    if at_ibkr:
+        # THE SWITCH: the book's stated capital plus its sleeves' ledger P&L at the closes this
+        # plan values the book on (`valued`: D's bars, and the labelled stale closes).
+        eq = sw.ledger_equity(setting.capital_usd, ibkr["bview"], valued)
+        equity = eq["equity"]
+        ibkr["record"].update(capital_usd=eq["capital_usd"], capital_source="book file broker.capital_usd",
+                              ledger_pnl_usd=eq["ledger_pnl_usd"], ledger_pnl_by_slug=eq["by_slug"],
+                              equity=equity, marks="the as-of daily-bar closes this plan values on")
+    else:
+        equity = acct["equity"]
     flags = asset_flags(c, symbols)
     plans = net.plan_sleeves(cfg, decs, ledger.shares_of(led),
                              {slug: r["stale_sessions"] for slug, r in led["sleeves"].items()}, cl,
                              lambda s: flags[s]["can_short"], lambda s: flags[s]["can_buy"])
-    plans, factor, gross = net.apply_limits(cfg, plans, valued, acct["equity"], frozen=stale)
+    plans, factor, gross = net.apply_limits(cfg, plans, valued, equity, frozen=stale)
     nt = net.net_targets(plans)
     universe = sorted(held | set(nt))
     shortable = {s: flags[s]["can_short"] for s in universe}
-    decision = dec.decide([_target(s, nt.get(s, 0)) for s in universe], pos, acct["equity"], cl,
+    decision = dec.decide([_target(s, nt.get(s, 0)) for s in universe], pos, equity, cl,
                           shortable, session_date=F, universe=universe, cid_prefix=cfg.book,
                           min_trade_usd=cfg.min_order_usd, time_in_force="day")
     orders = decision.orders
@@ -488,7 +561,7 @@ def _plan(deps: Deps, preview: bool) -> int:
     # SEND): recorded and shown, NOT applied. The plan's orders and plan_sha are the full set;
     # SEND fits on its own read. Only with the key set, so a book without it writes the same file.
     bp_scale, judged, bp_would = None, orders, []
-    if cfg.bp_shortfall == "scale" and orders:
+    if cfg.bp_shortfall == "scale" and orders and not at_ibkr:
         try:
             judged, bp_scale = fit.fit_openings(orders, pos, valued, acct["buying_power"],
                                                 cfg.bp_fit_fraction)
@@ -501,15 +574,22 @@ def _plan(deps: Deps, preview: bool) -> int:
     # The broker-facing gates on the plan as it stands, SHOWN and recorded, not enforced: SEND
     # judges them on fresh reads, and a plan refused here would leave VERIFY nothing to book.
     # With the fit on, the exposure gate is judged on the set the fit would send, as SEND does.
-    would = [*gt.gate_shortability(orders, pos, shortable, acct["shorting_enabled"]),
-             *bp_would,
-             *gt.gate_exposure(judged, pos, valued, acct["equity"], acct["buying_power"],
-                               math.inf, cfg.max_gross_x_equity,
-                               sized_equity=acct["equity"], current_gross=_gross_now(acct),
-                               maintenance_margin=acct["maintenance_margin"]),
-             *gt.gate_sanity(orders, universe, pos, cfg.book, F,
-                             {k: acct[k] for k in ("trading_blocked", "account_blocked",
-                                                   "trade_suspended_by_user")})]
+    if at_ibkr:
+        # THE SWITCH: the book's own limits on its ledger equity; Alpaca's account facts are not
+        # this book's, and the twin checks IBKR's buying power on the netted set at its send.
+        would = [*gt.gate_shortability_book(orders, pos, shortable),
+                 *gt.gate_exposure_book(orders, pos, valued, equity, math.inf, cfg.max_gross_x_equity),
+                 *gt.gate_sanity_book(orders, universe, pos, cfg.book, F)]
+    else:
+        would = [*gt.gate_shortability(orders, pos, shortable, acct["shorting_enabled"]),
+                 *bp_would,
+                 *gt.gate_exposure(judged, pos, valued, acct["equity"], acct["buying_power"],
+                                   math.inf, cfg.max_gross_x_equity,
+                                   sized_equity=acct["equity"], current_gross=_gross_now(acct),
+                                   maintenance_margin=acct["maintenance_margin"]),
+                 *gt.gate_sanity(orders, universe, pos, cfg.book, F,
+                                 {k: acct[k] for k in ("trading_blocked", "account_blocked",
+                                                       "trade_suspended_by_user")})]
     # The capital each sleeve's weights were turned into shares with, recorded for the score
     # row. None for a sleeve the book file no longer lists (it is being flattened from the ledger).
     sized_from = {s.slug: s.capital_usd for s in cfg.sleeves}
@@ -524,7 +604,7 @@ def _plan(deps: Deps, preview: bool) -> int:
         "book": cfg.book, "execution": "late_market", "status": "decided",
         "session_date": F.isoformat(), "asof": D.isoformat(), "decided_utc": deps.utcnow(),
         "send_window": [win[0].isoformat(), win[1].isoformat()],
-        "equity": acct["equity"], "positions": pos, "closes": cl, "stale_closes": stale,
+        "equity": equity, "positions": pos, "closes": cl, "stale_closes": stale,
         "assets": flags,
         "ledger_present": led_present, "ledger_session": led["session"], "ledger_sha": ledger_sha(led),
         "sleeves": sleeves, "gross_factor": factor, "gross_usd": gross, "net_targets": nt,
@@ -535,13 +615,20 @@ def _plan(deps: Deps, preview: bool) -> int:
     }
     if bp_scale is not None:
         record["bp_scale"] = bp_scale            # not in SHA_FIELDS: a record of the fit, not an input
+    if at_ibkr:                                  # not in SHA_FIELDS: the switch's record
+        record["broker"] = {**sw.record(setting, F), **ibkr["record"]}
     record["record_sha"] = _record_sha(record)
-    print(f"{cfg.book} PLAN {F} (as-of {D}), equity ${acct['equity']:,.2f}, gross after "
+    print(f"{cfg.book} PLAN {F} (as-of {D}), equity ${equity:,.2f}, gross after "
           f"${gross:,.2f} (limit {cfg.max_gross_x_equity} x equity, factor {factor:.4f}), "
           f"window {win[0]:%H:%M}-{win[1]:%H:%M} ET", file=out)
     print(sleeve_table(sleeves), file=out)
     print(order_table(orders), file=out)
     print(f"plan_sha {decision.plan_sha}", file=out)
+    if at_ibkr:
+        b = record["broker"]
+        print(f"  AT IBKR from {setting.start}: holdings and equity from the twin ledger ({len(b['slugs'])} "
+              f"sleeve slug(s), capital ${b['capital_usd']:,.2f} + ledger P&L ${b['ledger_pnl_usd']:,.2f}; "
+              f"booked through {b['ledger_booked_through']['asof']}); the twin sends this plan as MOC", file=out)
     for sym, v in stale.items():
         print(f"  STALE PRICE {sym}: no daily bar on {D}; held, and valued at {v['price']} from {v['source']}", file=out)
     for sym, ns in sorted(decision.notes.items()):
@@ -607,6 +694,9 @@ def _send(deps: Deps, preview: bool) -> int:
         print(f"exit {EXIT_IDLE} {EXIT_NAMES[EXIT_IDLE]}", file=out)
         return EXIT_IDLE
     day = state / F.isoformat()
+    setting = _broker(deps, cfg)
+    if sw.active(setting, F):                 # THE SWITCH; False for the released book file
+        return _send_at_ibkr(deps, cfg, state, day, F, setting, stamp, preview)
     plan_d, orders = load_plan(day, F, cfg.book)
     if plan_d["asof"] != D.isoformat():
         raise Refused(f"the plan's as-of {plan_d['asof']} is not the session before {F} ({D})")
@@ -684,6 +774,11 @@ def _send(deps: Deps, preview: bool) -> int:
     ]
     if moved:
         refusals.append(gt.Refusal("sanity", f"positions moved since the plan was decided: {moved}"))
+    if "broker" in plan_d:
+        # A plan PLAN sized on the twin's ledger (THE SWITCH) is never sent from Alpaca, even
+        # after the key is deleted (a revert). Absent from every plan sized on Alpaca.
+        refusals.append(gt.Refusal("broker", f"the plan for {F} was decided for IBKR "
+                                             f"({plan_d['broker'].get('note')}); it is not sent from Alpaca"))
     endpoint = getattr(c, "trading_endpoint", None)
     if endpoint != PAPER_BASE:
         refusals.append(gt.Refusal("sanity", f"the client's trading endpoint is {endpoint!r}, not "
@@ -747,6 +842,42 @@ def _send(deps: Deps, preview: bool) -> int:
                      window_text=f"late-market window {win[0]:%Y-%m-%d %H:%M}-{win[1]:%H:%M} ET",
                      poll_until=poll_until)
     return outcome(code)
+
+
+def _send_at_ibkr(deps: Deps, cfg, state: Path, day: Path, F: dt.date, setting, stamp: str,
+                  preview: bool) -> int:
+    """SEND for a book that trades at IBKR (module docstring, THE SWITCH TO IBKR): it refuses with gate `broker`,
+    reads no Alpaca account, sends nothing and writes no STARTED. DRY_RUN not "0" is recorded
+    beside it, as ever. send.json says so; it is not written over a set that STARTED here
+    before the switch (that set's record stands)."""
+    out = deps.out
+    refusals = [*gt.gate_dry_run(deps.env.get("DRY_RUN")),
+                gt.Refusal("broker", f"{sw.REFUSAL} from {setting.start} (book file {sw.KEY}.name = "
+                                     f"{setting.name}): the IBKR twin sends this book's orders as MOC "
+                                     f"from its saved plan; nothing is sent from Alpaca and no STARTED "
+                                     f"is written")]
+    started_before = (day / "STARTED").exists()
+    if started_before:
+        refusals.append(gt.Refusal("no_set_in_auction", f"STARTED exists for {F}: a set went from "
+                                                        f"Alpaca before the switch"))
+    raw = json.loads((day / "plan.json").read_text()) if (day / "plan.json").exists() else {}
+    record = {"mode": "send", "plan_sha": raw.get("plan_sha"), "session_date": F,
+              "broker": sw.record(setting, F),
+              "refusals": [{"gate": r.gate, "detail": r.detail} for r in refusals]}
+    print(f"{cfg.book} SEND {F}: stands down at Alpaca", file=out)
+    for r in refusals:
+        print(f"  REFUSED {r}", file=out)
+    if preview:
+        print(f"exit {EXIT_PREVIEW} {EXIT_NAMES[EXIT_PREVIEW]} (nothing written)", file=out)
+        return EXIT_PREVIEW
+    rec.day_dir(state, F)
+    if not started_before:
+        rec.write_json_atomic(day / "send.json", {
+            "session_date": F, "plan_sha": record["plan_sha"], "at": stamp,
+            "exit": EXIT_NAMES[EXIT_REFUSED], "refusals": record["refusals"], "skipped": [],
+            "sent": [], "rejected": [], "final": {}, "unfilled": {}, "not_final": [],
+            "transmit_failure": None, "budget_short": None, "broker": record["broker"]})
+    return _finish(record, day, stamp, "send", EXIT_REFUSED, out)
 
 
 # --------------------------------------------------------------------- APPROVE
@@ -984,6 +1115,9 @@ def _verify(deps: Deps, date) -> int:
         why = _session_window(clk, F)
         if why:
             raise Refused(f"not verifiable now: {why}")
+    setting = _broker(deps, cfg)
+    if sw.active(setting, F):                 # THE SWITCH; False for the released book file
+        return _verify_at_ibkr(deps, cfg, state, day, F, setting, clk, late)
     if not (day / "plan.json").exists():
         raise Refused(f"no plan.json for {F}: PLAN left no record, so there is nothing to book; "
                       "the ledger is unchanged")
@@ -1201,6 +1335,49 @@ def _verify(deps: Deps, date) -> int:
         "ledger_applied": True, **({"watch": watch} if watch is not None else {})})
     print(f"{F} {_verdict(not fails, watch)} {cfg.book} {reason}", file=out)
     return VERIFY_PASS if not fails else VERIFY_FAIL
+
+
+def _verify_at_ibkr(deps: Deps, cfg, state: Path, day: Path, F: dt.date, setting, clk, late: bool) -> int:
+    """VERIFY for a session the book trades at IBKR (module docstring, THE SWITCH TO IBKR): it STANDS DOWN. The
+    fills, the ledger booking and the score are the twin's verify (17:45 ET); this one books
+    nothing into the events ledger, reads no Alpaca account, and reports PASS with a pointer to
+    the twin's record. What an Alpaca record can still prove is checked, and either is a FAIL
+    naming it: no STARTED for F in this book's state directory, and no order at Alpaca with this
+    book's F prefix (a set sent from Alpaca beside the twin's would double the book across two
+    brokers; CLAUDE.md order-path rule 2). The twin's state directory is required."""
+    c, out = deps.client, deps.out
+    twin = sw.twin_state_dir(deps.env)
+    started = (day / "STARTED").exists()
+    prefix = f"{cfg.book}-{F:%Y%m%d}-"
+    after = dt.datetime.combine(F, dt.time(0, 0), tzinfo=gt.ET)
+    at_alpaca = sorted(o["client_order_id"] for o in c.orders(status="all", after=after,
+                                                              until=after + dt.timedelta(days=1))
+                       if str(o.get("client_order_id") or "").startswith(prefix))
+    problems = []
+    if started:
+        problems.append(f"{day / 'STARTED'} exists, and the book trades at IBKR from {setting.start}")
+    if at_alpaca:
+        problems.append(f"Alpaca holds {at_alpaca} for {F}, and the book trades at IBKR from "
+                        f"{setting.start}: a set went from Alpaca beside the twin's")
+    rec_path = sw.verify_path(twin, F)
+    tv = sw.read_verify(twin, F)
+    twin_now = ("not written yet (the twin verifies at 17:45 ET)" if tv is None else
+                f"{'PASS' if tv.get('ok') is True else 'FAIL'}: {str(tv.get('reason'))[:200]}")
+    ok = not problems
+    reason = ((f"AT IBKR: {sw.REFUSAL} from {setting.start} (book file {sw.KEY}); nothing was sent "
+               f"from Alpaca for {F} (no STARTED, no order {prefix}*)") if ok
+              else "AT IBKR, and: " + "; ".join(problems)) \
+        + f"; the session's record is the twin's verify, {rec_path} ({twin_now})"
+    rec.day_dir(state, F)
+    rec.write_json_atomic(day / "verify.json", {
+        "session_date": F, "book": cfg.book, "ok": ok, "reason": reason,
+        "read_at": clk["timestamp"].astimezone(gt.ET).isoformat(), "late": late, "started": started,
+        "orders": [], "fills": [], "problems": problems, "fails": [], "notes": [],
+        "ledger_applied": False,
+        "broker": {**sw.record(setting, F), "twin_verify": str(rec_path),
+                   "twin_verify_at_this_read": twin_now, "alpaca_orders_for_day": at_alpaca}})
+    print(f"{F} {_verdict(ok, None)} {cfg.book} {reason}", file=out)
+    return VERIFY_PASS if ok else VERIFY_FAIL
 
 
 # ------------------------------------------------------------------------- CLI

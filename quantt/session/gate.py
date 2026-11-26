@@ -43,7 +43,10 @@ GATES = ("dry_run", "arming", "halt", "clock", "data", "no_set_in_auction",
          # its own name, outside verify's DELIBERATE_GATES, so an armed day it refuses is
          # scored a MISSED day, not an explained one. Raised only by run.py, never by
          # `evaluate`.
-         "first_session")
+         "first_session",
+         # quantt/session/switch.py (contract B9): the book trades at IBKR, so its Alpaca send
+         # refuses, naming why. Raised only by the two runners' sends, never by `evaluate`.
+         "broker")
 
 # Gate 4. Alpaca: "CLS orders submitted after 3:50pm but before 7:00pm ET will
 # be rejected" [V, docs "orders-at-alpaca"]; 15:45 leaves five minutes (RUNNER.md).
@@ -926,14 +929,24 @@ def gate_sanity(orders, universe, positions, cid_prefix, session_date,
     (quantt/session/combine.py) `universe` is the UNION of the enabled sleeves'
     universes (`combine.book_params`): a holding in any of them is the book's,
     and a holding in none is still refused."""
-    out = []
-    uni = set(universe)
-    stray = sorted(s for s in positions if s not in uni)
-    if stray:
-        out.append(Refusal("sanity", f"account holds non-universe symbol(s) {stray}"))
+    out = _sanity_stray(universe, positions)
     for f in ("trading_blocked", "account_blocked", "trade_suspended_by_user"):
         if account_flags.get(f) is not False:
             out.append(Refusal("sanity", f"account {f}={account_flags.get(f)!r}"))
+    return out + _sanity_orders(orders, universe, cid_prefix, session_date)
+
+
+def _sanity_stray(universe, positions) -> list[Refusal]:
+    """Gate 9's position check: no holding the book does not trade."""
+    uni = set(universe)
+    stray = sorted(s for s in positions if s not in uni)
+    return [Refusal("sanity", f"account holds non-universe symbol(s) {stray}")] if stray else []
+
+
+def _sanity_orders(orders, universe, cid_prefix, session_date) -> list[Refusal]:
+    """Gate 9's order checks (gate_sanity's docstring), in its order."""
+    out = []
+    uni = set(universe)
     sides, cids = {}, set()
     pfx = f"{cid_prefix}-{session_date:%Y%m%d}-"
     for o in orders:
@@ -956,6 +969,70 @@ def gate_sanity(orders, universe, positions, cid_prefix, session_date,
     if both:
         out.append(Refusal("sanity", f"opposite-side orders in {both}"))
     return out
+
+
+# ------------------------------------------------- a book that trades at IBKR
+
+def gate_shortability_book(orders, positions, shortable) -> list[Refusal]:
+    """Gate 7 for a book switched to IBKR (quantt/session/switch.py): the per-symbol rule only,
+    on the asset flags read from Alpaca's market data. The account's `shorting_enabled` is an
+    Alpaca-account fact and is not this book's; IBKR's short approvals are the twin's at its
+    send, and a short IBKR refuses is named there (contract §2 line 6)."""
+    out, running = [], dict(positions)
+    for o in orders:
+        cur = running.get(o.symbol, 0)
+        after = cur + o.signed_qty
+        running[o.symbol] = after
+        if after < 0 and after < min(cur, 0) and shortable.get(o.symbol) is not True:
+            out.append(Refusal("shortability", f"{o.client_order_id} opens/increases a short in "
+                                               f"{o.symbol}, shortable={shortable.get(o.symbol)!r}"))
+    return out
+
+
+def gate_exposure_book(orders, positions, closes, equity, max_gross_usd,
+                       max_gross_stress) -> list[Refusal]:
+    """Gate 8 for a book switched to IBKR: the BOOK's own limits, on its LEDGER equity (capital
+    plus ledger P&L; switch.ledger_equity), which is both the equity it was sized on and its live
+    equity at the decide. The spec's dollar ceiling, the stress cap (`stress_breach`, unchanged:
+    only a plan that adds gross is held to it) and Reg T's 50% initial margin on the book's own
+    gross. NOT here: Alpaca's buying power and its measured maintenance ratio, which are the
+    Alpaca account's; the twin checks IBKR's buying power, with 3% headroom, on the netted set at
+    its send (contract §4.1). A name with a position or an order and no close refuses."""
+    out = []
+    proj = projected_positions(orders, positions)
+    unpriced = sorted(s for s in set(proj) | set(positions) | {o.symbol for o in orders}
+                      if not (isinstance(closes.get(s), (int, float))
+                              and math.isfinite(closes[s]) and closes[s] > 0))
+    if unpriced:
+        return [Refusal("exposure", f"no close to value {unpriced}")]
+    gross = sum(abs(q) * closes[s] for s, q in proj.items())
+    if gross > max_gross_usd:
+        out.append(Refusal("exposure", f"projected gross ${gross:,.2f} > spec "
+                                       f"max_gross_exposure_usd ${max_gross_usd:,.2f}"))
+    held = sum(abs(q) * closes[s] for s, q in positions.items())
+    why = stress_breach(gross, held, max_gross_stress, equity, equity)
+    if why:
+        out.append(Refusal("exposure", why))
+    if REG_T_INITIAL * gross > equity:
+        out.append(Refusal("exposure", f"projected Reg T initial margin ${REG_T_INITIAL * gross:,.2f} "
+                                       f"(50% of gross ${gross:,.2f}) > the book's ledger equity "
+                                       f"${equity:,.2f}"))
+    return out
+
+
+def gate_sanity_book(orders, universe, positions, cid_prefix, session_date) -> list[Refusal]:
+    """Gate 9 for a book switched to IBKR: every check of `gate_sanity` on the book's LEDGER
+    holdings and its orders, without the Alpaca account's blocked flags (not this book's)."""
+    return (_sanity_stray(universe, positions)
+            + _sanity_orders(orders, universe, cid_prefix, session_date))
+
+
+def gate_started(started_exists: bool, session_date) -> list[Refusal]:
+    """Gate 6 for a book switched to IBKR: the local STARTED only. Alpaca's order lists are the
+    Alpaca account's; the rule-2 guard at IBKR (STARTED, reqAllOpenOrders, the orderRef map) is
+    the twin's at its send (contract §4.4)."""
+    return ([Refusal("no_set_in_auction", f"STARTED exists for {session_date}")]
+            if started_exists else [])
 
 
 def evaluate(f: GateFacts) -> list[Refusal]:
