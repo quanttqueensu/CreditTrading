@@ -20,7 +20,7 @@
 #                               (tmpfs, 0700, owned by that user): a COPY of that one key, fetched
 #                               from the vault by the same module prod uses.
 #   quantt-shadow.service/.timer  `shadow/deploy/nightly.sh`: update the clone, then
-#                               `python -m shadow nightly`. 18:50 and 20:50 Mon-Fri, 07:20 Tue-Sat
+#                               `python -m shadow nightly`. 18:50 and 20:50 Mon-Fri, 07:20 Mon-Sat
 #                               (New York), off prod's :10/:40 collector slots and outside its
 #                               send (15:52-15:58), verify (17:30) and decide (22:00-01:00) windows.
 #
@@ -198,7 +198,7 @@ Description=QUANTT shadow books schedule
 [Timer]
 OnCalendar=Mon..Fri *-*-* 18:50:00
 OnCalendar=Mon..Fri *-*-* 20:50:00
-OnCalendar=Tue..Sat *-*-* 07:20:00
+OnCalendar=Mon..Sat *-*-* 07:20:00
 AccuracySec=1s
 Persistent=false
 Unit=quantt-shadow.service

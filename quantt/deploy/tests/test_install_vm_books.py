@@ -485,6 +485,29 @@ def test_a_site_unit_beside_c4_is_known_not_refused(c4world, capsys):
     assert rc == 0, out
 
 
+def test_c4_feed_unit_names_are_the_ones_the_feed_installer_writes():
+    """C4_FEED_UNIT_FILES is a copy of the two names the C4 feed's shell installer writes; pin it."""
+    import re
+    from pathlib import Path
+    sh = (Path(iv.__file__).resolve().parents[2] / "scripts" / "ops" / "deploy" / "install_c4_shadow_feed_vm.sh").read_text()
+    names = dict(re.findall(r'^(SERVICE|TIMER)="(quantt-[a-z0-9-]+\.(?:service|timer))"$', sh, flags=re.M))
+    assert set(names.values()) == set(iv.C4_FEED_UNIT_FILES), names
+    assert 'write_unit "${SERVICE}" render_service' in sh and 'write_unit "${TIMER}" render_timer' in sh
+    assert len(re.findall(r"^\s*write_unit ", sh, flags=re.M)) == 2
+
+
+def test_c4_feed_units_beside_c4_are_known_not_refused(c4world, capsys):
+    """The C4 feed's units on disk do not make a C4 install refuse; a stray quantt-c4- unit still does."""
+    feed = [_dormant(c4world, f"etc/systemd/system/{n}", "[Unit]\n") for n in iv.C4_FEED_UNIT_FILES]
+    before = [f.read_bytes() for f in feed]
+    rc, out = c4world.c4("--apply", capsys=capsys)
+    assert rc == 0, out
+    assert [f.read_bytes() for f in feed] == before
+    stray = _dormant(c4world, "etc/systemd/system/quantt-c4-shadow-extra.service", "[Unit]\n")
+    rc, out = c4world.c4("--apply", capsys=capsys)
+    assert rc == 2 and str(stray) in out and "no unit any book installs" in out, out
+
+
 def test_book_c4_installs_over_the_cores_own_units_and_its_lower_copies(c4world, capsys):
     """Not over-strict: the core's installed units, and a lower-priority copy of one, are
     known units, so a clean C4 install still goes through after the core's."""

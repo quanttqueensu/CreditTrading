@@ -607,6 +607,12 @@ EVENTS_UNIT_FILES = ("quantt-events-secret.service",) + tuple(
 # shell installer by test_site_unit_names_are_the_ones_the_site_installer_writes.
 SITE_UNIT_FILES = ("quantt-site.service", "quantt-site.timer")
 
+# The C4 plan feed for the C4 shadow books (scripts/ops/deploy/install_c4_shadow_feed_vm.sh, team lead
+# 2026-11-24): one service and its timer, as user quantt, read-only on C4's state, no network, no key. It sends
+# nothing. Registered as the note on SHADOW_UNIT_FILES asks. Pinned by
+# test_c4_feed_unit_names_are_the_ones_the_feed_installer_writes.
+C4_FEED_UNIT_FILES = ("quantt-c4-shadow-feed.service", "quantt-c4-shadow-feed.timer")
+
 
 class ReportVm(VmBook):
     @property
@@ -1032,7 +1038,7 @@ def dormant_overrides(run_cmd: Callable, layout: "Layout", units=ALL_UNIT_FILES,
     # shadow/deploy/install_shadow_vm.sh (RUNBOOK 8.10), which runs its own daemon-reload.
     # They are ours too. See SHADOW_UNIT_FILES for what refusing them cost.
     known = (set(units) | set(REPORT_UNIT_FILES) | set(SHADOW_UNIT_FILES) | set(EVENTS_UNIT_FILES)
-             | set(SITE_UNIT_FILES))
+             | set(SITE_UNIT_FILES) | set(C4_FEED_UNIT_FILES))
     for d in roots if unexpected_prefixes else ():
         for f in sorted(d.glob("*")) if d.is_dir() else ():
             if (f.name.startswith(unexpected_prefixes) and f.suffix in (".service", ".timer")
