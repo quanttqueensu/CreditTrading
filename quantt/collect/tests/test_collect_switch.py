@@ -206,6 +206,11 @@ def test_the_revert_helper_refuses_while_the_twin_still_has_the_book(tmp_path, c
             sw.write_revert(state, twin, "cef", last, "x", NOW)
     with pytest.raises(sw.SwitchError, match="a reason is required"):
         sw.write_revert(state, twin, "cef", NEXT, " ", NOW)
+    # a --twin that is not the twin's directory (a book's own state can hold a ledger.json in the
+    # same format, which would pass the holdings check vacuously): refused (review of 660b62f)
+    for wrong in (state, tmp_path / "not-there" / "twin"):
+        with pytest.raises(sw.SwitchError, match="the twin's state directory is an existing directory"):
+            sw.write_revert(state, wrong, "cef", NEXT, "x", NOW)
     assert not (state / sw.REVERT_FILE).exists()
     argv = ["revert", "--book", "cef", "--state", str(state), "--twin", str(twin), "--last", "2026-10-02",
             "--reason", "the team lead's ruling"]

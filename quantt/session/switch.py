@@ -548,6 +548,13 @@ def write_revert(state: Path, twin_state: Path, book: str, last: dt.date, reason
     from ops.schedule.nyse_calendar import is_trading_day
     from quantt.session import records as rec
     from quantt.twin import ledger_view
+    tw = Path(twin_state)
+    # The same guard as twin_state_dir: a book's own state directory can hold a ledger.json in the
+    # same format (the events book's does, with unprefixed slugs), so a wrong --twin would pass the
+    # holdings check below vacuously (review of 660b62f).
+    if not tw.is_dir() or tw.name != TWIN_STATE_DIR_NAME:
+        raise SwitchError(f"--twin {twin_state}: the twin's state directory is an existing directory "
+                          f"named {TWIN_STATE_DIR_NAME!r}")
     since = at_ibkr_since(state)
     if since is None:
         raise SwitchError(f"{sources_path(state)} shows no open ledger segment: the book is not at IBKR")
