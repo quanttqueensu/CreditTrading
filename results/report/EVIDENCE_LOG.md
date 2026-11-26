@@ -6273,3 +6273,13 @@ that adds it does not exist when it is written.
 - source: `results/ops/IBKR_PAPER_MOVE_2026-11-25.md` @ `4a069fc`; `docs/RUNBOOK.md` §9 @ `4a069fc`
 - supports: §5
 - status: current
+
+### E-2026-11-26-61 · Rulings: the IBKR twin is auto-armed from Friday 2026-11-27; the books stay side by side until the team lead rules; the weekend release moves to Sunday 16:00 with arming restored after it
+- kind: ruling
+- era: ALPACA
+- date: 2026-11-26
+- figures:
+  - the rulings, by question prompt on 2026-11-26, as `docs/SYSTEM.md` §5 quotes them: "Yes, auto-arm from Friday" (shown the dry run of 2026-11-25's plans: 201 MOC orders, est. $446,569); "Keep side by side until I rule"; the release "sunday 4pm"; "Yes, restore as armed now"; "Stay armed; it refuses itself"; events capital "$170,500 (sum of its sleeves)"; the Alpaca log fix "Yes, in Sunday's release" [S]
+- source: `docs/SYSTEM.md` @ `4a069fc` (§5, before the block this commit adds); `docs/SYSTEM.md` §5 "arming the IBKR twin, the switch, and the weekend release" (in the commit that carries this entry)
+- supports: §5
+- status: supersedes, for the switch, E-2026-11-25-64's "1 clean session" (narrowed: the team lead rules)

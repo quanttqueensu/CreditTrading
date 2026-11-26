@@ -1123,6 +1123,20 @@ Asked in the team lead's session, through question prompts, after "can we switch
 | How soon a book switches ("honestly we dont need a week, i want to switch to ibrk as soon as posisble if it works better") | **"1 clean session."** No read-only week: a weekend dry check on saved plans replaces it. A book switches after one side-by-side session in which every order filled in full, its fills were at least as close to the official close as its Alpaca book's, the ledger reconciled exactly and nothing was sent twice. The team lead rules on that table. Target: the first armed IBKR session on Monday 2026-11-30 |
 | The account structure ("research what would make most institutional sense") | Answered in the note's §6: a Proprietary Trading Group account with sub-accounts, through a corporation, would give OAuth and no weekly login, but it needs a funded new account and an entity. **Recorded for the go-live proposal, not taken now** |
 
+### Team lead, 2026-11-26 — arming the IBKR twin, the switch, and the weekend release
+
+Asked in the team lead's session, through question prompts, after release-20261126-1 (the IBKR twin) was installed on the VM, not armed (`EVIDENCE_LOG` E-2026-11-26-60, E-2026-11-26-61). The team lead: "lets auto arm because i think my usage will run out soon".
+
+| question | ruling |
+|---|---|
+| Arm the IBKR twin, shown its last dry run (2026-11-25's plans: 201 MOC orders, est. $446,569, opening all three books in the one paper account and selling off the two September positions) | **"Yes, auto-arm from Friday."** AUTO_ARMED written and `DRY_RUN=0` on `quantt-twin-send.service` on 2026-11-26 at 13:50 ET; its first send is the 12:30 slot on Friday 2026-11-27 (13:00 close). Later sessions send without a list shown first, by this ruling. Each book's own arming and halts still bind it (rule 4, `docs/RUNNER.md` "The IBKR twin") |
+| When the books stop trading at Alpaca (the switch) | **"Keep side by side until I rule."** Narrows 2026-11-25's "1 clean session": a clean session no longer switches a book by itself; the team lead rules on the comparison table |
+| The weekend release (the reboot, the runner rulings, the events P&L of record, the C4 shadow feed, the switch shipped dormant) | **"sunday 4pm"**: Sunday 2026-11-29 at 16:00 ET. Moves 2026-11-24's "weekend 28-29 Nov" to that hour |
+| After Sunday's installs, which by design rewrite the events and twin send units to `DRY_RUN=1` | **"Yes, restore as armed now."** The installing agent restores both sends to `DRY_RUN=0` (their AUTO_ARMED files kept), reads every book's arming back and reports, without asking again |
+| The twin's arming if its first armed session ends in verify FAIL, with nobody watching | **"Stay armed; it refuses itself."** The twin refuses every later send while a session is unbooked or its ledger disagrees with IBKR |
+| The events book's capital once it switches | **$170,500**, the sum of its eight sleeves' capitals, stated in its `broker` block (`docs/RUNBOOK.md` §8.16) |
+| The Alpaca units' logs, written by root into directories the trading user owns (found by the twin build's audit, older than it: `results/ops/IBKR_PAPER_MOVE_2026-11-25.md` N8) | **"Yes, in Sunday's release."** Moved to a root-owned directory, as the twin's are, with a no-op proof for everything else |
+
 ## 6. Governance — where each rule lives
 
 | subject | owner |
@@ -1184,3 +1198,4 @@ Asked in the team lead's session, through question prompts, after "can we switch
 | 2026-11-25 | §5 records the closing-auction rulings: rule 3 stands until a go-live proposal carries an MOC cap design and a live impact test; a read-only forward record of would-be MOC size against the cross; no paid imbalance data. | the closing auction, for the team lead |
 | 2026-11-25 | §5 records the events account's P&L of record: "Build now, ship Saturday", its `--eod-from` of 2026-11-20, and the daily page's combined line over all three accounts only. | events P&L of record, for the team lead |
 | 2026-11-25 | §5 records the move of the paper books to IBKR paper: the bar, ten sessions side by side, the existing account shared by all three books with a per-book ledger, no phone alert, the build started; 2026-10-28's "Alpaca paper, unchanged" marked superseded. | the IBKR move, for the team lead |
+| 2026-11-26 | §5 records the IBKR twin's arming (auto-armed from 2026-11-27), side by side until the team lead rules, the release moved to Sunday 2026-11-29 16:00, arming restored after Sunday's installs, stay armed on a FAIL, the events capital of $170,500, and the Alpaca log fix. | the IBKR twin's arming, for the team lead |
