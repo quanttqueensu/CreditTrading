@@ -4,7 +4,10 @@
 
 WHY THIS FILE EXISTS (2026-11-03). The team lead's read-only wrapper `vmpnl.sh` copies
 the prod VM's P&L records (equity.csv, scores.csv, distribution_scores.csv, tca.csv and
-the verify logs, from `<state>/` and `<state>/logs/`) to the laptop's scratchpad. That
+the verify logs, from `<state>/` and, for the logs, `/var/log/quantt/<book>/` since the
+release of 2026-11-29, which moved the units' logs out of `<state>/logs/` to a directory
+root owns; the pull keeps them as `logs/verify.*.log`, the names below) to the laptop's
+scratchpad. That
 copy is local and temporary. The research report needs the live record in the
 repository, day by day, so this tool turns each pull into sanitised CSVs under
 `results/report/data/live/<book>/` and appends one `live-pnl` entry per new session to

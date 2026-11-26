@@ -117,7 +117,7 @@ def _run_remote(tmp_path, with_all: bool) -> str:
     if with_all:
         (shadow / "SCOREBOARD_ALL.md").write_text(SCORE.replace("| bbb |", "| ccc_private |"))
     script = (dp.REMOTE_SCRIPT.replace("/home/quantt-shadow/shadow_state", str(shadow))
-              .replace(dp.STATE_ROOT, str(tmp_path / "absent")))
+              .replace(dp.STATE_ROOT, str(tmp_path / "absent")).replace(dp.LOG_ROOT, str(tmp_path / "absent_logs")))
     return subprocess.run(["sh", "-c", 'sudo() { "$@"; }\n' + script], capture_output=True, text=True, check=True).stdout
 
 

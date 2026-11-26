@@ -484,13 +484,27 @@ appear below only as `<placeholders>`. The vault name is an installer argument.
 | Python | `/home/quantt/venv`: Python 3.13.5 from uv, with `requirements.txt` installed | bootstrap |
 | price/NAV panels | `<code>/data/cef/`, copied once from the laptop **prod** panels (`--seed-from`), and prod's own after that. Provenance goes in `<state>/seed.log` | `install_vm`, then the collector |
 | state (`QUANTT_STATE_DIR`) | `/home/quantt/quantt_state/cef/` | `install_vm`, the runner |
-| job logs | `<state>/logs/{session,verify,collect,secret}.{out,err}.log` | systemd (`StandardOutput=append:`) |
+| job logs | `/var/log/quantt/<book>/{session,verify,collect,secret}.{out,err}.log`, in a directory root:quantt 0750 (since the release of 2026-11-29; see below). Read them with `sudo`. `<state>/logs/` holds the same files up to that release: history, left in place | systemd (`StandardOutput=append:`); the directory by `install_vm` |
 | schedule | `/etc/systemd/system/quantt-cef-{session,verify,collect}.{service,timer}`, rendered from `quantt/deploy/templates/systemd/` **at the tag**. Same commands, environment and times as the launchd jobs (a test expands both over a week) | `install_vm` |
 | Alpaca keys | Key Vault secrets `alpaca-cef-key-id` and `alpaca-cef-secret-key` (vault in RBAC mode). At boot `quantt-secret.service` writes `/run/quantt/alpaca.env` (tmpfs, dir 0700, file 0600), which becomes `QUANTT_ENV_FILE`. That is once per boot when the fetch succeeds; a failed fetch is retried at every job start (see 8.3 d). Our code never writes the keys to disk, only to tmpfs. But the kernel can page process memory (tmpfs included) to the unencrypted `/swapfile` that bootstrap creates; Azure managed disks are encrypted at rest by default [S: Azure docs, not re-read] | TL puts the values in the vault; `quantt.deploy.boot_secrets` writes the file |
 
 Everything specific to Azure is in `quantt/deploy/azure_keyvault.py`, the
 provider module behind `boot_secrets --provider azure-keyvault`. The units, the
 bootstrap and the installer are plain Ubuntu/systemd.
+
+**The units' logs are root's (team lead 2026-11-26, "Yes, in Sunday's release"; N8 in
+`results/ops/IBKR_PAPER_MOVE_2026-11-25.md`).** systemd opens a unit's `StandardOutput=append:`
+file as root, following a symlink. Until the release of 2026-11-29 every book and report unit
+appended into `<state>/<book>/logs`, which `quantt` owns, so a process running as `quantt`
+could have had root append to any file. The logs are now in `/var/log/quantt/<book>`
+(`cef`, `c4`, `events`), root:quantt 0750 at both levels, as the IBKR twin's
+`/var/log/quantt-twin` is: `quantt` can read them and cannot plant anything there. The
+installers (`install_vm`, `install_events_vm.sh`) make the directories and **refuse** one that
+is a symlink or has another owner, group or mode; they never re-own it, so find out what
+changed it before fixing it by hand. **The old `<state>/<book>/logs` is history**: its files
+stop growing at that release's install, nothing reads or copies them, and they stay where
+they are. To read a day's output from before the release, read the old file; from after it,
+the new one.
 
 **A known gap, accepted (review 2026-10-07):** the installer runs as root, but
 it executes code from the venv and the clone, and both are writable by
@@ -660,10 +674,10 @@ qi --tag <tag> --vault <vault-name> --apply --enable
 systemctl list-timers 'quantt-*'                 # next firings, shown in EDT/EST
 systemctl status quantt-secret.service           # "active (exited)"
 sudo ls -l /run/quantt/                          # alpaca.env -rw------- quantt; never cat it
-sudo tail -n 20 /home/quantt/quantt_state/cef/logs/secret.err.log
+sudo tail -n 20 /var/log/quantt/cef/secret.err.log
 sudo systemctl start quantt-cef-session.service  # one DRY session now; it idles outside a slot.
                                                  # Only while DRY_RUN=1, and never inside 15:40-16:00 / 12:40-13:00 ET
-sudo tail -n 50 /home/quantt/quantt_state/cef/logs/session.out.log /home/quantt/quantt_state/cef/logs/session.err.log
+sudo tail -n 50 /var/log/quantt/cef/session.out.log /var/log/quantt/cef/session.err.log
 ```
 
 **If the key fetch fails**, `quantt-secret.service` is left inactive, and
@@ -930,7 +944,11 @@ idempotent: a pull it has already ingested adds nothing. **Aggregates go to the 
 rows to the gitignored `results/report/_cache_live/`** (team lead, 2026-11-03: "Aggregates in
 repo, rows private"); it refuses to write a row file where git can see it. `vmpnl.sh` copies
 `eod_equity.csv` (since 2026-11-03), so the official EOD line is built from the pull. The
-cache's R2 backup is the team lead's step (`results/report/README.md`).
+cache's R2 backup is the team lead's step (`results/report/README.md`). **From the release of
+2026-11-29 the verify logs are in `/var/log/quantt/<book>/`**, not `<state>/logs/` (8, the
+units' logs are root's): `vmpnl.sh` must read them there, still writing them into the pull as
+`logs/verify.{out,err}.log`, the names `snapshot_live` reads. Until it does, it copies the old
+files, which stop at that release.
 
 **Halting**, the VM equivalents of section 4, fastest first. None of them
 cancels an order already at Alpaca.
@@ -1300,7 +1318,7 @@ It touches no session, verify, collect or key unit. A book install's existing ch
 refuse only at planning while a report job is running; it never re-asks that after it
 has stopped the timers, and it never stops or starts a report timer.
 
-**Reading.** `sudo tail -n 60 /home/quantt/quantt_state/cef/logs/{dataqa,risk}.out.log`
+**Reading.** `sudo tail -n 60 /var/log/quantt/cef/{dataqa,risk}.out.log`
 and the dated reports under `<state>/reports/`. A report that cannot measure a block
 says UNMEASURED and names what is missing (on the VM today: `stops.py`'s fit series;
 the attribution and factor blocks read the daily P&L job's report (8.12) and are
@@ -1410,7 +1428,7 @@ the day's EOD point exists (after 20:00 ET on a trading day), and read what it w
 ```bash
 sudo systemctl start quantt-reports-cef-pnl-keys.service
 sudo systemctl start quantt-cef-pnl.service
-sudo tail -n 60 /home/quantt/quantt_state/cef/logs/pnl.out.log /home/quantt/quantt_state/cef/logs/pnl.err.log
+sudo tail -n 60 /var/log/quantt/cef/pnl.out.log /var/log/quantt/cef/pnl.err.log
 sudo sed -n 1,40p /home/quantt/quantt_state/cef/reports/pnl/<date>.md
 systemctl show quantt-cef-pnl -p MemoryPeak    # MemoryMax=900M is a guess, not a measurement
 ```

@@ -610,7 +610,8 @@ that, not refused.
     list. The exit code stays 0 and `ok` stays true, so the systemd unit stays green and every
     reader of `ok` is unchanged. The word means what `risk_daily`'s WATCH means (INFO <
     UNMEASURED < WATCH < ACT): something to look at, no stop.
-  - **Where it shows today.** In `logs/verify.out.log` and verify.json only. The morning page
+  - **Where it shows today.** In the VERIFY unit's log (`/var/log/quantt/events/verify.out.log`
+    since the release of 2026-11-29, `<state>/logs/verify.out.log` before it) and verify.json only. The morning page
     (`ops/daily_page.py`) reads the cef and c4 books alone, so the events verdict is not on it.
     The site exporter (`dashboard/export.py`) maps `ok` to PASS or FAIL, so a WATCH day shows
     there as PASS. Both are left for the team lead to decide.
@@ -1946,7 +1947,8 @@ changes: no runner, gate, plan or send is touched.
   page"; the runner side is on `runner-rulings-20261124`): orient from the newest verify.json by
   the runner's own rule (`prod_state.events_verdict_word`, FAIL if not `ok`, else WATCH if
   `watch` holds an item, else PASS), with the watch items listed; the daily page from the last
-  `<date> <WORD> events` line of `logs/verify.out.log`, the only line that leaves the VM. Both read
+  `<date> <WORD> events` line of `/var/log/quantt/events/verify.out.log` (root's since 2026-11-29;
+  `<state>/logs/` before), the only line that leaves the VM. Both read
   PASS and FAIL before that branch is merged and WATCH after it. The public site needed no change: its exporter
   reads every book's eod_equity.csv by one function and the portfolio prefers an official
   history, so the Event Book switches from its after-close readings when the file appears

@@ -39,10 +39,11 @@ def function(name: str) -> str:
     return m.group(0) + "\n"
 
 
-def assignments() -> str:
-    """The script's own top-level settings (RUN_USER, PROD, STATE, ENV_FILE, ...), in order."""
+def assignments(text: str = TEXT) -> str:
+    """The script's own top-level settings (RUN_USER, PROD, STATE, ENV_FILE, ...), in order; `text`
+    is another version of the script (a no-op proof's base, read from git)."""
     pat = re.compile(r'([A-Z_]+="[^"`$]*(?:\$\{[A-Z_]+\}[^"`$]*)*")\s*(?:#.*)?')
-    lines = [m.group(1) for ln in TEXT.splitlines() if (m := pat.fullmatch(ln))]
+    lines = [m.group(1) for ln in text.splitlines() if (m := pat.fullmatch(ln))]
     assert any(ln.startswith("STATE=") for ln in lines) and any(ln.startswith("ENV_FILE=") for ln in lines)
     return "\n".join(lines)
 
@@ -84,7 +85,7 @@ def test_the_collect_service_runs_the_collectors_events_book_read_only_and_disar
     assert keys(svc, "User") == ["quantt"] and keys(svc, "ReadOnlyPaths") == ["/home/quantt/prod/quantt-alpaca"]
     assert keys(svc, "Wants") == keys(svc, "After") == ["quantt-events-secret.service"]
     assert not keys(svc, "Requires"), "Wants= only: a key rotation must never stop a run"
-    assert keys(svc, "StandardOutput") == ["append:/home/quantt/quantt_state/events/logs/collect.out.log"]
+    assert keys(svc, "StandardOutput") == ["append:/var/log/quantt/events/collect.out.log"]     # root's (THE LOGS ARE ROOT'S)
     assert "QUANTT_SLEEVES_DECISIONS_DIR" not in svc, "the collector reads no shadow decision"
 
 

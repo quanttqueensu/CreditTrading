@@ -4,7 +4,9 @@ WHAT THESE PIN
   * With no `broker` key in the book json at the tag, the dry run's whole printed output and every
     unit file written are 727b5c7's installer's, byte for byte (read from git,
     scripts/cef/tests/noop_base.py), for the core and for C4, on test_install_vm's stub release and
-    on a release carrying the real book json (which parses and has no key).
+    on a release carrying the real book json (which parses and has no key); but for the log lines
+    and the directory step that THE LOGS ARE ROOT'S moved (install_vm, 2026-11-26;
+    test_install_vm `moved_logs`).
   * With the key, the book's session, verify and collect services carry exactly one more line,
     `Environment=QUANTT_TWIN_STATE_DIR=<state root>/twin`, after their last Environment= line;
     their timers and key service do not, and another book installed beside it never does.
@@ -22,9 +24,9 @@ from pathlib import Path
 import pytest
 
 from quantt.deploy import install_vm as iv
-from quantt.deploy.tests.test_install_vm import CLOCK, NOW, REAL_REPO, values
+from quantt.deploy.tests.test_install_vm import CLOCK, NOW, REAL_REPO, assert_only_logs_moved, moved_logs, values
 from quantt.deploy.tests.test_install_vm import world  # noqa: F401  (the fixture)
-from quantt.deploy.tests.test_install_vm_books import C4World, _unit_bytes
+from quantt.deploy.tests.test_install_vm_books import C4World, _unit_bytes, own_layout
 
 BASE = "727b5c7"
 FROM = "2026-11-30"                                     # a Monday
@@ -36,7 +38,7 @@ def _base(tmp_path, monkeypatch):
 
 
 def _run(mod, w, argv, capsys):
-    rc = mod.main(argv, layout=w.layout, origin_url=str(w.origin), localtime=w.localtime,
+    rc = mod.main(argv, layout=own_layout(mod, w.layout), origin_url=str(w.origin), localtime=w.localtime,
                   run_cmd=w.cmds, as_user=[], euid=0, dont_write_bytecode=True,
                   user_ids=lambda u: (os.getuid(), os.getgid()), now_utc=NOW,
                   read_environ=w.cmds.read_environ, clock=lambda: CLOCK)
@@ -86,11 +88,13 @@ def test_without_the_key_the_cores_install_is_727b5c7s(world, capsys, tmp_path, 
     base = _base(tmp_path / "base", monkeypatch)
     rc_b, out_b = _run(base, world, _core(world, tag), capsys)
     rc_n, out_n = _run(iv, world, _core(world, tag), capsys)
-    assert rc_b == rc_n == 0 and out_n == out_b
+    assert rc_b == rc_n == 0
+    assert_only_logs_moved(out_b, out_n, world.layout)          # install_vm THE LOGS ARE ROOT'S
     assert _run(base, world, _core(world, tag, "--apply"), capsys)[0] == 0
     written = _unit_bytes(world, iv.ALL_UNIT_FILES)
     assert _run(iv, world, _core(world, tag, "--apply"), capsys)[0] == 0
-    assert _unit_bytes(world, iv.ALL_UNIT_FILES) == written
+    assert _unit_bytes(world, iv.ALL_UNIT_FILES) == {n: moved_logs(b.decode(), world.layout).encode()
+                                                     for n, b in written.items()}
     assert not any(iv.TWIN_STATE_ENV.encode() in b for b in written.values())
 
 
@@ -100,11 +104,13 @@ def test_without_the_key_c4s_install_is_727b5c7s(c4world, capsys, tmp_path, monk
     base = _base(tmp_path / "base", monkeypatch)
     rc_b, out_b = _run(base, w, _c4(w, "v1"), capsys)
     rc_n, out_n = _run(iv, w, _c4(w, "v1"), capsys)
-    assert rc_b == rc_n == 0 and out_n == out_b
+    assert rc_b == rc_n == 0
+    assert_only_logs_moved(out_b, out_n, w.layout)
     assert _run(base, w, _c4(w, "v1", "--apply"), capsys)[0] == 0
     written = _unit_bytes(w, iv.C4_VM.unit_files)
     assert _run(iv, w, _c4(w, "v1", "--apply"), capsys)[0] == 0
-    assert _unit_bytes(w, iv.C4_VM.unit_files) == written
+    assert _unit_bytes(w, iv.C4_VM.unit_files) == {n: moved_logs(b.decode(), w.layout).encode()
+                                                   for n, b in written.items()}
 
 
 # ------------------------------------------------------------------ the key set
