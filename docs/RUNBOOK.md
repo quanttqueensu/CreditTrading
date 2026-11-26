@@ -1653,6 +1653,76 @@ know the feed's two units and refuses a C4 install beside them (8.10, "Beside a 
 `--reports` install"). `sudo sh .../install_c4_shadow_feed_vm.sh uninstall` removes the units
 and leaves `/srv/quantt-shadow-feed/c4`.
 
+### 8.16 Switching a book to IBKR, and switching it back (contract B9; dormant)
+
+The runner side of the cut-over (results/ops/IBKR_PAPER_MOVE_2026-11-25.md §7 step 11, on branch
+`ibkr-paper-plan-20261125`; docs/RUNNER.md "The switch to IBKR"). It ships with no book switched.
+**Each switch, and each revert, is the team lead's ruling**, lands as a release (the settings
+files are tracked and prod runs at a tag), and every order it implies at Alpaca goes only on the
+team lead's go after the order list is shown (CLAUDE.md order-path rule 1).
+
+**Before any switch** (each is a stop, not a warning):
+
+1. The twin build is released and armed, and the book has had at least one clean side-by-side
+   session on which the team lead has ruled (§2 of that note).
+2. The book's decide, verify and collect units carry `QUANTT_TWIN_STATE_DIR` (the twin's state
+   directory, named `twin`, e.g. `<state root>/twin`). **Not built yet:** neither
+   `quantt/deploy/install_vm.py` nor `quantt/sleeves/deploy/install_events_vm.sh` writes it, and
+   both refuse drop-ins. Until one does, a switched book's decide, verify and collector FAIL naming
+   the variable, and nothing trades from either broker for it.
+3. The twin's verify writes `slug_pnl` on every session, traded or not (docs/RUNNER.md, "Required
+   of the twin build"); otherwise a session the twin did not trade is a gap in the P&L of record.
+
+**Switch a book:**
+
+1. Choose `from`, the first session at IBKR: a session after the newest row in the book's
+   `eod_equity.csv` (the collector refuses a `from` on or before a row Alpaca has already
+   written). A Monday, with the release at the weekend, keeps every decide, send and EOD row of
+   one session on one broker.
+2. Add the key to the book's settings file, through `/spec-change` (a new key; its absence is
+   proved a no-op by `quantt/session/tests/test_broker_switch_noop.py`):
+   ```json
+   "broker": {"name": "ibkr", "from": "YYYY-MM-DD",
+              "_note": "Team lead YYYY-MM-DD: ... REVERT: delete this key (RUNBOOK 8.16)."}
+   ```
+   For `ops/sleeves/events_sleeves.json` add `"capital_usd"`, the figure the team lead states (no
+   default; the core's and C4's come from their frozen spec, and the key refuses one there).
+   Release check, then the release (the team lead's).
+3. After the first switched decide, read `<state>/<from>/plan.json`: `broker` names the book's
+   slug(s), the capital, the ledger P&L, and `ledger_booked_through` the twin's record for the
+   as-of; `targets[*].current` are the ledger's shares. The twin then sends the book's targets.
+4. At the Alpaca send window, `<state>/<from>/send.json` reads `REFUSED` with gate `broker` and no
+   STARTED exists; at 17:30 (core, C4) or 17:35 (events) verify's line reads
+   `<from> PASS <book> AT IBKR: ...` with the twin's record's path.
+5. After the twin's 17:45 verify, the collector's next slot writes the `<from>` row of
+   `eod_equity.csv` (capital plus ledger P&L at the official close), writes
+   `eod_equity_sources.json` and logs `DATA SOURCE_CHANGE` in data.log. orient names `<from>` as a
+   change_usd/equity disagreement: the equity level changes there, the daily P&L does not.
+6. Disarm the book's Alpaca send (the team lead's go; it refuses anyway), then flatten the book's
+   Alpaca account on a go, with the order list shown first. Not before `from`: until then the
+   Alpaca account is still the record.
+
+**Switch it back (the revert):**
+
+1. Stop the twin trading the book first (the twin's own procedure), or the book trades at both
+   brokers from the first session back.
+2. Choose the first session back on Alpaca, and land the release before its decide and after the
+   last IBKR session's row is in `eod_equity.csv` (a weekend is simplest).
+3. Delete the `broker` key. A plan.json decided for IBKR is never sent from Alpaca (the send
+   refuses it with gate `broker`), so a release that lands between a switched decide and its send
+   costs that session at Alpaca, never a double.
+4. The core and C4 decide on the Alpaca account as it is: flat after step 6 above, so the first
+   session back trades from flat at the band edge (a flat book is never an opening session).
+   The events runner's own `ledger.json` is booked only to the session before `from`, and the
+   switched sessions' plans are not booked in it, so its PLAN refuses ("VERIFY has not booked ...")
+   until a person writes a ledger that matches the Alpaca account and is booked to the last IBKR
+   session (for a flat account: `{"version": 1, "session": "<last IBKR session>", "sleeves": {}}`),
+   after checking the account is flat.
+5. The collector closes the ledger segment of `eod_equity_sources.json` at its last row, opens an
+   Alpaca segment the session after it (data.log `SOURCE_CHANGE`), and never replaces a ledger
+   row with Alpaca's. Its first Alpaca row's change is against Alpaca's own point for the session
+   before, never the ledger row.
+
 ## Open questions (for the TL)
 
 1. **Timezone:** set this Mac to `America/New_York`, or accept `America/Toronto`

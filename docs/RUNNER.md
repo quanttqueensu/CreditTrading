@@ -226,6 +226,96 @@ gets one recorded exception, **paper only**: `ops/books/cef_discount_book.json`
   print (`fill_vs_auction_bp`), beside the shadow benchmark. Revisit after a week.
 - **Revert:** delete the `execution` block; the runner sends `cls` exactly as before.
 
+## The switch to IBKR (as built, 2026-11-25): a per-book `broker` setting, DORMANT
+
+Team lead, 2026-11-25: the three paper books move to one IBKR paper account, orders as MOC
+(results/ops/IBKR_PAPER_MOVE_2026-11-25.md on branch `ibkr-paper-plan-20261125`, §4, §5 item B9,
+§7 step 11). The IBKR twin (`quantt/twin/`, contract B2, its own build) copies each book's saved
+plan, nets the books per symbol, sends MOC and books the fills to a ledger with ten slugs (`cef`,
+`c4`, `events/<sleeve>`). A book CUTS OVER after one clean side-by-side session, on the team
+lead's ruling. This build is that cut-over's runner side. **It ships with the key absent in every
+settings file**; the team lead switches each book (docs/RUNBOOK.md §8.16). The why, the setting
+and the twin records it reads are in `quantt/session/switch.py`.
+
+- **The key.** `"broker": {"name": "ibkr", "from": "YYYY-MM-DD", "_note": ...}` in
+  `ops/books/cef_discount_book.json` or `ops/books/c4_families_book.json`; in
+  `ops/sleeves/events_sleeves.json` also `"capital_usd"`. Absent = Alpaca, as today. `from` is
+  the first SESSION at IBKR and is required: the P&L of record must say on which date its source
+  changed. The core's and C4's capital is their frozen spec's `capital_usd`, and a
+  `capital_usd` in their block is refused (one number, one authority). The events book has no
+  book-level capital key, so its figure is the team lead's, stated at the switch: summing its
+  sleeves' capitals would raise the base of `max_gross_x_equity` above the account it replaces.
+  `quantt.session.switch.parse` checks the key for all three readers; any other key or value
+  raises naming it.
+- **Where the twin's records are.** `QUANTT_TWIN_STATE_DIR`, required whenever the key is set,
+  an existing directory named `twin`, no default. Holdings and cash are read only through
+  `quantt.twin.ledger_view(state_dir) -> {slug: {"shares", "cash"}}`. The twin build owns it;
+  `quantt/twin/view.py` here is a stand-in with exactly that contract until it merges.
+- **DECIDE (core and C4, `run_session`).** Holdings are the ledger's shares for the book's slug;
+  equity is the spec's capital plus the slug's ledger P&L at the as-of closes the sleeve sizes on
+  (`ledger.pnl`). The ledger must be booked through the as-of session: the twin's verify record
+  for it must say `ledger_applied`, or that no set went (`switch.booked_through`); else the
+  session FAILs naming it and the next slot retries. A book with no slug in the ledger, or a held
+  name with no as-of close, FAILs the same way. Not read: the book's Alpaca account, positions,
+  closed-order history and gate 6's order lists. Not run, because each judges the Alpaca account:
+  Alpaca's buying power and maintenance, the shorting and blocked flags, the first-session gate,
+  the buying-power fit and its pre-flight. Still run, about the book itself: dry run, arming,
+  halt, clock, gate 5 (with the missing-NAV hold), STARTED, the per-symbol short rule on Alpaca's
+  asset flags, the spec's gross ceiling, the stress cap and Reg T's 50% on the LEDGER equity
+  (`gate.gate_exposure_book`), gate 9 on the ledger's holdings, the stale-NAV gate, the drawdown
+  record, and the corporate-action gate, which dates held names on the twin's own bookings
+  (`switch.closed_orders`, the twin's `slug_history` shape). The opening session is False (the
+  twin has booked the book). plan.json gains `broker`: the slugs, the capital, the ledger P&L,
+  the as-of booking and what was not run here. Only a single-sleeve, late-market book without
+  CEF trial 55's key may switch (`_at_ibkr_buildable`): the twin copies a DECIDED plan.
+- **PLAN (events, `quantt/sleeves/run.py`).** Each sleeve's holding is its own `events/<slug>`
+  row, in place of the events runner's `ledger.json`, which is not read or written; the book holds
+  their sum. Equity is the stated capital plus the rows' ledger P&L at the closes the plan values
+  on (D's bars and the labelled stale closes). Each sleeve's count of sessions without a decision
+  comes from the newest earlier plan.json (the events ledger kept it, and the twin keeps none).
+  The would-refuse lines use the book-level gates above; the buying-power fit is not run.
+- **SEND (both runners).** Refuses with the new gate name `broker`, "this book trades at IBKR",
+  reads no Alpaca account, sends nothing and writes no STARTED; send.json records it (not over a
+  set that STARTED before the switch). `DRY_RUN` is unchanged: not "0" is recorded beside it. A
+  plan.json that carries `broker` is never sent from Alpaca even after the key is deleted: the
+  normal send refuses it with gate `broker` (the revert's first session).
+- **VERIFY (both runners).** Stands down: PASS, "AT IBKR: ...", with the path of the twin's verify
+  record for the day (`<twin>/<D>/verify.json`) and its verdict if it is already written (the twin
+  verifies at 17:45, after these). It still FAILs, naming it, on what an Alpaca record can prove:
+  a STARTED for D in the book's state directory, or an order at Alpaca with the book's D prefix
+  (a set beside the twin's would double the book across two brokers). The core verify's shadow
+  and distribution hooks are not run on such a day; the events verify books nothing.
+- **The P&L of record (`quantt.collect`, step `eod_equity`).** From `from` on, no Alpaca read and
+  no Alpaca row: each session's row is the book's capital plus its slugs' `slug_pnl` from the
+  twin's verify record (the ledger at the official close), and `change_usd` its change from the
+  previous NYSE session's twin record. The file keeps the collector's four columns, so orient,
+  prod_state, the daily page and the site keep reading it. The change of source is dated beside
+  it in `<state>/eod_equity_sources.json` (one segment per source, first and last date), with a
+  `SOURCE_CHANGE` line in data.log. The equity LEVEL changes at the switch (Alpaca's account since
+  funding, then capital plus ledger P&L since the twin first booked the book), so: `change_usd` is
+  never a difference across two sources (orient's cumulative, which sums it, runs on; orient
+  names the switch day as a change_usd/equity disagreement); the drawdown record, the daily page
+  and the site take their high-water mark and to-date figures over the newest source only and
+  say from which date. Alpaca rows already written are never relabelled (a `from` on or before
+  one is refused). After a revert, Alpaca rows resume on the session after the last ledger row,
+  and a ledger row is never replaced by Alpaca's.
+- **Required of the twin build** (read 2026-11-25 on `ibkr-twin-build`): its verify.json carries
+  `session_date`, `started`, `ledger_applied`, `bookings` and `slug_pnl`, and its STARTED
+  `written_utc`. Its not-started branch writes no `slug_pnl` today, so a session the twin did not
+  trade has no ledger value and the record has a named gap for it; that branch should write
+  `slug_pnl` (the unchanged ledger at the official close) before a book switches.
+- **No-op.** With the key absent, the core's and C4's decide, final check and armed send, the core
+  verify, the events plan, send and verify over two sessions, and the collector's eod_equity step
+  for all three books are byte-identical to 727b5c7's (`quantt/session/tests/
+  test_broker_switch_noop.py`, pins made on `git archive 727b5c7`). The switched behaviour is
+  tested in `test_broker_switch.py`, `quantt/sleeves/tests/test_broker_switch_events.py` and
+  `quantt/collect/tests/test_collect_switch.py`, each failing on the old runners.
+- **Not built.** The installers do not yet write `QUANTT_TWIN_STATE_DIR` into the decide, verify
+  and collect units (a switched book FAILs naming it until they do); the sizing `/spec-change` of
+  step 11 (the equity source is moved here, the spec's numbers are not); orient's and prod_state's
+  source label for a switched book (their figures run on change_usd); peer session 3f's MOC record
+  reads the core's orders from Alpaca and needs an IBKR read at cut-over.
+
 ## As built (2026-11-24): four rulings after the health check (late NAVs, the drawdown read, unnamed corporate actions, the events cap), and the events book's buying-power fit (2026-11-25)
 
 The team lead ruled these by question prompt on 2026-11-24, after the health check of the
