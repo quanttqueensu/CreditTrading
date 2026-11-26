@@ -82,7 +82,7 @@ def test_plan_sizes_from_the_twin_ledger_and_never_reads_the_alpaca_account(w):
 def test_plan_refuses_on_a_twin_ledger_not_booked_through_the_as_of(w):
     switch_on(w)
     twin(w, booked=False)
-    assert do_plan(w) == core.EXIT_REFUSED and "did NOT book it" in w.out.getvalue()
+    assert do_plan(w) == core.EXIT_REFUSED and "its ledger does not hold it" in w.out.getvalue()
     assert not (w.day / "plan.json").exists() and account_reads(w) == []
 
 
@@ -108,8 +108,9 @@ def test_send_stands_down_and_verify_points_at_the_twin(w):
     arm(w)
     for dry in ("0", "1"):
         w.deps.env["DRY_RUN"] = dry
-        assert do_send(w) == core.EXIT_REFUSED
+        assert do_send(w) == core.EXIT_AT_IBKR
         send = read(w.day / "send.json")
+        assert send["exit"] == "AT_IBKR"
         assert [r["gate"] for r in send["refusals"]] == (["broker"] if dry == "0" else ["dry_run", "broker"])
         assert "this book trades at IBKR" in send["refusals"][-1]["detail"]
         assert not (w.day / "STARTED").exists() and w.c.submitted == []

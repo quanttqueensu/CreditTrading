@@ -1694,9 +1694,13 @@ team lead's go after the order list is shown (CLAUDE.md order-path rule 1).
    `Environment=QUANTT_TWIN_STATE_DIR=/home/quantt/quantt_state/twin` into that book's decide
    (core and C4 `session`; events `plan`), `verify` and `collect` units, after their last
    Environment= line; the events send, the timers and the key services never get it, and every
-   other book's units stay byte for byte as they were. The dry run's notes say so ("<book> trades
-   at IBKR from <from>"); check them before `--apply`. Drop-ins stay refused. Units are installed
-   `DRY_RUN=1`; arming is a separate go. Read back
+   other book's units stay byte for byte as they were. The send unit (core and C4 `session`,
+   events `send`) also lists exit 7, `AT_IBKR`, in its `SuccessExitStatus`: its Alpaca send stands
+   down every session. The dry run's notes say so ("<book> trades at IBKR from <from>"); check
+   them before `--apply`. Drop-ins stay refused. Units are installed `DRY_RUN=1`; arming is a
+   separate go, and it is the same as before: the twin sends the book's set only while the book's
+   own send unit has `DRY_RUN=0` and its state directory holds `AUTO_ARMED` (or the day's
+   `APPROVED`), and no halt names it. Read back
    `systemctl show -p Environment quantt-<book>-session.service` (events: `-plan`).
 4. After the first switched decide, read `<state>/<from>/plan.json`: `broker` names the book's
    slug(s), the capital, the ledger P&L, and `ledger_booked_through` the twin's record for the
@@ -1708,9 +1712,12 @@ team lead's go after the order list is shown (CLAUDE.md order-path rule 1).
    `eod_equity.csv` (capital plus ledger P&L at the official close), writes
    `eod_equity_sources.json` and logs `DATA SOURCE_CHANGE` in data.log. orient names `<from>` as a
    change_usd/equity disagreement: the equity level changes there, the daily P&L does not.
-7. Disarm the book's Alpaca send (the team lead's go; it refuses anyway), then flatten the book's
-   Alpaca account on a go, with the order list shown first. Not before `from`: until then the
-   Alpaca account is still the record.
+7. Do NOT disarm the book's send unit to stop the Alpaca send: it stands down by itself, and its
+   `DRY_RUN` and `AUTO_ARMED` are what arm the book at IBKR (the twin reads them). Disarming or
+   halting the book is done exactly as before and stops it at IBKR. Flatten the book's Alpaca
+   account on the team lead's go, with the order list shown first, by the procedure the team lead
+   approves for that account. Not before `from`: until then the Alpaca account is still the
+   record.
 
 **Switch it back (the revert):**
 

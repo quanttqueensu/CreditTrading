@@ -122,6 +122,7 @@ KEEP_STATE=0
 TAG=""
 SLUGS=""
 TWIN_LINE=""
+AT_IBKR_EXIT=""
 
 die() { echo "REFUSED: $*" >&2; exit 2; }
 step() { echo "== $*"; }
@@ -274,7 +275,9 @@ check_broker() {
   # at the tag that carries `broker` trades at IBKR from its `from` session, and its plan, verify
   # and collect read the twin's state directory from QUANTT_TWIN_STATE_DIR, which has no default.
   # ONLY then do those three units get the line, after their last Environment= line; the send,
-  # the timers and the key service never do. With the key absent every unit is written exactly
+  # the timers and the key service never do. The send unit's SuccessExitStatus then also lists 7,
+  # AT_IBKR (quantt/session/run.py EXIT_AT_IBKR): its Alpaca send stands down every session, and
+  # is not a failed unit for it. With the key absent every unit is written exactly
   # as before. The key is checked by the runner's own parser at the tag, which also refuses a
   # `from` that is not an NYSE trading session (ops/schedule/nyse_calendar.py); a tag older than
   # the parser cannot carry the key (read_slugs refuses an unknown key there).
@@ -291,13 +294,15 @@ print(sw.parse(doc, book="events", where=sys.argv[1]).start.isoformat())
 ' "${BOOK_FILE}")" || die "the runner at ${TAG} refuses the broker block in ${BOOK_FILE}"
   if [ -z "${from}" ]; then
     TWIN_LINE=""
+    AT_IBKR_EXIT=""
     echo "   none: the book trades at Alpaca"
     return 0
   fi
   [ -d "${TWIN_STATE}" ] || die "${BOOK_FILE} at ${TAG} switches the book to IBKR from ${from}, and the twin's state directory ${TWIN_STATE} does not exist: install the twin first (docs/RUNBOOK.md 8.16)"
   TWIN_LINE="
 Environment=QUANTT_TWIN_STATE_DIR=${TWIN_STATE}"
-  echo "   IBKR from ${from}: the plan, verify and collect units get QUANTT_TWIN_STATE_DIR=${TWIN_STATE}"
+  AT_IBKR_EXIT=" 7"
+  echo "   IBKR from ${from}: the plan, verify and collect units get QUANTT_TWIN_STATE_DIR=${TWIN_STATE}; the send unit takes exit 7 AT_IBKR as normal"
 }
 
 check_state() {
@@ -492,7 +497,7 @@ UNIT
   # Normal outcomes (quantt.session.run.EXIT_NAMES): plan 5 IDLE, 6 PLANNED; send 0 SENT,
   # 3 NOTHING_TO_SEND, 10 DRY. REFUSED (11) and FAIL (20) show as failed, on purpose.
   job_service plan "SuccessExitStatus=5 6"
-  job_service send "SuccessExitStatus=3 5 10"
+  job_service send "SuccessExitStatus=3 5 10${AT_IBKR_EXIT:-}"
   job_service verify "# verify exits 0 PASS or 1 FAIL; a FAIL shows as a failed unit"
   unit_file quantt-events-plan.timer <<UNIT
 # quantt-events-plan.timer : New York wall-clock time. The 09:45 run is the plan; the rest

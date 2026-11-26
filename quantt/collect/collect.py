@@ -380,10 +380,12 @@ class Ctx:
     # installer's QUANTT_EOD_FROM, set by `main` (eod_from_from_env). None: unset.
     eod_from: dt.date | None = None
     # THE SWITCH (module docstring, A BOOK THAT TRADES AT IBKR): the book's `broker` setting
-    # (a quantt.session.switch.Setting) and the twin's state directory, both set by `main`.
-    # None, the released settings files: the eod_equity step as before.
+    # (a quantt.session.switch.Setting), set by `main`, and the twin's state directory, which
+    # the eod_equity step resolves from `env` (QUANTT_TWIN_STATE_DIR) only for a data day on or
+    # after the key's `from`. None, the released settings files: the step as before.
     broker: Any = None
     twin_state_dir: Path | None = None
+    env: Any = None
 
 
 # ------------------------------------------------------------------ the data day
@@ -841,7 +843,18 @@ def step_account_snapshot(ctx: Ctx, day: dt.date, clk: dict, status: dict) -> di
     Orders: from 00:00 ET on the trading day BEFORE D, not the calendar day,
     because the orders for D's auction are submitted the evening before and for
     a Monday that evening is Friday's.
+
+    A BOOK THAT TRADES AT IBKR (module docstring): from the key's `from` on, the
+    book's Alpaca account is not the book's (it is flattened at the cut-over), so
+    nothing is read or written for D: no account.json, no equity.csv row. The step
+    is ok and says so; the readers of those files (risk_daily's exposure and
+    snapshot lines) report UNMEASURED for a switched book instead of reading an
+    older account.json as the book's.
     """
+    if ctx.broker is not None and day >= ctx.broker.start:
+        return {"flags": [], "gaps": [], "not_recorded": (
+            f"the book trades at IBKR from {ctx.broker.start}: its Alpaca account is not the "
+            f"book's, so no account.json or equity.csv row is written for {day}")}
     nxt = next_trading_day(day)
     next_open = clk["next_open"].astimezone(ET)
     if clk["is_open"] or next_open.date() != nxt:
@@ -1128,9 +1141,11 @@ def _eod_by_source(ctx: Ctx, day: dt.date, clk: dict, at_ibkr: bool) -> dict:
 
     if at_ibkr:
         start = ctx.broker.start
-        if ctx.twin_state_dir is None:
-            fail(f"broker.from {start} has come and the twin's state directory is not set "
-                 f"({sw.TWIN_STATE_ENV}); the P&L of record is not written")
+        if ctx.twin_state_dir is None:     # resolved now, never before `from` (no default)
+            try:
+                ctx.twin_state_dir = sw.twin_state_dir(ctx.env or {})
+            except sw.SwitchError as e:
+                fail(f"broker.from {start} has come and {e}; the P&L of record is not written")
         later = sorted(d for d in old if d >= start.isoformat())
         if segs is None or segs[-1]["source"] != sw.SOURCE_TWIN:
             if later:
@@ -1159,9 +1174,12 @@ def _eod_by_source(ctx: Ctx, day: dt.date, clk: dict, at_ibkr: bool) -> dict:
         seg = segs[-1]
         cap = _book_capital(ctx.book, ctx.broker)
         rows = {d: dict(r) for d, r in old.items()}
-        written, revised, mine = 0, [], None
+        written, revised, mine, traded = 0, [], None, []
         for F in _sessions(seg["first"], day):
             try:
+                v = sw.read_verify(ctx.twin_state_dir, F)
+                if v is not None and sw.book_traded(v, ctx.book, sw.verify_path(ctx.twin_state_dir, F)):
+                    traded.append(F.isoformat())     # a session the book traded at IBKR
                 pt = sw.eod_point(ctx.twin_state_dir, F, ctx.book, cap)
             except sw.SwitchError as e:
                 gaps.append({"date": F.isoformat(), "reason": str(e)})
@@ -1182,6 +1200,8 @@ def _eod_by_source(ctx: Ctx, day: dt.date, clk: dict, at_ibkr: bool) -> dict:
                 flags.append({"check": "eod_revised", "date": d, "old": rows[d]["equity"],
                               "new": new["equity"], "read_at_utc": read_at, "source": sw.SOURCE_TWIN})
                 rows[d] = new
+        # the sessions the book traded at IBKR, for the kill rules' count (risk_daily)
+        seg["traded_sessions"] = sorted(set(seg.get("traded_sessions") or []) | set(traded))
         out = [{k: rows[d][k] for k in EOD_COLUMNS} for d in sorted(rows)]
         if out:
             _write_eod(path, out)
@@ -1722,12 +1742,12 @@ def main(argv=None, *, make_ctx=build_ctx, env=None) -> int:
         print(f"DATA ERROR {e}", file=sys.stderr)
         return EXIT_UNEXPECTED
     # THE SWITCH (module docstring, A BOOK THAT TRADES AT IBKR): None for the released files.
-    # A bad key, or a set key without the twin's state directory, stops here, before anything
-    # is written, as a malformed installer setting does.
+    # A bad key stops here, before anything is written, as a malformed installer setting does.
+    # The twin's state directory is not resolved here: before `from` the step runs as without
+    # the key, and the step itself resolves it from `from` on.
     from quantt.session import switch as sw
     try:
         broker = sw.setting_for(args.book)
-        twin_state = sw.twin_state_dir(env) if broker is not None else None
     except sw.SwitchError as e:
         print(f"DATA ERROR {e}", file=sys.stderr)
         return EXIT_UNEXPECTED
@@ -1741,7 +1761,7 @@ def main(argv=None, *, make_ctx=build_ctx, env=None) -> int:
         if eod_from is not None:     # C4 and events only (eod_from_from_env); the core's ctx is untouched
             ctx.eod_from = eod_from
         if broker is not None:       # only a book whose settings file sets `broker`
-            ctx.broker, ctx.twin_state_dir = broker, twin_state
+            ctx.broker, ctx.env = broker, dict(env)
         return collect(ctx)
     except Exception as e:  # noqa: BLE001 -- recorded below, traceback to stderr, exit 20
         traceback.print_exc()

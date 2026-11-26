@@ -486,7 +486,11 @@ EOD_FROM_ENV = "QUANTT_EOD_FROM"         # quantt/collect/collect.py EOD_FROM_EN
 #             quantt.session out); a key the runner refuses FAILs every run of the book, naming it.
 #   the dir   must exist: the twin's own installer makes it. Without it every run of a switched
 #             book would FAIL, so the install refuses first.
+#   exit 7    the session unit's Alpaca SEND stands down every session with AT_IBKR (7), so for
+#             a switched book only its SuccessExitStatus also lists 7 (appended to the rendered
+#             line, as the twin line is); a dormant book's unit is unchanged.
 TWIN_STATE_ENV = "QUANTT_TWIN_STATE_DIR"        # quantt/session/switch.py TWIN_STATE_ENV (pinned)
+AT_IBKR_EXIT = 7                                # quantt/session/run.py EXIT_AT_IBKR (pinned)
 TWIN_STATE_DIR_NAME = "twin"                    # quantt/session/switch.py TWIN_STATE_DIR_NAME (pinned)
 BROKER_KEY, BROKER_NAMES = "broker", ("ibkr",)  # quantt/session/switch.py KEY, NAMES (pinned)
 BOOK_JSON = {BOOK: "ops/books/cef_discount_book.json",      # quantt/session/run.py BOOKS (pinned)
@@ -523,6 +527,18 @@ def broker_from_at_tag(text: str, rel: str) -> dt.date | None:
         raise InstallRefused(f"{rel}: {BROKER_KEY}.from {d} is not an NYSE trading session "
                              f"(ops/schedule/nyse_calendar.py): the first session at IBKR must be one")
     return d
+
+
+def with_at_ibkr_exit(text: str, name: str, success_exit: tuple) -> str:
+    """`text` with AT_IBKR_EXIT appended to its one SuccessExitStatus= line, which must read
+    `success_exit` exactly (the template's; a different line is refused, never rewritten)."""
+    want = "SuccessExitStatus=" + " ".join(str(c) for c in success_exit)
+    lines = text.split("\n")
+    at = [i for i, ln in enumerate(lines) if ln.startswith("SuccessExitStatus=")]
+    if len(at) != 1 or lines[at[0]] != want:
+        raise InstallRefused(f"{name}: expected one line {want!r} to add exit {AT_IBKR_EXIT} to")
+    lines[at[0]] = f"{want} {AT_IBKR_EXIT}"
+    return "\n".join(lines)
 
 
 def with_twin_env(text: str, name: str, value: str) -> str:
@@ -1716,7 +1732,10 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
     expected = {vb.secret_unit: expected_secret_service(python=python, layout=layout,
                                                         env=env, vault=vault, book=vb)}
     for vj in vb.jobs:
-        expected[vj.service] = expected_job_service(vj, python=python, layout=layout,
+        ej = vj
+        if twin_from is not None and vj.job.log_stem == "session":    # THE SWITCH: exit 7 is normal
+            ej = replace(vj, success_exit=vj.success_exit + (AT_IBKR_EXIT,))
+        expected[vj.service] = expected_job_service(ej, python=python, layout=layout,
                                                     env=job_env[vj.service],
                                                     secret_unit=vb.secret_unit)
         expected[vj.timer] = expected_timer(vj)
@@ -1727,6 +1746,8 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
         text = render(tmpl, values, unit_file)
         if twin_from is not None and unit_file in job_env:   # THE SWITCH TO IBKR: job units only
             text = with_twin_env(text, unit_file, str(twin_dir))
+            if unit_file == vb.jobs[0].service:                  # the session unit: exit 7 is normal
+                text = with_at_ibkr_exit(text, unit_file, vb.jobs[0].success_exit)
         check_unit(text, unit_file, expected[unit_file])
         rendered[unit_file] = text
     # systemd's own parser on every calendar expression: a line this module

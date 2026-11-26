@@ -244,7 +244,7 @@ def test_the_stress_cap_is_judged_on_the_ledger_equity_and_alpacas_buying_power_
 
 def test_no_decide_on_a_ledger_not_booked_through_the_as_of(tmp_path):
     for case, booked, started, why in (("absent", None, None, "not decided on it"),
-                                       ("unbooked", False, True, "did NOT book it")):
+                                       ("unbooked", False, True, "its ledger does not hold it")):
         root = tmp_path / case
         root.mkdir()
         c, deps, state, _, out = switched(root, twin=twin_dir(root, booked=booked, started=started))
@@ -255,6 +255,58 @@ def test_no_decide_on_a_ledger_not_booked_through_the_as_of(tmp_path):
     root = tmp_path / "noset"
     root.mkdir()
     c, deps, state, _, out = switched(root, twin=twin_dir(root, booked=False, started=False))
+    assert rn.run_session(BOOK, SPEC, deps) == rn.EXIT_PLANNED, text(out)
+
+
+def test_no_decide_when_an_earlier_session_that_went_is_not_booked(tmp_path):
+    """The D-1 case (independent review, 2026-11-26): the as-of's own record reads booked, and
+    the session before it sent a set the twin never booked. The ledger lacks D-1's fills."""
+    twin = twin_dir(tmp_path)                                  # the as-of: booked
+    d1 = twin / "2026-09-25"
+    d1.mkdir()
+    (d1 / "STARTED").write_text(json.dumps({"written_utc": "2026-09-25T19:30:00+00:00"}))
+    c, deps, state, _, out = switched(tmp_path, twin=twin)
+    assert rn.run_session(BOOK, SPEC, deps) == rn.EXIT_FAIL
+    assert "the twin sent a set on ['2026-09-25']" in text(out)
+    (d1 / "verify.json").write_text(json.dumps({"session_date": "2026-09-25", "ok": False,
+                                                "started": True, "ledger_applied": False}))
+    assert rn.run_session(BOOK, SPEC, deps) == rn.EXIT_FAIL
+    assert not (state / D.isoformat() / "plan.json").exists()
+    (d1 / "verify.json").write_text(json.dumps({"session_date": "2026-09-25", "ok": True,
+                                                "started": True, "ledger_applied": True,
+                                                "bookings": []}))
+    assert rn.run_session(BOOK, SPEC, deps) == rn.EXIT_PLANNED, text(out)
+
+
+def test_a_disarmed_switched_book_still_decides_as_an_unswitched_one_does(tmp_path):
+    """Arming is unchanged by the switch: DRY_RUN=1 and no AUTO_ARMED stop only the send (the twin
+    reads this book's send unit and AUTO_ARMED at its own send); the decide writes its plan."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir(), b.mkdir()
+    ca, da, sa, _, _ = make(a, env={"DRY_RUN": "1"}, execution=LATE)
+    cb, db, sb, _, out = switched(b, env={"DRY_RUN": "1"})
+    assert rn.run_session(BOOK, SPEC, da) == rn.run_session(BOOK, SPEC, db) == rn.EXIT_PLANNED, text(out)
+    pa = json.loads((sa / D.isoformat() / "plan.json").read_text())
+    pb = json.loads((sb / D.isoformat() / "plan.json").read_text())
+    assert pa["status"] == pb["status"] == "decided" and pa["refusals"] == pb["refusals"] == []
+    assert not (sb / "AUTO_ARMED").exists()
+
+
+def test_the_twin_dir_is_resolved_only_once_the_switch_is_active(tmp_path):
+    """Before `from` the session needs no QUANTT_TWIN_STATE_DIR (it runs as without the key);
+    from `from` on, an unset one FAILs naming it."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir(), b.mkdir()
+    ca, da, sa, _, _ = make(a, execution=LATE, positions={"AAA": 10})
+    cb, db, sb, _, _ = make(b, execution=LATE, positions={"AAA": 10})
+    db.broker = sw.Setting("ibkr", D + dt.timedelta(days=1), None)
+    assert db.twin_state is None and sw.TWIN_STATE_ENV not in db.env
+    assert rn.run_session(BOOK, SPEC, da) == rn.run_session(BOOK, SPEC, db) == rn.EXIT_PLANNED
+    assert (sa / D.isoformat() / "plan.json").read_text() == (sb / D.isoformat() / "plan.json").read_text()
+    c, deps, state, _, out = switched(tmp_path / "c")
+    deps.twin_state = None
+    assert rn.run_session(BOOK, SPEC, deps) == rn.EXIT_FAIL and "QUANTT_TWIN_STATE_DIR is not set" in text(out)
+    deps.env[sw.TWIN_STATE_ENV] = str(tmp_path / "c" / "twin")
     assert rn.run_session(BOOK, SPEC, deps) == rn.EXIT_PLANNED, text(out)
 
 
@@ -333,14 +385,14 @@ def test_the_alpaca_send_refuses_names_why_writes_no_started_and_sends_nothing(t
     state = _decided(tmp_path / "d")
     c, deps, _, _, out = switched(tmp_path / "d", now_utc=SEND_UTC, env={"DRY_RUN": dry},
                                   twin=tmp_path / "d" / "twin", clock_ts=SEND_UTC.astimezone(ET))
-    assert rn.run_session(BOOK, SPEC, deps) == rn.EXIT_REFUSED
+    assert rn.run_session(BOOK, SPEC, deps) == rn.EXIT_AT_IBKR == 7
     day = state / D.isoformat()
     assert not (day / "STARTED").exists()
     send = json.loads((day / "send.json").read_text())
     gates = [r["gate"] for r in send["refusals"]]
     assert gates == (["broker"] if dry == "0" else ["dry_run", "broker"])
     assert "this book trades at IBKR" in send["refusals"][-1]["detail"]
-    assert send["exit"] == "REFUSED" and send["broker"]["name"] == "ibkr"
+    assert send["exit"] == "AT_IBKR" and send["broker"]["name"] == "ibkr"
     assert send["plan_sha"] == plan_of(state)["plan_sha"]
     assert {k[0] for k in c.calls} <= {"clock", "calendar"}, c.calls
     assert "REFUSED [broker] this book trades at IBKR" in text(out)

@@ -257,9 +257,14 @@ REPO = Path(__file__).resolve().parents[2]
 
 EXIT_SENT, EXIT_NOTHING, EXIT_PREVIEW, EXIT_IDLE, EXIT_PLANNED = 0, 3, 4, 5, 6
 EXIT_DRY, EXIT_REFUSED, EXIT_FAIL = 10, 11, 20
+# THE SWITCH TO IBKR (contract B9): the Alpaca SEND of a book that trades at IBKR stands down with
+# this code, which the installers add to that book's send unit's SuccessExitStatus only when its
+# settings file sets `broker` (install_vm.py, install_events_vm.sh), so the unit is not marked
+# failed every session; every other unit is written as before. Never returned without the key.
+EXIT_AT_IBKR = 7
 EXIT_NAMES = {EXIT_SENT: "SENT", EXIT_NOTHING: "NOTHING_TO_SEND", EXIT_PREVIEW: "PREVIEW",
               EXIT_IDLE: "IDLE", EXIT_PLANNED: "PLANNED", EXIT_DRY: "DRY",
-              EXIT_REFUSED: "REFUSED", EXIT_FAIL: "FAIL"}
+              EXIT_REFUSED: "REFUSED", EXIT_FAIL: "FAIL", EXIT_AT_IBKR: "AT_IBKR"}
 
 # A hung fetcher must not hold the job past the next scheduled attempt: launchd
 # never starts a second instance of a running job, so a refresh that hangs
@@ -2190,9 +2195,9 @@ def default_deps(book: Book, spec: dict, env) -> Deps:
         corp_actions=corporate_actions_for(book),
         opening_session_fills=opening_session_fills_for(book),
         # None for the released book json (broker_for; the switch ships dormant). The twin's
-        # state directory is required, with no default, only when the key is set.
+        # state directory is resolved by run_session only for a session at or after the key's
+        # `from` (no default), so every session before it runs exactly as without the key.
         broker=broker,
-        twin_state=sw.twin_state_dir(env) if broker is not None else None,
     )
 
 
@@ -2274,7 +2279,9 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
         # and for every session before the key's `from`: nothing below reads it then.
         at_ibkr = sw.active(deps.broker, session_date)
         if at_ibkr:
-            _at_ibkr_buildable(deps, spec, late)
+            _at_ibkr_buildable(deps, late, thin)
+            if deps.twin_state is None:    # resolved here, never before `from` (no default)
+                deps.twin_state = sw.twin_state_dir(deps.env)
             record["broker"] = sw.record(deps.broker, session_date)
         win, in_send = None, False
         if late:
@@ -3103,20 +3110,18 @@ def _send_planned(book: Book, spec: dict, deps: Deps, record: dict, *, state: Pa
 # (`_at_ibkr_buildable`): the twin copies a DECIDED plan, which only the late-market decide
 # writes, and the combined book and te4's K0-K3 read the Alpaca runner's own records.
 
-def _at_ibkr_buildable(deps, spec: dict, late: bool) -> None:
-    """Raise unless this switched session is one the switch is built for (above)."""
+def _at_ibkr_buildable(deps, late: bool, thin) -> None:
+    """Raise unless this switched session is one the switch is built for (above). `thin` is
+    run_session's `thin_rule_for(spec, deps)`: CEF trial 55's key, as the runner itself reads it."""
     if not late:
         raise SessionError(f"book json {sw.KEY} is set and execution.mode is not late_market: the "
                            "twin trades a DECIDED plan, which only the late-market decide writes")
     if deps.sleeves is not None:
         raise SessionError(f"book json {sw.KEY} is set on a combined book (risk_budget sleeves): "
                            "the switch is built for the single-sleeve book only")
-    if (spec.get("frozen") or {}).get("below_min_names") == "trade_eligible":
+    if thin is not None:
         raise SessionError(f"book json {sw.KEY} is set with CEF trial 55's below_min_names = "
                            "trade_eligible: its K0-K3 read the Alpaca runner's own fills; not built")
-    if deps.twin_state is None:
-        raise SessionError(f"book json {sw.KEY} is set and the twin's state directory is not "
-                           f"({sw.TWIN_STATE_ENV}; no default)")
 
 
 def _at_ibkr_read(deps, book: Book, p: dict, asof: dt.date, closes: dict) -> dict:
@@ -3176,9 +3181,13 @@ def _send_at_ibkr(book: Book, deps, record: dict, *, day: Path, stamp: str, mode
     """The Alpaca SEND of a book that trades at IBKR: it refuses with gate `broker`, reads no
     Alpaca account, sends nothing and writes no STARTED (CLAUDE.md order-path rule 2: the twin
     is the one runner that sends this book's set). DRY_RUN not "0" is recorded as the refusal it
-    always is, beside it. send.json says so, so a reader never takes a missing send for a
+    is, beside it. send.json says so, so a reader never takes a missing send for a
     crash; it is not written over the send.json of a set that STARTED on Alpaca before the
-    switch (that set's record stands)."""
+    switch (that set's record stands). Exit EXIT_AT_IBKR (7), which a switched book's send unit
+    lists in SuccessExitStatus; REFUSED (11) only when a set STARTED here, which is a fault.
+    ARMING IS UNCHANGED: the twin sends this book's set only while this book's own send unit
+    has DRY_RUN=0 and its state directory holds AUTO_ARMED (or the day's APPROVED), and no halt
+    names it (the twin build reads them at its send); this stand-down reads none of them."""
     out = deps.out
     refusals = [*gt.gate_dry_run(deps.env.get("DRY_RUN")),
                 gt.Refusal("broker", f"{sw.REFUSAL} from {deps.broker.start} (book json "
@@ -3197,13 +3206,14 @@ def _send_at_ibkr(book: Book, deps, record: dict, *, day: Path, stamp: str, mode
         print(f"  REFUSED {r}", file=out)
     if preview:
         return _finish(record, day, stamp, mode, EXIT_PREVIEW, out)
+    code = EXIT_REFUSED if started_before else EXIT_AT_IBKR
     if not started_before:
         rec.write_json_atomic(day / "send.json", {
             "session_date": session_date, "plan_sha": record["plan_sha"], "at": stamp,
-            "exit": EXIT_NAMES[EXIT_REFUSED], "refusals": record["refusals"], "skipped": [],
+            "exit": EXIT_NAMES[code], "refusals": record["refusals"], "skipped": [],
             "final": {}, "unfilled": {}, "not_final": [], "budget_short": None,
             "bp_scale_at_send": None, "broker": record["broker"]})
-    return _finish(record, day, stamp, mode, EXIT_REFUSED, out, scheduled=scheduled)
+    return _finish(record, day, stamp, mode, code, out, scheduled=scheduled)
 
 
 def approve_main(argv=None) -> int:

@@ -57,6 +57,36 @@ SERVICES = ("quantt-events-plan.service", "quantt-events-send.service", "quantt-
             "quantt-events-collect.service")
 
 
+def _write_units(tmp_path: Path, text: str, sets: str) -> dict:
+    """write_units() itself, every unit the script writes, with the settings `sets`."""
+    units = tmp_path / "units"
+    units.mkdir(parents=True)
+    body = [assignments(), f'UNIT_DIR="{units}"', 'TAG="release-test-1"', 'EOD_FROM="2026-11-19"',
+            'VAULT="example-vault-x1"', sets, _fn(text, "die"), _fn(text, "step"), _fn(text, "unit_file"),
+            _fn(text, "job_service"), _fn(text, "collect_units"), _fn(text, "write_units"), "write_units"]
+    r = sh("\n".join(body), tmp_path)
+    assert r.returncode == 0, r.stderr
+    return {p.name: p.read_bytes() for p in sorted(units.iterdir())}
+
+
+def test_with_the_key_absent_write_units_writes_727b5c7s_bytes_and_switched_adds_two_things(tmp_path):
+    old = _write_units(tmp_path / "old", _old_text(), "")
+    assert _write_units(tmp_path / "new", TEXT, "") == old
+    assert len(old) >= 9 and not any(b"QUANTT_TWIN_STATE_DIR" in b or b"3 5 10 7" in b for b in old.values())
+    line = "Environment=QUANTT_TWIN_STATE_DIR=/home/quantt/quantt_state/twin"
+    new = _write_units(tmp_path / "sw", TEXT, f'TWIN_LINE="\n{line}"\nAT_IBKR_EXIT=" 7"')
+    assert set(new) == set(old)
+    for name in old:
+        n, o = new[name].decode().splitlines(), old[name].decode().splitlines()
+        if name in ("quantt-events-plan.service", "quantt-events-verify.service", "quantt-events-collect.service"):
+            assert [ln for ln in n if ln != line] == o and n.count(line) == 1, name
+        elif name == "quantt-events-send.service":
+            assert "SuccessExitStatus=3 5 10 7" in n and line not in n
+            assert [ln.replace("3 5 10 7", "3 5 10") for ln in n] == o
+        else:
+            assert n == o, name
+
+
 def test_with_the_key_absent_every_unit_is_727b5c7s(tmp_path):
     old = _render(tmp_path / "old", _old_text(), None)
     assert _render(tmp_path / "new", TEXT, None) == old            # the script's own TWIN_LINE=""
@@ -102,6 +132,7 @@ def test_check_broker_reads_the_key_with_the_runners_parser(tmp_path):
     assert r.returncode == 0 and "TWIN_LINE=[]" in r.stdout, r.stderr
     r = _check_broker(tmp_path / "b", {"name": "ibkr", "from": "2026-11-30", "capital_usd": 100000})
     assert r.returncode == 0, r.stderr
+    assert "takes exit 7 AT_IBKR as normal" in r.stdout
     assert f"Environment=QUANTT_TWIN_STATE_DIR={tmp_path / 'b' / 'state_root' / 'twin'}]" in r.stdout
 
 

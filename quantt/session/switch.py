@@ -289,21 +289,41 @@ def _flag(d: dict, key: str, p) -> bool:
 
 
 def booked_through(twin_state: Path, asof: dt.date) -> dict:
-    """Refuses (SwitchError) unless the twin's ledger holds every fill of the as-of session.
+    """Refuses (SwitchError) unless the twin's ledger holds every fill of every session up to and
+    including the as-of.
 
-    The decide for session F sizes on the as-of D's holdings. The twin books D at its verify
-    (17:45 ET on D). Its record must exist and say either that D's set was booked
-    (`ledger_applied`) or that no set went (`started` false: nothing to book). A record that
-    says a set went and was NOT booked, or no record, means the ledger may lack D's fills: a plan
-    sized on it would be sized on shares the book may not hold, exactly the case the events
-    runner refuses with an unbooked session. The next slot retries; a person repairs a failed
-    booking (the twin's runbook)."""
-    p = verify_path(twin_state, asof)
-    d = read_verify(twin_state, asof)
+    The decide for session F sizes on the as-of D's holdings. The twin books a session at its
+    verify (17:45 ET on that day). So:
+      * D's own record must exist and say either that D's set was booked (`ledger_applied`) or
+        that no set went (`started` false: nothing to book);
+      * EVERY earlier session in which a set went (`<twin>/<d>/STARTED` exists, d <= D) must be
+        booked too (`ledger_applied` in its record). One that went and was not booked, D-1 say,
+        leaves its fills out of the ledger even when D's own record reads booked: the events
+        runner's `_unbooked_sessions` rule, applied to the twin's sessions (independent review,
+        2026-11-26). The scan covers the twin's whole history, every book's sessions, because the
+        ledger's invariant is account-wide.
+    Any other state means the ledger may lack fills: a plan sized on it would be sized on shares
+    the book may not hold. The next slot retries; a person repairs a failed booking (the twin's
+    runbook)."""
+    root = Path(twin_state)
+    p = verify_path(root, asof)
+    d = read_verify(root, asof)
     if d is None:
         raise SwitchError(f"the twin's verify record for the as-of session {asof} is not at {p}: "
                           "its ledger may not hold that session's fills, so this book is not "
                           "decided on it (the twin verifies at 17:45 ET; a later slot retries)")
+    unbooked = []
+    for x in sorted(y for y in root.iterdir() if y.is_dir() and _DAY.fullmatch(y.name)
+                    and y.name <= asof.isoformat() and (y / "STARTED").exists()):
+        day = dt.date.fromisoformat(x.name)
+        v = read_verify(root, day)
+        if v is None or not _flag(v, "ledger_applied", verify_path(root, day)):
+            unbooked.append(x.name)
+    if unbooked:
+        raise SwitchError(f"the twin sent a set on {unbooked} and its ledger does not hold it (no "
+                          f"verify record, or one that did not book): the ledger lacks those "
+                          f"sessions' fills, so this book is not decided on it until the twin's "
+                          f"ledger is repaired")
     if _flag(d, "ledger_applied", p):
         return {"asof": asof, "record": str(p), "state": "booked"}
     if not _flag(d, "started", p):
@@ -421,6 +441,46 @@ def write_sources(state: Path, segments: list, *, note: str) -> None:
     rec.write_json_atomic(sources_path(state), {
         "file": "eod_equity.csv", "segments": segments,
         "_note": note})
+
+
+def book_traded(v: dict, book: str, where) -> bool:
+    """Whether the twin's verify record `v` booked any share for the book's slugs: a session the
+    book traded at IBKR (the twin's `bookings`, fill or cross). False when no set went or nothing
+    of the book's was booked; raises on a record that booked and carries no bookings list."""
+    if not (v.get("ledger_applied") is True):
+        return False
+    books = v.get("bookings")
+    if not isinstance(books, list):
+        raise SwitchError(f"{where}: bookings is {books!r}, not a list")
+    return any(isinstance(b, dict) and isinstance(b.get("slug"), str) and is_book_slug(book, b["slug"])
+               and type(b.get("shares")) is int and b["shares"] != 0 for b in books)
+
+
+def at_ibkr_since(state: Path) -> dt.date | None:
+    """The first date of the OPEN ledger segment of `<state>/eod_equity_sources.json`: the
+    session from which this book's record is the twin's, read from the record itself (the
+    collector wrote it). None when the book never switched or is back on Alpaca. For the report
+    readers (scripts/ops/risk_daily.py, scripts/ops/pnl_report.py), which must not read the
+    book's Alpaca account as the book's after it."""
+    segs = read_sources(state)
+    if not segs or segs[-1]["source"] != SOURCE_TWIN or segs[-1]["last"] is not None:
+        return None
+    return segs[-1]["first"]
+
+
+def twin_traded_sessions(state: Path, asof: dt.date) -> list:
+    """The sessions on or before `asof` the book traded at IBKR, as the collector recorded them in
+    every ledger segment (`traded_sessions`). Raises on a ledger segment without the list."""
+    out = []
+    for s in read_sources(state) or []:
+        if s["source"] != SOURCE_TWIN:
+            continue
+        t = s.get("traded_sessions")
+        if not isinstance(t, list):
+            raise SwitchError(f"{sources_path(state)}: the ledger segment from {s['first']} has no "
+                              "traded_sessions list")
+        out += [x for x in t if isinstance(x, str) and x <= asof.isoformat()]
+    return sorted(out)
 
 
 def segment_of(segments: list, d: dt.date) -> dict | None:

@@ -132,7 +132,7 @@ from quantt.session import decide as dec
 from quantt.session import gate as gt
 from quantt.session import records as rec
 from quantt.session import switch as sw
-from quantt.session.run import (EXIT_DRY, EXIT_FAIL, EXIT_IDLE, EXIT_NAMES, EXIT_NOTHING,
+from quantt.session.run import (EXIT_AT_IBKR, EXIT_DRY, EXIT_FAIL, EXIT_IDLE, EXIT_NAMES, EXIT_NOTHING,
                                 EXIT_PLANNED, EXIT_PREVIEW, EXIT_REFUSED, EXIT_SENT,
                                 FINAL_ORDER_STATES, SessionError, _finish, _gate6_orders,
                                 _gross_now, _nyse_trading, _transmit,
@@ -849,7 +849,9 @@ def _send_at_ibkr(deps: Deps, cfg, state: Path, day: Path, F: dt.date, setting, 
     """SEND for a book that trades at IBKR (module docstring, THE SWITCH TO IBKR): it refuses with gate `broker`,
     reads no Alpaca account, sends nothing and writes no STARTED. DRY_RUN not "0" is recorded
     beside it, as ever. send.json says so; it is not written over a set that STARTED here
-    before the switch (that set's record stands)."""
+    before the switch (that set's record stands). Exit EXIT_AT_IBKR (7), in a switched book's
+    send unit's SuccessExitStatus; REFUSED only when a set STARTED here. Arming is unchanged: the
+    twin honours this book's send unit's DRY_RUN, AUTO_ARMED and halts at its own send."""
     out = deps.out
     refusals = [*gt.gate_dry_run(deps.env.get("DRY_RUN")),
                 gt.Refusal("broker", f"{sw.REFUSAL} from {setting.start} (book file {sw.KEY}.name = "
@@ -871,13 +873,14 @@ def _send_at_ibkr(deps: Deps, cfg, state: Path, day: Path, F: dt.date, setting, 
         print(f"exit {EXIT_PREVIEW} {EXIT_NAMES[EXIT_PREVIEW]} (nothing written)", file=out)
         return EXIT_PREVIEW
     rec.day_dir(state, F)
+    code = EXIT_REFUSED if started_before else EXIT_AT_IBKR
     if not started_before:
         rec.write_json_atomic(day / "send.json", {
             "session_date": F, "plan_sha": record["plan_sha"], "at": stamp,
-            "exit": EXIT_NAMES[EXIT_REFUSED], "refusals": record["refusals"], "skipped": [],
+            "exit": EXIT_NAMES[code], "refusals": record["refusals"], "skipped": [],
             "sent": [], "rejected": [], "final": {}, "unfilled": {}, "not_final": [],
             "transmit_failure": None, "budget_short": None, "broker": record["broker"]})
-    return _finish(record, day, stamp, "send", EXIT_REFUSED, out)
+    return _finish(record, day, stamp, "send", code, out)
 
 
 # --------------------------------------------------------------------- APPROVE

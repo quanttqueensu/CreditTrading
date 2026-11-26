@@ -19,7 +19,8 @@
    },
    "send_exit": 0,
    "sent": "783f8b5f6d3e2f068d314522da9eeb0b169c8c6128fb0306536e3bb4376ed4e9"
-  }
+  },
+  "printed": "fd1966ead6eb77ea5120c304c0af864186d7240a505c7e35dc6cb7e6a0186605"
  },
  "CORE_PINNED": {
   "None|eve": {
@@ -43,6 +44,7 @@
    "sent": "448fb1289f60e0683a3b4651891f7f49ae856a2d8d2c7f3fdca7f6c3db437323"
   },
   "panel": "172d57548229a8776518927875787e15e3c5476f9e57cd9df99e90c78738b277",
+  "printed": "6e4d243fa2cbd89fc10dd59a36a4ce0502070bd3f599a34184e36fa77479360c",
   "report|eve": {
    "exit": 6,
    "files": {

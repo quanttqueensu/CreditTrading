@@ -286,6 +286,15 @@ def _orders_summary(rows: list) -> dict:
             "fill_rate_shares": (filled / ordered) if ordered else None}
 
 
+def at_ibkr(book: str, day: str, broker, name: str) -> dict:
+    """The session reading of a day the book traded at IBKR (contract B9): the Alpaca verify stood
+    down and recorded no holdings and no fills, so the page shows none as broker-confirmed. Its
+    record is the IBKR twin's verify, which this exporter does not read yet: UNMEASURED, saying so."""
+    since = broker.get("from") if isinstance(broker, dict) else None
+    return unmeasured(f"{book}/{day}/{name}: the book trades at IBKR from {since}; this session's holdings "
+                      f"and fills are the IBKR twin's verify record, which this page does not read yet")
+
+
 def session_core(book: str, book_dir: Path) -> dict:
     day = newest_day_with(book_dir, "reconcile.json")
     if day is None:
@@ -293,6 +302,8 @@ def session_core(book: str, book_dir: Path) -> dict:
     p = day / "reconcile.json"
     try:
         r = read_json(p)
+        if r.get("broker") is not None:
+            return at_ibkr(book, day.name, r["broker"], "reconcile.json")
         verdict, reason = _verdict(r.get("verdict", ""), day.name)
         # A core FAIL's items are `problems` plus the score's unmeasured items, which verify writes
         # only into the verdict line, as "UNMEASURED <item>" before " | " (quantt/session/verify.py,
@@ -326,6 +337,8 @@ def session_sleeves(book: str, book_dir: Path) -> dict:
         r = read_json(p)
         if r.get("session_date") != day.name:
             raise Unreadable(f"session_date {r.get('session_date')!r} is not its directory's date")
+        if r.get("broker") is not None:
+            return at_ibkr(book, day.name, r["broker"], "verify.json")
         marks = r.get("marks") or {}
         eq = r.get("equity") or {}
         equity = _float(eq.get("equity"), "the account's equity")

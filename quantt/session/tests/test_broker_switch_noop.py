@@ -10,7 +10,8 @@ WHAT IS PROVED HERE. With the key absent, every output of the three runners and 
 BYTE-IDENTICAL to 727b5c7's (sat-candidate-20261128, the base this build was cut from: main plus
 the weekend release's reviewed branches):
   * CORE decide, final check and armed send (plan.json, every run record, STARTED, orders.jsonl,
-    send.json, the orders that reached the fake broker), on test_rulings_20261124_noop's
+    send.json, the orders that reached the fake broker, and everything the runs printed, which
+    is the unit's session.out.log), on test_rulings_20261124_noop's
     synthetic 13-fund book, stale-NAV gate absent and `report`, the drawdown and
     corporate-action records on;
   * C4 the same three runs on its frozen spec and test_c4_book's generated 74-fund panel;
@@ -20,9 +21,10 @@ the weekend release's reviewed branches):
   * EVENTS plan, armed send and verify over two sessions (plan.json, STARTED, orders.jsonl,
     send.json, verify.json, ledger.json, ledger_before.json, sleeve_scores.csv, every run record,
     the printed text, what was submitted and every client call);
-  * the COLLECTOR's eod_equity step for cef, C4 and events, in process against 727b5c7's
-    collect.py (`noop_base.load_at_base`), on test_collect_events' fakes: exit codes, printed
-    lines, client calls, subprocess commands and every file written.
+  * the COLLECTOR through its entry point `main()` for cef, C4 and events (two scheduled runs
+    each: exit codes, stdout and stderr, client calls and every file written), and its collect()
+    on every test_collect_books plan, in process against 727b5c7's collect.py
+    (`noop_base.load_at_base`), on test_collect's fakes.
 The existing pinned suites (test_rulings_20261124_noop, test_combine_noop, test_panels_noop,
 test_missing_nav_hold, test_drawdown*, test_collect_events and the rest) also pass unchanged.
 
@@ -66,15 +68,36 @@ def _tree(state: Path, work: Path, skip=()) -> dict:
 
 # ------------------------------------------------------------------ core and C4 sessions
 
+def _printing(t, mp) -> list:
+    """Route every run's `out` (what the unit's session.out.log receives) into one list:
+    test_rulings_20261124_noop builds each run's deps with `out=_Quiet()`."""
+    buf = []
+
+    class Capture:
+        def write(self, text):
+            buf.append(text)
+
+        def flush(self):
+            return None
+    mp.setattr(t, "_Quiet", Capture)
+    return buf
+
+
 def _core_pins(work: Path, mp) -> dict:
     from quantt.session.tests import test_rulings_20261124_noop as t
+    buf = _printing(t, mp)
     base, sha = t._synthetic_base(work)
-    return {"panel": sha, **t._book_outputs(work / "syn", mp, t.SYN_SPEC, t.BOOK, base, (None, "report"))}
+    out = {"panel": sha, **t._book_outputs(work / "syn", mp, t.SYN_SPEC, t.BOOK, base, (None, "report"))}
+    out["printed"] = _sha("".join(buf).replace(str(work), "<WORK>"))
+    return out
 
 
 def _c4_pins(work: Path, mp) -> dict:
     from quantt.session.tests import test_rulings_20261124_noop as t
-    return t._c4_pins(work, mp)
+    buf = _printing(t, mp)
+    out = t._c4_pins(work, mp)
+    out["printed"] = _sha("".join(buf).replace(str(work), "<WORK>"))
+    return out
 
 
 # ------------------------------------------------------------------ core verify
@@ -185,6 +208,81 @@ def test_events_plan_send_verify_with_the_key_absent_are_727b5c7s(tmp_path, monk
 
 
 # ------------------------------------------------------------------ the collector, in process
+
+def _collect_main(mod, monkeypatch, root: Path, book: str):
+    """Two scheduled runs of `mod.main(["--book", book])` (the collector's entry point, as its
+    unit runs it), on test_collect's fakes: exit codes, what it printed to stdout and stderr,
+    every client call and every file in the state and panel directories."""
+    import contextlib
+    import pandas as pd
+    from quantt.collect.tests import test_collect as tc
+    from quantt.collect.tests import test_collect_books as tb
+    from scripts.cef import data_books as db
+    monkeypatch.setattr(mod, "_utc_now", lambda: tb.FROZEN_UTC)
+    panels = None
+    env = {}
+    if book == "cef":
+        state, panels = root / "cef", root / "panels"
+        state.mkdir(parents=True)
+        panels.mkdir()
+        tc.write_panels(panels, close={"AAA": 9.50, "BBB": 19.10})
+        pd.DataFrame([{"date": pd.Timestamp(tc.PREV), "nav": 20.00, "ticker": "BBB"},
+                      {"date": pd.Timestamp(tc.D), "nav": 10.00, "ticker": "AAA"},
+                      {"date": pd.Timestamp(tc.D), "nav": 20.00, "ticker": "BBB"}]
+                     ).to_parquet(panels / "cef_nav.parquet")
+
+        def make(b, st):
+            return mod.Ctx(book="cef", client=tc.FakeClient(), state_dir=st, cef_dir=panels,
+                           repo=Path("/nonexistent"), book_path="ops/books/cef_discount_book.json",
+                           deployed=list(tc.DEPLOYED), run=tc.FakeRun(),
+                           cefconnect_nav=lambda t, day: {"AAA": 10.02, "BBB": 20.00}[t])
+    elif book == "c4":
+        state, panels = tb.c4_env(root)
+        env["QUANTT_EOD_FROM"] = "2026-09-28"
+
+        def make(b, st):
+            return mod.Ctx(book="c4", client=tb.c4_client(), state_dir=st, cef_dir=panels,
+                           repo=Path("/nonexistent"), book_path=None, deployed=list(tb.C4_DEP),
+                           run=tc.FakeRun(), cefconnect_nav=db.refuse_cefconnect("c4"))
+    else:
+        state = root / "events"
+        state.mkdir(parents=True)
+        env["QUANTT_EOD_FROM"] = "2026-09-28"
+
+        def make(b, st):
+            return mod.Ctx(book="events", client=tc.FakeClient(), state_dir=st, cef_dir=None,
+                           repo=Path("/nonexistent"), book_path=None, deployed=[],
+                           run=mod.no_panels("events"), cefconnect_nav=mod.no_panels("events"))
+    env["QUANTT_STATE_DIR"] = str(state)
+    calls, runs = [], []
+
+    def make_ctx(b, st):
+        c = make(b, st)
+        calls.append(c.client.calls)
+        return c
+    for _ in range(2):
+        o, e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+            rc = mod.main(["--book", book], make_ctx=make_ctx, env=env)
+        runs.append((rc, o.getvalue().replace(str(root), "<ROOT>"), e.getvalue().replace(str(root), "<ROOT>")))
+    dirs = [state] + ([panels] if panels is not None else [])
+    files = {str(f.relative_to(d.parent)): f.read_bytes() for d in dirs for f in sorted(d.rglob("*"))
+             if f.is_file()}
+    return runs, calls, files
+
+
+@pytest.mark.parametrize("book", ["cef", "c4", "events"])
+def test_the_collectors_main_with_the_key_absent_is_727b5c7s(tmp_path, monkeypatch, book):
+    """The collector's entry point, `main`, as its unit runs it (independent review, 2026-11-26)."""
+    from quantt.collect import collect as co
+    from scripts.cef.tests.noop_base import load_at_base
+    base = load_at_base("quantt/collect/collect.py", f"collect_main_{BASE}_{book}", tmp_path, monkeypatch,
+                        base=BASE)
+    b = _collect_main(base, monkeypatch, tmp_path / "base", book)
+    n = _collect_main(co, monkeypatch, tmp_path / "new", book)
+    assert n == b, f"{book}: the collector's main() outputs differ from {BASE}"
+    assert b[0][0][0] == co.EXIT_OK and b[1] and b[2]                 # it ran, called, wrote
+
 
 @pytest.mark.parametrize("book", ["cef", "c4", "events"])
 def test_the_collectors_eod_step_with_the_key_absent_is_727b5c7s(tmp_path, monkeypatch, book):

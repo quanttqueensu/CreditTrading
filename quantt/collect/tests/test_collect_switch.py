@@ -42,15 +42,18 @@ def state_with_alpaca_rows(tmp_path, book="cef") -> Path:
     return s
 
 
-def twin_records(tmp_path, pnl: dict) -> Path:
-    """The twin's verify records: {date: {slug: pnl}} as its verify writes slug_pnl."""
+def twin_records(tmp_path, pnl: dict, untraded=()) -> Path:
+    """The twin's verify records: {date: {slug: pnl}} as its verify writes slug_pnl, each
+    session booking one share for every slug listed, except on the `untraded` dates."""
     t = tmp_path / "twin"
     t.mkdir(exist_ok=True)
     for d, sp in pnl.items():
         (t / d.isoformat()).mkdir(exist_ok=True)
+        books = [] if d in untraded else [{"slug": slug, "symbol": "XYZ", "shares": 1, "price": 1.0,
+                                           "kind": "fill"} for slug in sp]
         (t / d.isoformat() / "verify.json").write_text(json.dumps({
             "session_date": d.isoformat(), "ok": True, "started": True, "ledger_applied": True,
-            "slug_pnl": sp}))
+            "slug_pnl": sp, "bookings": books}))
     return t
 
 
@@ -91,6 +94,8 @@ def test_a_switched_book_records_the_ledger_value_and_never_an_alpaca_row(tmp_pa
     co.step_eod_equity(ctx(state, NoCall(), twin=twin), NEXT, clk(NEXT), {})
     assert rows(state)[-1][:3] == ["2026-10-02", "100200.0", "-50.00"]
     assert (state / "data.log").read_text().count("SOURCE_CHANGE") == 1
+    assert sw.read_sources(state)[-1]["traded_sessions"] == ["2026-10-01", "2026-10-02"]
+    assert sw.twin_traded_sessions(state, S) == ["2026-10-01"]
 
 
 def test_the_ledger_row_waits_for_the_twins_verify_and_reads_no_alpaca_meanwhile(tmp_path):
@@ -145,15 +150,38 @@ def test_after_a_revert_alpaca_resumes_after_the_last_ledger_row_and_never_repla
         (sw.SOURCE_TWIN, S, NEXT), (sw.SOURCE_ALPACA, R, None)]
 
 
-def test_main_refuses_a_set_key_without_the_twins_state_dir_before_writing(tmp_path, monkeypatch,
-                                                                            capsys):
+def _events_main(tmp_path, monkeypatch, start, env_extra=()):
+    from quantt.collect.tests.test_collect_events import events_ctx
+    state = tmp_path / "events"
+    state.mkdir(parents=True)
+    monkeypatch.setattr(sw, "setting_for", lambda book: sw.Setting("ibkr", start, 90_000.0))
+    env = {"QUANTT_STATE_DIR": str(state), "QUANTT_EOD_FROM": "2026-09-28", **dict(env_extra)}
+    rc = co.main(["--book", "events"], make_ctx=lambda b, s: events_ctx(s), env=env)
+    return rc, state
+
+
+def test_main_resolves_the_twin_dir_only_once_the_switch_is_active(tmp_path, monkeypatch):
+    """Before `from` the collector runs as without the key and needs no QUANTT_TWIN_STATE_DIR; from
+    `from` on, its eod_equity step fails naming the unset variable (independent review, 2026-11-26)."""
+    rc, state = _events_main(tmp_path / "a", monkeypatch, dt.date(2026, 11, 30))      # D is 2026-09-29
+    assert rc == co.EXIT_OK and rows(state)[-1][0] == "2026-09-29"
+    assert not sw.sources_path(state).exists()
+    rc, state = _events_main(tmp_path / "b", monkeypatch, dt.date(2026, 9, 29))
+    assert rc == co.EXIT_INCOMPLETE
+    st = json.loads((state / "data" / "2026-09-29" / "status.json").read_text())["steps"]["eod_equity"]
+    assert "QUANTT_TWIN_STATE_DIR is not set" in st["err"] and not (state / co.EOD_FILE).exists()
+
+
+def test_a_switched_books_account_snapshot_reads_and_writes_nothing(tmp_path):
     state = tmp_path / "cef"
     state.mkdir()
-    monkeypatch.setattr(sw, "setting_for", lambda book: sw.Setting("ibkr", S, None))
-    rc = co.main(["--book", "cef"], make_ctx=lambda b, s: pytest.fail("built a context"),
-                 env={"QUANTT_STATE_DIR": str(state)})
-    assert rc == co.EXIT_UNEXPECTED and "QUANTT_TWIN_STATE_DIR is not set" in capsys.readouterr().err
+    d = co.step_account_snapshot(ctx(state, NoCall()), S, clk(S), {})
+    assert "trades at IBKR from 2026-10-01" in d["not_recorded"]
     assert list(state.iterdir()) == []
+    # before `from` it is the step as always (here: the fake client is asked for the account)
+    with pytest.raises(AssertionError, match="called the Alpaca client"):
+        co.step_account_snapshot(ctx(state, NoCall()), PREV, {"is_open": False,
+                                 "next_open": et(S, 9, 30), "timestamp": et(PREV, 21, 0)}, {})
 
 
 # ------------------------------------------------------------------ the readers, on that file
@@ -161,9 +189,72 @@ def test_main_refuses_a_set_key_without_the_twins_state_dir_before_writing(tmp_p
 @pytest.fixture
 def switched_state(tmp_path):
     state = state_with_alpaca_rows(tmp_path)
-    twin = twin_records(tmp_path, {PREV: {"cef": 100.0}, S: {"cef": 250.0}, NEXT: {"cef": 200.0}})
+    twin = twin_records(tmp_path, {PREV: {"cef": 100.0}, S: {"cef": 250.0}, NEXT: {"cef": 200.0}},
+                        untraded=(NEXT,))
     co.step_eod_equity(ctx(state, NoCall(), twin=twin), NEXT, clk(NEXT), {})
+    # the Alpaca account's own records, as the collector wrote them before the switch
+    (state / "equity.csv").write_text("date,equity\n2026-09-30,100020.0\n")
+    (state / "data" / "2026-09-30").mkdir(parents=True)
+    (state / "data" / "2026-09-30" / "account.json").write_text(json.dumps(
+        {"account": {"equity": 100020.0}, "positions": {"raw": []}}))
+    (state / "scores.csv").write_text("date,traded,verdict,n_orders,n_filled,auction_pnl_usd\n"
+                                      "2026-09-29,True,PASS,1,1,5.00\n2026-09-30,True,PASS,1,1,5.00\n")
     return state
+
+
+def test_risk_daily_reads_one_source_and_never_the_alpaca_account_as_the_books(switched_state):
+    from scripts.ops import risk_daily as rd
+    b = rd.pnl_block(switched_state, NEXT)
+    official = b["data"][co.EOD_FILE]
+    assert official["to_date"] == -50.0 and official["equity"] == 100200.0     # inside the ledger segment
+    assert any("[ibkr_twin_ledger since 2026-10-01]" in ln for ln in b["lines"])
+    assert any("17:30 snapshot: the book trades at IBKR since 2026-10-01" in ln for ln in b["lines"])
+    assert any("auction-marked: the book trades at IBKR" in ln for ln in b["lines"])
+    # traded: two Alpaca sessions plus one IBKR session (10-02 the twin booked nothing of it)
+    assert rd.traded_sessions(switched_state, NEXT) == 3
+    s, k = rd.live_sharpe(switched_state, NEXT)
+    assert k == 1 and s is None                                # one change inside the ledger segment
+    e = rd.exposure_block("cef", switched_state, {"frozen": {"max_gross_stress": 1.8}}, NEXT)
+    assert e["status"] == rd.UNMEASURED and "trades at IBKR since 2026-10-01" in e["lines"][0]
+    # before the switch date the same files read as always: the Alpaca account is the book's
+    assert rd.exposure_block("cef", switched_state, {"frozen": {"max_gross_stress": 1.8}}, PREV)["status"] != rd.UNMEASURED
+
+
+def test_pnl_report_reads_no_alpaca_account_for_a_switched_book(switched_state):
+    from scripts.ops import pnl_report as pr
+    rep, code = pr.run_report("cef", switched_state, NEXT, reader=NoCall())
+    assert code == pr.EXIT_OK and rep["status"] == pr.UNMEASURED and rep["at_ibkr_since"] == "2026-10-01"
+    assert "trades at IBKR since 2026-10-01" in rep["attribution"]["why"]
+    assert (switched_state / "reports" / "pnl" / f"{NEXT}.json").exists()
+
+
+def test_the_site_shows_a_stand_down_session_as_unmeasured_not_empty_holdings(tmp_path):
+    from dashboard import export as ex
+    book = tmp_path / "cef"
+    (book / S.isoformat()).mkdir(parents=True)
+    (book / S.isoformat() / "reconcile.json").write_text(json.dumps(
+        {"verdict": f"{S} PASS cef AT IBKR: ...", "broker": {"name": "ibkr", "from": S.isoformat()},
+         "read_at": "2026-10-01T17:30:00-04:00"}))
+    r = ex.session_core("cef", book)
+    assert "UNMEASURED" in r and "trades at IBKR from 2026-10-01" in r["UNMEASURED"]
+    ev = tmp_path / "events"
+    (ev / S.isoformat()).mkdir(parents=True)
+    (ev / S.isoformat() / "verify.json").write_text(json.dumps(
+        {"session_date": S.isoformat(), "ok": True, "broker": {"name": "ibkr", "from": S.isoformat()}}))
+    r = ex.session_sleeves("events", ev)
+    assert "UNMEASURED" in r and "IBKR twin's verify record" in r["UNMEASURED"]
+
+
+def test_orient_labels_the_switch_and_keeps_that_days_return_out_of_the_vol(switched_state):
+    from ops.orient import official_pnl, switch_from
+    assert all(switch_from(b) is None for b in ("cef", "c4", "events"))     # the released files
+    raw = [r[:3] for r in rows(switched_state)[1:]]
+    reading = {"value": {"where": "vm", "file": "eod_equity.csv", "rows": raw, "n_rows": len(raw)}}
+    plain = official_pnl(reading)
+    o = official_pnl(reading, switch_from=S)
+    assert "source_change" not in plain and o["source_change"]["date"] == "2026-10-01"
+    assert o["disagreements"] == [] and o["cumulative_usd"] == plain["cumulative_usd"]
+    assert o["vol"]["n"] == plain["vol"]["n"] - 1
 
 
 def test_the_drawdown_record_keeps_its_high_water_mark_inside_one_source(switched_state):

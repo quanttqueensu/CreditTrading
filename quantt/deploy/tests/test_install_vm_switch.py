@@ -69,6 +69,8 @@ def test_the_constants_are_the_runners():
     from quantt.session import switch as sw
     assert (iv.TWIN_STATE_ENV, iv.TWIN_STATE_DIR_NAME, iv.BROKER_KEY, iv.BROKER_NAMES) == \
         (sw.TWIN_STATE_ENV, sw.TWIN_STATE_DIR_NAME, sw.KEY, sw.NAMES)
+    assert iv.AT_IBKR_EXIT == rn.EXIT_AT_IBKR and rn.EXIT_NAMES[rn.EXIT_AT_IBKR] == "AT_IBKR"
+    assert iv.AT_IBKR_EXIT not in iv.SESSION_SUCCESS_EXIT             # a dormant unit never lists it
     assert {b: REAL_REPO / p for b, p in iv.BOOK_JSON.items()} == \
         {b: rn.BOOKS[b].book_path for b in iv.BOOK_JSON}
 
@@ -127,10 +129,16 @@ def test_a_switched_books_job_units_carry_the_twin_dir_and_nothing_else_changes(
     for vj in iv.VM_JOBS:
         env = values(world.unit(vj.service), "Service", "Environment")
         assert env[-1] == f"{iv.TWIN_STATE_ENV}={twin}" and env.count(f"{iv.TWIN_STATE_ENV}={twin}") == 1
-        # the same unit with exactly that one line added (the release tag in its text aside)
-        old = before[vj.service].decode().replace("release v1", "release v2").replace(" v1)", " v2)")
+        # the same unit with exactly that one line added (the release tag in its text aside), and
+        # the session unit's SuccessExitStatus also listing 7, AT_IBKR (its Alpaca send stands down)
+        old = before[vj.service].decode().replace("v1", "v2")
+        if vj.job.log_stem == "session":
+            assert values(world.unit(vj.service), "Service", "SuccessExitStatus") == ["3 4 5 6 10 7"]
+            old = old.replace("SuccessExitStatus=3 4 5 6 10", "SuccessExitStatus=3 4 5 6 10 7")
+        else:
+            assert "7" not in " ".join(values(world.unit(vj.service), "Service", "SuccessExitStatus"))
         new = after[vj.service].decode()
-        assert [ln for ln in new.splitlines() if ln != line] == old.replace("v1", "v2").splitlines()
+        assert [ln for ln in new.splitlines() if ln != line] == old.splitlines()
     for name in (iv.SECRET_UNIT, *(vj.timer for vj in iv.VM_JOBS)):
         assert iv.TWIN_STATE_ENV.encode() not in after[name], name
 
@@ -142,6 +150,7 @@ def test_another_book_installed_beside_a_switched_one_never_gets_the_line(c4worl
     rc, out = _run(iv, w, _c4(w, "v2", "--apply"), capsys)
     assert rc == 0, out
     assert not any(iv.TWIN_STATE_ENV.encode() in b for b in _unit_bytes(w, iv.C4_VM.unit_files).values())
+    assert values(w.unit("quantt-c4-session.service"), "Service", "SuccessExitStatus") == ["3 4 5 6 10"]
     assert all(iv.TWIN_STATE_ENV in values(w.unit(vj.service), "Service", "Environment")[-1]
                for vj in iv.VM_JOBS)
 

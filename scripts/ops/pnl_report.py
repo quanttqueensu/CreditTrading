@@ -1104,6 +1104,24 @@ def run_report(book: str, state: Path, asof: dt.date, *, now_utc=None, reader=No
     out_dir = state / "reports" / "pnl"
     LA._refuse_data_dir(out_dir)
     LA._refuse_git_visible(out_dir, [f"{asof.isoformat()}.json", f"{asof.isoformat()}.md"])
+    # A BOOK THAT TRADES AT IBKR (quantt/session/switch.py): this attribution reads the book's
+    # Alpaca account (its EOD history, fills, positions), which is not the book's from the switch
+    # (eod_equity_sources.json, written by the collector). Nothing is read; the report says so,
+    # UNMEASURED, and the unit exits 0: it is the book's state, not a failed read.
+    from quantt.session import switch as sw
+    since = sw.at_ibkr_since(state)
+    if since is not None and since <= asof:
+        why = (f"the book trades at IBKR since {since}: this attribution reads its Alpaca account, "
+               f"which is not the book's; the twin's verify scores its fills (not attributed here)")
+        rep = {"book": book, "asof": asof.isoformat(), "generated_at": now.astimezone(ET).isoformat(timespec="seconds"),
+               "status": UNMEASURED, "at_ibkr_since": since.isoformat(),
+               "attribution": {"status": UNMEASURED, "why": why, "lines": [f"Attribution UNMEASURED: {why}"],
+                               "session": None, "cumulative": None, "reconciled": None},
+               "factor": {"status": UNMEASURED, "why": why, "lines": [f"Factor exposure UNMEASURED: {why}"]},
+               "gaps": [], "note": "report only; zero trials; a review-line breach sends nothing"}
+        write_atomic(out_dir / f"{asof.isoformat()}.json", json.dumps(rep, indent=1, default=str))
+        write_atomic(out_dir / f"{asof.isoformat()}.md", render_md(rep))
+        return rep, EXIT_OK
     gaps: list = []
     if nav_fetcher is None or dist_check_fetcher is None or price_fetcher is None:
         _keep_yfinance_cache_under(out_dir, gaps)
