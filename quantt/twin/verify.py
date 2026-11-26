@@ -339,6 +339,11 @@ def _verify(deps, date, scheduled: bool = False) -> int:
             ok, reason = True, "nothing to send"
         elif gates and gates <= run.DELIBERATE:
             ok, reason = True, f"not sent by choice ({', '.join(sorted(gates))})"
+        elif send_d.get("exit", {}).get("name") in ("REFUSED", "FAIL"):
+            # The send ran and refused (or failed) before STARTED, its record says why: not MISSED.
+            name = send_d["exit"]["name"]
+            ok, reason = False, (f"{'REFUSED' if name == 'REFUSED' else 'FAILED before STARTED'}: "
+                                 + "; ".join(f"[{r['gate']}] {r['detail']}" for r in send_d.get("refusals") or [])[:600])
         else:
             ok, reason = False, (f"MISSED: the send ended {send_d.get('exit', {}).get('name')}: "
                                  + "; ".join(r["detail"] for r in send_d.get("refusals") or [])[:600])

@@ -162,6 +162,9 @@ def stub_module(world: World):
                 raise ConnectionRefusedError("stub: nothing listening")
             if world.sync_error:
                 # ib_async 2.1.0: a failed initial sync is only logged unless raiseSyncErrors is True
+                # ib_async logs each failed sync request at ERROR before raising (ib.py connectAsync)
+                import logging
+                logging.getLogger("ib_async.ib").error(world.sync_error)
                 if raiseSyncErrors:
                     raise ConnectionError([world.sync_error])
                 world.positions = {}                         # what the cache would hold: nothing

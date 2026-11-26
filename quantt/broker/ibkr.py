@@ -180,9 +180,10 @@ class IBKRError(RuntimeError):
 
 
 def _scrub_accounts(text: str) -> str:
-    for acct in _REDACTED:
+    """Every registered account, and any account in ib_async's sync request names, as "<account>"."""
+    for acct in sorted(_REDACTED, key=len, reverse=True):
         text = text.replace(acct, "<account>")
-    return text
+    return _SYNC_NAME_RE.sub(r"\1<account>", text)
 
 
 class MissingSetting(IBKRError):
@@ -285,56 +286,67 @@ class IBKRConfig:
 
 
 class AccountRedactor(logging.Filter):
-    """Replace the account id in a log record with "<account>". ib_async 2.1.0 logs the whole Trade at
-    WARNING ("IBKR API validation warning: {trade}", "Canceled order: {trade}"), and a Trade carries
-    `order.account` [V: ib_async/wrapper.py error, the installed 2.1.0; release check of 6376a3a]."""
-
-    def __init__(self, account: str):
-        super().__init__()
-        self.account = account
+    """Replace every registered account id in a log record with "<account>". ib_async 2.1.0 logs the whole
+    Trade at WARNING ("IBKR API validation warning: {trade}", "Canceled order: {trade}"), and a Trade
+    carries `order.account` [V: ib_async/wrapper.py error, the installed 2.1.0; release check of 6376a3a];
+    its connect logs and raises sync errors named for EVERY managed account ("account updates for <id>",
+    ib.py around 2072), before this client can know them, so that pattern is redacted too."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             msg = record.getMessage()
         except Exception:  # noqa: BLE001 -- a record whose args do not format: redact its parts instead
             msg = str(record.msg)
-        if self.account in msg:
-            record.msg, record.args = msg.replace(self.account, "<account>"), None
-        if record.exc_text and self.account in record.exc_text:
-            record.exc_text = record.exc_text.replace(self.account, "<account>")
+        red = _scrub_accounts(msg)
+        if red != msg:
+            record.msg, record.args = red, None
+        if record.exc_text:
+            record.exc_text = _scrub_accounts(record.exc_text)
         return True
 
 
+# Every account the twin has seen: the expected one (before any connect) and every account the login
+# manages (after it). One filter reads this set, so an account registered late is redacted from then on.
 _REDACTED: set = set()
+_SYNC_NAME_RE = re.compile(r"(account updates for )([A-Za-z0-9]+)")
+_FILTER: list = []                       # the one AccountRedactor, once installed
 
 
 def install_log_redaction(account: str) -> None:
-    """Make every log record redact `account`, from any logger, before any handler sees it. Idempotent.
+    """Register `account`, and make every log record redact every registered account, from any logger,
+    before any handler sees it. Idempotent; the machinery is installed once.
 
-    Three layers: a record factory (every record, at creation); a filter on ib_async's loggers; and a
+    Three layers: a record factory (every record, at creation); the filter on ib_async's loggers; and the
     filter on the root handlers. With no root handler (the twin configures none, so ib_async's warnings
     went through logging.lastResort to stderr, unfiltered), a stderr handler at WARNING is added in its
-    place. Called by IBKRClient.connect and by every twin entry point before any connection."""
-    if not account or account in _REDACTED:
-        return
-    f = AccountRedactor(account)
-    old = logging.getLogRecordFactory()
+    place. Called by IBKRClient.connect (the expected account before, every managed account after) and by
+    every twin entry point before any connection."""
+    if account:
+        _REDACTED.add(account)
+    if _FILTER:
+        f = _FILTER[0]
+    else:
+        f = AccountRedactor()
+        _FILTER.append(f)
+        old = logging.getLogRecordFactory()
 
-    def factory(*a, **kw):
-        r = old(*a, **kw)
-        f.filter(r)
-        return r
-    logging.setLogRecordFactory(factory)
+        def factory(*a, **kw):
+            r = old(*a, **kw)
+            f.filter(r)
+            return r
+        logging.setLogRecordFactory(factory)
     for name in ["ib_async"] + [n for n in list(logging.root.manager.loggerDict) if n.startswith("ib_async.")]:
-        logging.getLogger(name).addFilter(f)
+        lg = logging.getLogger(name)
+        if f not in lg.filters:
+            lg.addFilter(f)
     root = logging.getLogger()
     if not root.handlers:
         h = logging.StreamHandler(sys.stderr)
         h.setLevel(logging.WARNING)
         root.addHandler(h)
     for h in root.handlers:
-        h.addFilter(f)
-    _REDACTED.add(account)
+        if f not in h.filters:
+            h.addFilter(f)
 
 
 def fx_from_rows(base: str, summary_rows, value_rows) -> dict:
@@ -538,7 +550,10 @@ class IBKRClient:
                        readonly=(self.mode == "read"), raiseSyncErrors=True, account=c.account,
                        fetchFields=sf.POSITIONS | sf.ACCOUNT_UPDATES | sf.SUB_ACCOUNT_UPDATES | sf.EXECUTIONS)
         except Exception as e:  # noqa: BLE001 -- re-raised as the named refusal, never swallowed
-            why = str(e).replace(c.account, "<account>")    # ib_async names the account in its sync errors
+            # ib_async names every managed account in its sync errors: register them before any message.
+            for _, other in _SYNC_NAME_RE.findall(str(e)):
+                install_log_redaction(other)
+            why = _scrub_accounts(str(e))
             raise NotConnected(f"could not open an API session to {c.host}:{c.port} as client "
                                f"{c.client_id}: {type(e).__name__}: {why}. The Gateway is down or "
                                f"not logged in") from None
@@ -548,6 +563,8 @@ class IBKRClient:
         except Exception as e:  # noqa: BLE001 -- re-raised, named
             self.disconnect()
             raise NotConnected(f"connected, but managedAccounts() failed: {type(e).__name__}") from None
+        for a in accounts:                       # every account the login manages, not only the expected one
+            install_log_redaction(str(a))
         if c.account not in accounts:
             n = len(accounts)
             self.disconnect()

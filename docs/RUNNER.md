@@ -816,6 +816,14 @@ books run byte-identically, and the twin only imports their checks and the ledge
   so a failed positions sync refuses rather than leaving an empty cache, and asks for no open or
   completed orders at startup (`fetchFields` without `ORDERS_OPEN` and `ORDERS_COMPLETE`). status.json keeps
   `last_session_send`, the last send run that was not IDLE, for orient and the daily page.
+- **Follow-ups of the release check (for 2026-11-29).** Every account the Gateway login manages is
+  redacted, not only the expected one: registered from `managedAccounts()` at connect, and ib_async's
+  sync names ("account updates for <id>") redacted by pattern before any is known, in every log
+  record and every `IBKRError` message. The probe's "USD rate used" is the rate buying power uses,
+  or "none" with the reason. A scheduled send that raises before STARTED still writes its own
+  `send_<HHMM>.json` (exit REFUSED or FAIL, the reason as gate `refused` or `error`); verify reads a
+  day whose send ran and refused as `REFUSED: [gate] ...` and keeps `MISSED:` for a day with no send
+  record at all. Neither blocks the next session.
 - **A CAD account (staging, 2026-11-26).** The paper account's base is CAD. Buying power and the
   report-only net liquidation are converted with IBKR's own `ExchangeRate` for USD
   (`quantt/broker/ibkr.py` `fx_from_rows`: `accountSummary`'s `$LEDGER:ALL` row first, the

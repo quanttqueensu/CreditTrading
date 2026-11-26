@@ -157,6 +157,7 @@ def test_the_probe_prints_the_bar_it_used(tmp_path):
     d.out = io.StringIO()
     assert run.probe(d) == 0
     text = d.out.getvalue()
-    assert "USD rate used: 1.42465 (ibkr_fx_bar:USDCAD:MIDPOINT; bar date 2026-11-26" in text and F.ACCOUNT not in text
+    assert "USD rate used: 1.42465 CAD per USD (ibkr_fx_bar:USDCAD:MIDPOINT; bar date 2026-11-26" in text
+    assert F.ACCOUNT not in text
     g = json.loads((st["twin"] / "status.json").read_text())["gateway"]
     assert g["fx"]["source"] == "ibkr_fx_bar:USDCAD:MIDPOINT" and g["fx"]["bar_date"] == "2026-11-26"

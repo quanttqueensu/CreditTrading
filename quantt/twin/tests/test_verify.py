@@ -130,7 +130,8 @@ def test_a_missed_session_fails_verify(tmp_path):
     w.reachable = True
     mk.now = F.et(2026, 11, 27, 17, 45, 5)
     assert verify.verify(d) == 1
-    assert "MISSED" in (st["twin"] / "verify.log").read_text()
+    log = (st["twin"] / "verify.log").read_text()
+    assert "REFUSED: [gateway]" in log and "MISSED" not in log    # a send ran and refused: named, not MISSED
 
 
 def test_status_carries_aggregates_only(tmp_path):
