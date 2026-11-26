@@ -1721,28 +1721,41 @@ team lead's go after the order list is shown (CLAUDE.md order-path rule 1).
 
 **Switch it back (the revert):**
 
-1. Stop the twin trading the book first (the twin's own procedure), or the book trades at both
-   brokers from the first session back.
-2. Choose the first session back on Alpaca, and land the release before its decide and after the
-   last IBKR session's row is in `eod_equity.csv` (a weekend is simplest).
-3. Delete the `broker` key, release, and re-install the book from that tag on the team lead's go:
+1. Stop the twin trading the book first and flatten its slugs at IBKR (the twin's own
+   procedure), or the book trades at both brokers from the first session back.
+2. Choose the last IBKR session and the first session back on Alpaca; land the release before
+   the first one's decide and after the last IBKR session's row is in `eod_equity.csv` (a weekend
+   is simplest).
+3. THE REVERT RECORD, the team lead's (the final check, 2026-11-26). Nothing goes back to Alpaca
+   without it: while the book's state shows an open IBKR segment in `eod_equity_sources.json`,
+   every Alpaca send refuses (gate `broker`), whatever key the code carries, and a collector run
+   without the key FAILS naming the missing record and writes nothing. Write it with the
+   human-run helper, which reads the twin's files and sends nothing:
+   ```bash
+   python3 -m quantt.session.switch revert --book <book> --state <the book's state dir> \
+       --twin <the twin's state dir> --last <the last IBKR session> --reason "<why>"
+   ```
+   It writes `<state>/REVERT_FROM_IBKR.json`, once, and refuses while the twin's ledger still
+   holds a share of the book's slugs, while the twin has a STARTED for a session after `--last`,
+   when `--last` is not a trading session or is before the switch, and with no reason. From the
+   session after `--last` the Alpaca sends are allowed again; the collector closes the ledger
+   segment at `--last` on its next data day.
+4. Delete the `broker` key, release, and re-install the book from that tag on the team lead's go:
    its units are then written without `QUANTT_TWIN_STATE_DIR`, as before the switch. A plan.json
    decided for IBKR is never sent from Alpaca (the send refuses it with gate `broker`), so a
    release that lands between a switched decide and its send costs that session at Alpaca, never
-   a double. THE REVERT BARRIER: the Alpaca send also refuses while the book's state shows an open
-   IBKR segment in `eod_equity_sources.json`, whatever the key. The collector closes it on its
-   first data day without the key (after that day's close), so the first Alpaca send is the
-   session after: one session is traded at neither broker. Plan the revert for it.
-4. The core and C4 decide on the Alpaca account as it is: flat after step 7 above, so the first
+   a double. A release that drops the key WITHOUT step 3 (a mistake) trades nothing at Alpaca, and
+   its collector fails every slot until a person looks.
+5. The core and C4 decide on the Alpaca account as it is: flat after step 7 above, so the first
    session back trades from flat at the band edge (a flat book is never an opening session).
    The events runner's own `ledger.json` is booked only to the session before `from`, and the
    switched sessions' plans are not booked in it, so its PLAN refuses ("VERIFY has not booked ...")
    until a person writes a ledger that matches the Alpaca account and is booked to the last IBKR
    session (for a flat account: `{"version": 1, "session": "<last IBKR session>", "sleeves": {}}`),
    after checking the account is flat.
-5. The collector closes the ledger segment of `eod_equity_sources.json` at its last row, opens an
-   Alpaca segment the session after it (data.log `SOURCE_CHANGE`), and never replaces a ledger
-   row with Alpaca's. Its first Alpaca row's change is against Alpaca's own point for the session
+6. The collector closes the ledger segment of `eod_equity_sources.json` at the record's last IBKR
+   session (it refuses if a ledger row is dated after it), opens an Alpaca segment the session
+   after it (data.log `SOURCE_CHANGE`), and never replaces a ledger row with Alpaca's. Its first Alpaca row's change is against Alpaca's own point for the session
    before, never the ledger row.
 
 ## Open questions (for the TL)

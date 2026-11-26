@@ -162,8 +162,10 @@ and the drawdown record's high-water mark stays inside one segment
 (quantt/session/drawdown.py). The equity LEVEL does change at the switch (Alpaca's account
 equity since funding, then capital plus ledger P&L since the twin first booked the book);
 orient shows that day as a change_usd/equity disagreement. Rows from before the switch are
-kept as they are. After a REVERT (the key deleted) the Alpaca rows resume on the session after
-the last ledger row, and ledger rows are never replaced by Alpaca's. With no key and no
+kept as they are. After a REVERT (the key deleted AND the team lead's revert record,
+`<state>/REVERT_FROM_IBKR.json`, quantt/session/switch.py write_revert) the Alpaca rows resume on
+the session after the record's last IBKR session, and ledger rows are never replaced by Alpaca's.
+An open IBKR segment is never closed without that record: a key-less run fails, naming it. With no key and no
 sources file, the step is the one above, byte for byte (`_eod_by_source` is never called).
 
 EXIT CODES
@@ -1124,8 +1126,10 @@ def _eod_by_source(ctx: Ctx, day: dt.date, clk: dict, at_ibkr: bool) -> dict:
     failure, retried next slot (the twin verifies at 17:45 ET, an hour after D is ready here). A
     ledger row whose value changes on a later read is rewritten and logged, as Alpaca's are.
 
-    BACK ON ALPACA (no key, or a data day before `from`, with the sources file present). The open
-    ledger segment closes at its last row and an Alpaca segment opens the session after it; the
+    BACK ON ALPACA (no key, or a data day before `from`, with the sources file present). An open
+    ledger segment closes ONLY at the last IBKR session the team lead's revert record names
+    (`switch.read_revert`; without the record the step fails and writes nothing), and an Alpaca
+    segment opens the session after it; the
     history is read as above, but only dates in Alpaca segments are written, and change_usd for
     the first Alpaca row after a ledger segment is Alpaca's own previous-session point, never the
     ledger row's."""
@@ -1224,12 +1228,26 @@ def _eod_by_source(ctx: Ctx, day: dt.date, clk: dict, at_ibkr: bool) -> dict:
     segs = [dict(x) for x in segs]
     if segs[-1]["source"] == sw.SOURCE_TWIN:
         if segs[-1]["last"] is None:
-            mine_rows = sorted(d for d in old if dt.date.fromisoformat(d) >= segs[-1]["first"])
-            if not mine_rows:
-                fail(f"the ledger segment of {sw.SOURCES_FILE} from {segs[-1]['first']} has no row "
-                     "and the book is back on Alpaca; which date the source changed on is a person's "
-                     "to settle")
-            last = dt.date.fromisoformat(mine_rows[-1])
+            # NEVER CLOSED BY ITSELF (the final check, 2026-11-26): only the team lead's revert
+            # record closes an open ledger segment, at the last IBKR session it names. A run
+            # without the key and without the record is a release that dropped the key by
+            # mistake, or a revert nobody recorded: it FAILS, and the Alpaca sends keep refusing.
+            try:
+                rv = sw.read_revert(ctx.state_dir, segs[-1]["first"])
+            except sw.SwitchError as e:
+                fail(f"{e}; the ledger segment from {segs[-1]['first']} stays open")
+            if rv is None:
+                fail(f"{sw.SOURCES_FILE} shows the book at IBKR since {segs[-1]['first']} and this run "
+                     f"has no broker key, and {ctx.state_dir / sw.REVERT_FILE} is missing: the record "
+                     f"stays at IBKR, nothing is written, and the Alpaca sends keep refusing until the "
+                     f"team lead records the revert (python3 -m quantt.session.switch revert; "
+                     f"docs/RUNBOOK.md 8.16)")
+            last = rv["last_ibkr_session"]
+            later = sorted(d for d in old if dt.date.fromisoformat(d) > last
+                           and dt.date.fromisoformat(d) >= segs[-1]["first"])
+            if later:
+                fail(f"{EOD_FILE} holds ledger rows {later} after the revert record's last IBKR "
+                     f"session {last}; which is right is a person's to settle")
             segs[-1]["last"] = last
             seg = {"source": sw.SOURCE_ALPACA, "label": sw.LABELS[sw.SOURCE_ALPACA],
                    "first": next_trading_day(last), "last": None, "opened_utc": read_at}

@@ -132,15 +132,29 @@ def test_the_events_book_builds_on_its_stated_capital(tmp_path):
     assert rows(state)[-1][:3] == ["2026-10-01", "90028.0", "22.00"]
 
 
-def test_after_a_revert_alpaca_resumes_after_the_last_ledger_row_and_never_replaces_one(tmp_path):
-    state = state_with_alpaca_rows(tmp_path)
-    twin = twin_records(tmp_path, {PREV: {"cef": 100.0}, S: {"cef": 250.0}, NEXT: {"cef": 200.0}})
-    co.step_eod_equity(ctx(state, NoCall(), twin=twin), NEXT, clk(NEXT), {})
-    R = dt.date(2026, 10, 5)                                   # Monday, back on Alpaca
+def _flat_twin_ledger(twin: Path, held=None):
+    (twin / "ledger.json").write_text(json.dumps({"version": 1, "session": NEXT.isoformat(), "sleeves": {
+        "cef": {"shares": held or {}, "cash": 200.0, "stale_sessions": 0}}}))
+
+
+R = dt.date(2026, 10, 5)                                       # Monday, back on Alpaca
+NOW = dt.datetime(2026, 10, 3, 15, 0, tzinfo=dt.timezone.utc)
+
+
+def _back_on_alpaca(state):
     client = FakeClient(now=et(R, 21, 0))
     client.eod = {dt.date(2026, 9, 28): 100000.0, dt.date(2026, 9, 29): 100010.0,
                   PREV: 100020.0, S: 99000.0, NEXT: 99010.0, R: 99050.0}
-    co.step_eod_equity(ctx(state, client, setting=None), R, {"timestamp": et(R, 21, 0)}, {})
+    return co.step_eod_equity(ctx(state, client, setting=None), R, {"timestamp": et(R, 21, 0)}, {})
+
+
+def test_after_a_recorded_revert_alpaca_resumes_after_its_last_session_and_never_replaces_one(tmp_path):
+    state = state_with_alpaca_rows(tmp_path)
+    twin = twin_records(tmp_path, {PREV: {"cef": 100.0}, S: {"cef": 250.0}, NEXT: {"cef": 200.0}})
+    co.step_eod_equity(ctx(state, NoCall(), twin=twin), NEXT, clk(NEXT), {})
+    _flat_twin_ledger(twin)
+    sw.write_revert(state, twin, "cef", NEXT, "fixture: the Gateway was down", NOW)   # the team lead's record
+    _back_on_alpaca(state)
     got = {r[0]: r[1:3] for r in rows(state)[1:]}
     assert got["2026-10-01"] == ["100250.0", "150.00"] and got["2026-10-02"] == ["100200.0", "-50.00"]
     # R's change is Alpaca's own: 99050 - Alpaca's 10-02 point 99010, never the ledger row's
@@ -148,6 +162,55 @@ def test_after_a_revert_alpaca_resumes_after_the_last_ledger_row_and_never_repla
     segs = sw.read_sources(state)
     assert [(x["source"], x["first"], x["last"]) for x in segs][-2:] == [
         (sw.SOURCE_TWIN, S, NEXT), (sw.SOURCE_ALPACA, R, None)]
+    assert sw.revert_barrier(state, R) is None
+
+
+def test_a_release_without_the_key_and_without_a_revert_record_keeps_the_book_at_ibkr(tmp_path):
+    """The final check of 2026-11-26: the collector used to close the open IBKR segment by itself on
+    its first key-less run, so the barrier lasted one session. Now the segment stays open, the
+    collector FAILS naming the missing record, and the Alpaca sends keep refusing, every session."""
+    state = state_with_alpaca_rows(tmp_path)
+    twin = twin_records(tmp_path, {PREV: {"cef": 100.0}, S: {"cef": 250.0}, NEXT: {"cef": 200.0}})
+    co.step_eod_equity(ctx(state, NoCall(), twin=twin), NEXT, clk(NEXT), {})
+    before = ((state / co.EOD_FILE).read_bytes(), sw.sources_path(state).read_bytes())
+    for _ in range(2):                                         # two key-less runs: still nothing
+        with pytest.raises(co.StepFailed, match="REVERT_FROM_IBKR.json is missing"):
+            _back_on_alpaca(state)
+        assert ((state / co.EOD_FILE).read_bytes(), sw.sources_path(state).read_bytes()) == before
+    for day in (R, dt.date(2026, 10, 6), dt.date(2026, 12, 1)):
+        assert "until the team lead's revert record" in sw.revert_barrier(state, day)
+    # the record lifts the barrier from the session after its last IBKR session, never before
+    _flat_twin_ledger(twin)
+    sw.write_revert(state, twin, "cef", NEXT, "fixture", NOW)
+    assert sw.revert_barrier(state, NEXT) is not None and sw.revert_barrier(state, R) is None
+
+
+def test_the_revert_helper_refuses_while_the_twin_still_has_the_book(tmp_path, capsys):
+    state = state_with_alpaca_rows(tmp_path)
+    twin = twin_records(tmp_path, {PREV: {"cef": 100.0}, S: {"cef": 250.0}, NEXT: {"cef": 200.0}})
+    with pytest.raises(sw.SwitchError, match="no open ledger segment"):
+        sw.write_revert(state, twin, "cef", NEXT, "x", NOW)
+    co.step_eod_equity(ctx(state, NoCall(), twin=twin), NEXT, clk(NEXT), {})
+    _flat_twin_ledger(twin, held={"AAA": 5})
+    with pytest.raises(sw.SwitchError, match="still holds shares for"):
+        sw.write_revert(state, twin, "cef", NEXT, "x", NOW)
+    _flat_twin_ledger(twin)
+    (twin / "2026-10-05").mkdir()
+    (twin / "2026-10-05" / "STARTED").write_text("{}")
+    with pytest.raises(sw.SwitchError, match="sent a set on"):
+        sw.write_revert(state, twin, "cef", NEXT, "x", NOW)
+    (twin / "2026-10-05" / "STARTED").unlink()
+    for last, why in ((dt.date(2026, 10, 3), "not an NYSE trading session"),
+                      (PREV, "before the ledger segment began")):
+        with pytest.raises(sw.SwitchError, match=why):
+            sw.write_revert(state, twin, "cef", last, "x", NOW)
+    with pytest.raises(sw.SwitchError, match="a reason is required"):
+        sw.write_revert(state, twin, "cef", NEXT, " ", NOW)
+    assert not (state / sw.REVERT_FILE).exists()
+    argv = ["revert", "--book", "cef", "--state", str(state), "--twin", str(twin), "--last", "2026-10-02",
+            "--reason", "the team lead's ruling"]
+    assert sw.main(argv) == 0 and sw.read_revert(state, S)["last_ibkr_session"] == NEXT
+    assert sw.main(argv) == 2 and "already records" in capsys.readouterr().err
 
 
 def _events_main(tmp_path, monkeypatch, start, env_extra=()):

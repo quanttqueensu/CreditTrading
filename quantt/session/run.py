@@ -3023,7 +3023,7 @@ def _send_planned(book: Book, spec: dict, deps: Deps, record: dict, *, state: Pa
         refusals.append(gt.Refusal("broker", f"the plan for {session_date} was decided for IBKR "
                                              f"({plan['broker'].get('note')}); it is not sent from "
                                              f"Alpaca"))
-    barrier = sw.revert_barrier(state)
+    barrier = sw.revert_barrier(state, session_date)
     if barrier is not None:
         # THE REVERT BARRIER (independent review, 2026-11-26; switch.revert_barrier): the book's
         # own record says it trades at IBKR, whatever key the running code carries. A release

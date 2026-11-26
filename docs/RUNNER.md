@@ -291,9 +291,13 @@ and the twin records it reads are in `quantt/session/switch.py`.
   file cannot be read). A release without the key reaching a switched book therefore decides on
   Alpaca and sends nothing there, so the book is never traded at both brokers; the twin holds a
   book whose state shows a switch and whose plan has no `broker` (the twin build's half). The
-  collector closes the segment on its first data day without the key, and the Alpaca sends resume
-  from the session after it: a deliberate revert costs one session, traded at neither broker.
-  No file for a book that never switched: nothing changes (the no-op pins).
+  barrier never lifts by itself (the final check, 2026-11-26): only the team lead's revert record,
+  `<state>/REVERT_FROM_IBKR.json`, written by the human-run `python3 -m quantt.session.switch
+  revert` (which refuses while the twin still holds the book's slugs or has a STARTED after the
+  named last IBKR session), allows the Alpaca sends from the session after that last session and
+  lets the collector close the segment there. Without it a key-less collector run FAILS, naming
+  the record, and writes nothing. No file for a book that never switched: nothing changes (the
+  no-op pins).
 - **ARMING IS UNCHANGED.** A switched book is armed exactly as before: its own send unit's
   `DRY_RUN=0` plus `<state>/AUTO_ARMED` (or the day's `APPROVED`), and no halt naming it
   (`ops/HALT.md`, `ops/HALT_<book>.md`, `<state>/HALT`). The twin build reads those at its send and

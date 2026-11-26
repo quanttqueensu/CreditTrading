@@ -468,7 +468,7 @@ def at_ibkr_since(state: Path) -> dt.date | None:
     return segs[-1]["first"]
 
 
-def revert_barrier(state: Path) -> str | None:
+def revert_barrier(state: Path, session_date: dt.date) -> str | None:
     """Why an Alpaca SEND must not go for this book, read from its OWN record, or None.
 
     THE REVERT BARRIER (independent review, 2026-11-26). The Alpaca send of a switched book stands
@@ -478,21 +478,125 @@ def revert_barrier(state: Path) -> str | None:
     (CLAUDE.md order-path rule 2). So both runners' Alpaca sends also refuse while the book's state
     shows an OPEN ledger segment in eod_equity_sources.json (`at_ibkr_since`), whatever key the
     running code carries. The collector closes that segment on the first data day it runs without
-    the key (step eod_equity, BACK ON ALPACA), so after a deliberate revert the Alpaca sends resume
-    from the session after that day; the session in between is traded at neither broker (the twin
-    holds a book whose state shows a switch and whose plan has no `broker`: the twin build's half).
-    A sources file that cannot be read refuses too, naming why: an unreadable record is not one
-    that says Alpaca. None, and nothing changes, for every book that never switched (no file)."""
+    the key ONLY when the team lead's revert record says so (REVERT_FILE, `write_revert`), and
+    the barrier lifts for a session after the record's last IBKR session, never by itself: a
+    release without the key and without the record leaves the book refused at Alpaca for as long
+    as it takes a person to notice (the final check of 2026-11-26: a barrier the collector lifted
+    on its own protected one session at most). A sources file or a revert record that cannot be
+    read refuses too, naming why: an unreadable record is not one that says Alpaca. None, and
+    nothing changes, for every book that never switched (no file)."""
     try:
         since = at_ibkr_since(state)
+        rv = read_revert(state, since) if since is not None else None
     except SwitchError as e:
         return (f"the book's record of where it trades cannot be read ({e}); nothing is sent from "
                 f"Alpaca until it can")
     if since is None:
         return None
+    if rv is not None and session_date > rv["last_ibkr_session"]:
+        return None                       # the team lead's revert: the book is back on Alpaca
     return (f"the book's own record says it trades at IBKR since {since} ({sources_path(state)}: an "
             f"open ledger segment), whatever this code's book settings say; nothing is sent from "
-            f"Alpaca until the collector closes that segment (docs/RUNBOOK.md 8.16, the revert)")
+            f"Alpaca for {session_date} until the team lead's revert record "
+            f"({Path(state) / REVERT_FILE}) names a last IBKR session before it "
+            f"(python3 -m quantt.session.switch revert; docs/RUNBOOK.md 8.16)")
+
+
+# THE REVERT RECORD (the final check, 2026-11-26). An open ledger segment is closed only by this
+# record, which the team lead writes with the human-run helper below; the collector never closes
+# one by itself, and the Alpaca sends refuse until it exists (`revert_barrier`).
+REVERT_FILE = "REVERT_FROM_IBKR.json"
+
+
+def read_revert(state: Path, segment_first: dt.date) -> dict | None:
+    """The revert record for the ledger segment that began `segment_first`, or None when there is
+    none. A record for another segment (an earlier switch) is None, not this one's. Raises on a
+    record that cannot be read. Its fields: book, segment_first, last_ibkr_session, reason,
+    written_utc."""
+    p = Path(state) / REVERT_FILE
+    if not p.exists():
+        return None
+    try:
+        d = json.loads(p.read_text())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise SwitchError(f"{p} could not be read: {type(e).__name__}: {e}") from None
+    if not isinstance(d, dict):
+        raise SwitchError(f"{p} is not a JSON object")
+    first = _date(d.get("segment_first"), f"{p}: segment_first")
+    if first != segment_first:
+        return None
+    last = _date(d.get("last_ibkr_session"), f"{p}: last_ibkr_session")
+    if last < first:
+        raise SwitchError(f"{p}: last_ibkr_session {last} is before the segment began {first}")
+    if not isinstance(d.get("reason"), str) or not d["reason"].strip():
+        raise SwitchError(f"{p}: no reason")
+    return {**d, "segment_first": first, "last_ibkr_session": last}
+
+
+def write_revert(state: Path, twin_state: Path, book: str, last: dt.date, reason: str,
+                 now_utc: dt.datetime) -> dict:
+    """HUMAN-RUN (the team lead's, docs/RUNBOOK.md 8.16): record that `book` is back on Alpaca
+    after its last IBKR session `last`. Refuses, writing nothing, unless every one holds:
+      * the book's state shows an open ledger segment that began on or before `last`;
+      * `last` is an NYSE trading session;
+      * the twin's ledger holds NO share for the book's slugs (the twin has let the book go: an
+        Alpaca send beside a twin still holding it is the book twice across two brokers);
+      * the twin has no STARTED for a session after `last` (no set went for it at IBKR after it);
+      * no record for this segment exists already, and `reason` is not empty.
+    Writes `<state>/REVERT_FROM_IBKR.json`, exclusively. It reads the twin's files and writes
+    nothing else; it sends nothing."""
+    from ops.schedule.nyse_calendar import is_trading_day
+    from quantt.session import records as rec
+    from quantt.twin import ledger_view
+    since = at_ibkr_since(state)
+    if since is None:
+        raise SwitchError(f"{sources_path(state)} shows no open ledger segment: the book is not at IBKR")
+    if not is_trading_day(last):
+        raise SwitchError(f"{last} is not an NYSE trading session")
+    if last < since:
+        raise SwitchError(f"{last} is before the ledger segment began, {since}")
+    if read_revert(state, since) is not None:
+        raise SwitchError(f"{Path(state) / REVERT_FILE} already records this segment's revert")
+    if not reason or not reason.strip():
+        raise SwitchError("a reason is required")
+    held = sorted(s for s, r in ledger_view(twin_state).items() if is_book_slug(book, s) and r["shares"])
+    if held:
+        raise SwitchError(f"the twin's ledger still holds shares for {held}: flatten the "
+                          f"book at IBKR (the twin's procedure) before it goes back to Alpaca")
+    later = sorted(x.name for x in Path(twin_state).iterdir() if x.is_dir() and _DAY.fullmatch(x.name)
+                   and x.name > last.isoformat() and (x / "STARTED").exists())
+    if later:
+        raise SwitchError(f"the twin sent a set on {later}, after {last}: the last IBKR session is "
+                          f"not {last}")
+    out = {"book": book, "segment_first": since, "last_ibkr_session": last, "reason": reason.strip(),
+           "written_utc": now_utc}
+    if not rec.create_exclusive(Path(state) / REVERT_FILE, out):
+        raise SwitchError(f"{Path(state) / REVERT_FILE} appeared while this ran")
+    return out
+
+
+def main(argv=None) -> int:
+    """`python3 -m quantt.session.switch revert --book B --state DIR --twin DIR --last YYYY-MM-DD
+    --reason TEXT`: the team lead's revert record (write_revert). Exit 0 written, 2 refused."""
+    import argparse
+    import sys
+    ap = argparse.ArgumentParser(prog="python3 -m quantt.session.switch",
+                                 description="Record that a book switched to IBKR is back on Alpaca.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("revert", help="write <state>/REVERT_FROM_IBKR.json (human-run)")
+    r.add_argument("--book", required=True, choices=BOOKS)
+    r.add_argument("--state", required=True, type=Path, help="the book's state directory")
+    r.add_argument("--twin", required=True, type=Path, help="the twin's state directory")
+    r.add_argument("--last", required=True, type=dt.date.fromisoformat, help="the last IBKR session")
+    r.add_argument("--reason", required=True)
+    a = ap.parse_args(argv)
+    try:
+        out = write_revert(a.state, a.twin, a.book, a.last, a.reason, dt.datetime.now(dt.timezone.utc))
+    except (SwitchError, FileNotFoundError) as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 2
+    print(f"written {a.state / REVERT_FILE}: {out['book']} back on Alpaca after {out['last_ibkr_session']}")
+    return 0
 
 
 def twin_traded_sessions(state: Path, asof: dt.date) -> list:
@@ -516,3 +620,7 @@ def segment_of(segments: list, d: dt.date) -> dict | None:
         if s["first"] <= d and (s["last"] is None or d <= s["last"]):
             return s
     return None
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

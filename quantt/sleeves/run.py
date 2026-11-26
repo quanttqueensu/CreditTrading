@@ -779,7 +779,7 @@ def _send(deps: Deps, preview: bool) -> int:
         # after the key is deleted (a revert). Absent from every plan sized on Alpaca.
         refusals.append(gt.Refusal("broker", f"the plan for {F} was decided for IBKR "
                                              f"({plan_d['broker'].get('note')}); it is not sent from Alpaca"))
-    barrier = sw.revert_barrier(state)
+    barrier = sw.revert_barrier(state, F)
     if barrier is not None:
         # THE REVERT BARRIER (switch.revert_barrier): the book's own record says it trades at IBKR,
         # whatever key the running code carries. No file for a book that never switched.
