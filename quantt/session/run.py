@@ -3023,6 +3023,13 @@ def _send_planned(book: Book, spec: dict, deps: Deps, record: dict, *, state: Pa
         refusals.append(gt.Refusal("broker", f"the plan for {session_date} was decided for IBKR "
                                              f"({plan['broker'].get('note')}); it is not sent from "
                                              f"Alpaca"))
+    barrier = sw.revert_barrier(state)
+    if barrier is not None:
+        # THE REVERT BARRIER (independent review, 2026-11-26; switch.revert_barrier): the book's
+        # own record says it trades at IBKR, whatever key the running code carries. A release
+        # without the key reaching a switched book would otherwise send this set beside the
+        # twin's. No file for every book that never switched, so this adds nothing to its sends.
+        refusals.append(gt.Refusal("broker", barrier))
     record["refusals"] = [{"gate": r.gate, "detail": r.detail} for r in refusals]
     print(f"{book.name} SEND {session_date} (plan decided on as-of {plan['asof']}), equity "
           f"${acct['equity']:,.2f}, window {win[0]:%H:%M}-{win[1]:%H:%M} ET", file=out)

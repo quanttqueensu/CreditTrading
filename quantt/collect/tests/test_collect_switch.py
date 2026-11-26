@@ -245,16 +245,44 @@ def test_the_site_shows_a_stand_down_session_as_unmeasured_not_empty_holdings(tm
     assert "UNMEASURED" in r and "IBKR twin's verify record" in r["UNMEASURED"]
 
 
-def test_orient_labels_the_switch_and_keeps_that_days_return_out_of_the_vol(switched_state):
-    from ops.orient import official_pnl, switch_from
-    assert all(switch_from(b) is None for b in ("cef", "c4", "events"))     # the released files
-    raw = [r[:3] for r in rows(switched_state)[1:]]
-    reading = {"value": {"where": "vm", "file": "eod_equity.csv", "rows": raw, "n_rows": len(raw)}}
-    plain = official_pnl(reading)
-    o = official_pnl(reading, switch_from=S)
-    assert "source_change" not in plain and o["source_change"]["date"] == "2026-10-01"
+def test_orient_labels_the_switch_from_the_vms_record_and_keeps_that_days_return_out_of_the_vol(
+        switched_state, capsys):
+    """The switch date comes from the VM's eod_equity_sources.json through prod_state (pnl_tails
+    and pnl_readings), never from this checkout; the cumulative and the high-water mark say they
+    chain across it (independent re-review, 2026-11-26, MINORs 1 and 2)."""
+    from ops import orient as ori
+    from ops import prod_state as ps
+    raw = ps.pnl_tails(str(switched_state), ps.PNL_FILES)
+    assert raw["eod_sources"]["segments"] == [["alpaca_eod_history", "2026-09-28", "2026-09-30"],
+                                              ["ibkr_twin_ledger", "2026-10-01", None]]
+    files = ps.pnl_readings(raw, "vm")
+    assert ori.source_changes(files) == ((S, "ibkr_twin_ledger"),)
+    plain = ori.official_pnl(files["eod_equity"])
+    o = ori.official_pnl(files["eod_equity"], source_changes=ori.source_changes(files))
+    assert "source_changes" not in plain and o["source_changes"][0]["date"] == "2026-10-01"
     assert o["disagreements"] == [] and o["cumulative_usd"] == plain["cumulative_usd"]
     assert o["vol"]["n"] == plain["vol"]["n"] - 1
+    ori._render_pnl({"prod": "vm", "book": "cef", "official": o,
+                     "table": {"rows": [], "sums": {}, "notes": [], "file_gaps": []}})
+    text = capsys.readouterr().out
+    assert "from 2026-10-01 the record is the IBKR twin ledger's value" in text
+    assert text.count("across the change of source on 2026-10-01") == 2      # cumulative and HWM
+    # a book that never switched: no file, no key, the reading exactly as before
+    sw.sources_path(switched_state).unlink()
+    assert "eod_sources" not in ps.pnl_tails(str(switched_state), ps.PNL_FILES)
+    assert ori.source_changes(ps.pnl_readings(ps.pnl_tails(str(switched_state), ps.PNL_FILES), "vm")) == ()
+    # a record the VM cannot read is UNMEASURED with its reason, never one source
+    sw.sources_path(switched_state).write_text("{not json")
+    files = ps.pnl_readings(ps.pnl_tails(str(switched_state), ps.PNL_FILES), "vm")
+    with pytest.raises(ori.Unmeasured, match="eod_equity_sources.json"):
+        ori.source_changes(files)
+
+
+def test_the_kill_rules_say_the_count_spans_both_brokers_and_the_sharpe_one_source(switched_state):
+    from scripts.ops import risk_daily as rd
+    b = rd.kill_rules_block("cef", switched_state, {}, NEXT)
+    assert b["lines"][0] == "3 armed (traded) sessions to 2026-10-02"
+    assert any("spans both brokers" in ln and "ibkr_twin_ledger since 2026-10-01" in ln for ln in b["lines"])
 
 
 def test_the_drawdown_record_keeps_its_high_water_mark_inside_one_source(switched_state):

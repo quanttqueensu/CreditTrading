@@ -238,17 +238,20 @@ def stops_block(book: str, spec: dict, stops_output: Path | None) -> dict:
 # ------------------------------------------------------------------- kill rules
 
 def traded_sessions(state: Path, asof: dt.date) -> int:
-    """Sessions the book traded: scores.csv's traded rows (Alpaca), plus, for a book that trades
-    at IBKR, the sessions the collector recorded it traded there (eod_equity_sources.json
-    `traded_sessions`; its Alpaca verify stands down and writes no score row)."""
+    """Sessions the book traded: scores.csv's traded ROWS (Alpaca), counted as they always were
+    (a re-run's duplicate row counts, as before the switch: the dormant no-op, pinned against
+    727b5c7 in scripts/ops/tests/test_risk_daily_switch.py), plus, for a book that trades at IBKR,
+    the sessions the collector recorded it traded there that no traded row already names
+    (eod_equity_sources.json `traded_sessions`; its Alpaca verify stands down and writes no score
+    row). Without that file the second term is 0 and the count is the old one."""
     from quantt.session import switch as sw
     rows = read_csv_rows(state / "scores.csv", asof)
-    alpaca = {r["date"] for r in rows if str(r.get("traded", "")).strip().lower() == "true"}
+    traded = [r["date"] for r in rows if str(r.get("traded", "")).strip().lower() == "true"]
     try:
         twin = set(sw.twin_traded_sessions(state, asof))
     except sw.SwitchError as e:
         raise FileNotFoundError(str(e)) from None        # the block's UNMEASURED path, named
-    return len(alpaca | twin)
+    return len(traded) + len(twin - set(traded))
 
 
 def live_sharpe(state: Path, asof: dt.date) -> tuple[float | None, int]:
@@ -288,6 +291,21 @@ def kill_rules_block(book: str, state: Path, spec: dict, asof: dt.date) -> dict:
     lines = [f"{n} armed (traded) sessions to {asof}"]
     data: dict = {"armed_sessions": n}
     status = INFO
+    # A BOOK THAT TRADES AT IBKR (quantt/session/switch.py): the count above spans both brokers
+    # (Alpaca's traded rows and the sessions the twin booked the book), while live_sharpe's
+    # returns are taken inside the newest source only (drawdown.one_source). Said in the block.
+    from quantt.session import switch as sw
+    try:
+        segs = sw.read_sources(state)
+    except sw.SwitchError as e:
+        return _unmeasured(str(e))
+    if segs:
+        begun = [x for x in segs if x["first"] <= asof]        # the segment the as-of falls in
+        newest = begun[-1] if begun else segs[0]
+        lines.append(f"the session count spans both brokers (Alpaca's traded rows and the IBKR twin's "
+                     f"booked sessions); rule (a)'s Sharpe is taken over the newest source only, "
+                     f"{newest['source']} since {newest['first']} (eod_equity_sources.json)")
+        data["sharpe_source"] = {"source": newest["source"], "first": str(newest["first"])}
     if book == "cef":
         due = 60
         if n >= due:

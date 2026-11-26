@@ -293,21 +293,29 @@ def _finite(text: str, what: str) -> float:
     return x
 
 
-def switch_from(book: str):
-    """The `from` session of the book's `broker` key in THIS CHECKOUT's settings file
-    (quantt/session/switch.py), or None. The VM runs its release tag; the two agree once the
-    switch is released. Read only to label the record and to keep one day's return out of the
-    vol (official_pnl); no figure here is taken from it. A file it cannot read is None, said so
-    by the caller's absence of a source line, never a guess at a date."""
-    from quantt.session import switch as sw
-    try:
-        s = sw.setting_for(book)
-    except sw.SwitchError:
-        return None
-    return None if s is None else s.start
+def source_changes(files) -> tuple:
+    """((date, source), ...): each date the P&L of record changed source, read from the VM's own
+    eod_equity_sources.json through prod_state (`pnl_tails`, key eod_sources), never from this
+    checkout. () for a book that never switched (no file, no key). A file the VM could not read,
+    or segments that do not parse, RAISE `Unmeasured` naming it: the caller shows the book's
+    official figures as UNMEASURED with that reason, never as if it had one source."""
+    r = (files or {}).get("eod_sources") if isinstance(files, dict) else None
+    if r is None:
+        return ()
+    if "UNMEASURED" in r:
+        raise Unmeasured(f"the record's sources: {r['UNMEASURED']}")
+    out = []
+    for i, seg in enumerate(r["value"]["segments"]):
+        try:
+            first = dt.date.fromisoformat(seg[1])
+        except ValueError:
+            raise Unmeasured(f"eod_equity_sources.json segment {i} begins {seg[1]!r}, not a date") from None
+        if i:
+            out.append((first, seg[0]))
+    return tuple(out)
 
 
-def official_pnl(reading: dict | None, switch_from: dt.date | None = None) -> dict:
+def official_pnl(reading: dict | None, source_changes: tuple = ()) -> dict:
     """The official daily P&L series (Alpaca EOD history) and what it implies.
 
     `reading` is one of `ops.prod_state.pnl_readings`' entries for
@@ -340,11 +348,13 @@ def official_pnl(reading: dict | None, switch_from: dt.date | None = None) -> di
     equity after funding, or a file longer than the reader carries (the
     whole-series figures are never computed on a window).
 
-    `switch_from` (a book switched to IBKR, `switch_from()`): from that session the file's rows
-    are the twin ledger's value, so the equity LEVEL changes there while change_usd stays the
-    one-day P&L. That day's return (its change over the other source's equity) is left out of
-    the vol, and its level change is reported as `source_change`, not as a disagreement. None,
-    the default: every figure exactly as before.
+    `source_changes` (a book switched to IBKR, `source_changes()`, from the VM's own record):
+    at each date the file's rows change source (the twin ledger's value, or Alpaca's again after a
+    revert), so the equity LEVEL changes there while change_usd stays the one-day P&L. That day's
+    return (its change over the other source's equity) is left out of the vol, and its level
+    change is reported under `source_changes`, not as a disagreement. The cumulative and the
+    high-water mark chain change_usd ACROSS the change, and the renderer says so. (), the
+    default: every figure exactly as before.
     """
     from ops import prod_state
     if not isinstance(reading, dict):
@@ -380,18 +390,20 @@ def official_pnl(reading: dict | None, switch_from: dt.date | None = None) -> di
         raise Unmeasured(f"{name}: no funded row (equity is 0 on every one of {len(parsed)})")
     f_date, f_eq, _ = parsed[first]
 
-    sessions, disagree, source_change = [], [], None
+    sessions, disagree, moved = [], [], []
+    changed = dict(source_changes)
     for (_pd, peq, _pc), (d, eq, ch_s) in zip(parsed[first:], parsed[first + 1:]):
         if eq <= 0:
             raise Unmeasured(f"{name}: equity {eq} on {d}, after funding on {f_date}")
         ch = _finite(ch_s, f"{name} {d} change_usd")
-        if switch_from is not None and d == switch_from:
-            source_change = {"date": d.isoformat(), "change_usd": ch, "equity_diff_usd": round(eq - peq, 2)}
+        if d in changed:
+            moved.append({"date": d.isoformat(), "source": changed[d], "change_usd": ch,
+                          "equity_diff_usd": round(eq - peq, 2)})
         elif abs(ch - (eq - peq)) >= PNL_TOL_USD:
             disagree.append({"date": d.isoformat(), "change_usd": ch,
                              "equity_diff_usd": round(eq - peq, 2)})
         sessions.append({"date": d.isoformat(), "change_usd": ch, "equity": eq,
-                         "return": None if switch_from is not None and d == switch_from else ch / peq})
+                         "return": None if d in changed else ch / peq})
 
     cum, peak, peak_date, peak_eq = 0.0, 0.0, f_date.isoformat(), f_eq
     for s in sessions:
@@ -406,7 +418,7 @@ def official_pnl(reading: dict | None, switch_from: dt.date | None = None) -> di
         vol = {"annual": None, "n": len(rets),
                "why": f"{len(rets)} daily return(s): a sample sd needs at least 2"}
     last_d, last_eq, _ = parsed[-1]
-    extra = {} if source_change is None else {"source_change": source_change}
+    extra = {} if not source_changes else {"source_changes": moved}
     return {**extra, "source": name,
             "first_funded": {"date": f_date.isoformat(), "equity": f_eq},
             "last": {"date": last_d.isoformat(), "equity": last_eq,
@@ -612,9 +624,9 @@ def pnl(prod_sec: dict) -> dict:
     if not isinstance(files, dict):
         raise Unmeasured(f"PROD's reading of the {v['prod']} carries no P&L files")
     try:
-        sf = switch_from("cef")
-        official = (official_pnl(files.get("eod_equity")) if sf is None
-                    else official_pnl(files.get("eod_equity"), switch_from=sf))
+        sc = source_changes(files)
+        official = (official_pnl(files.get("eod_equity")) if not sc
+                    else official_pnl(files.get("eod_equity"), source_changes=sc))
     except Unmeasured as exc:
         official = {"UNMEASURED": str(exc)}
     return {"reproducer": "python3 -m ops.orient --json   (sections.PNL; rows: "
@@ -660,9 +672,9 @@ def _pnl_other_books(prod_sec: dict, prod_machine: str) -> dict:
                          "table": {"rows": [], "sums": {}, "notes": [], "file_gaps": []}, **extra}
             continue
         try:
-            sf = switch_from(name)
-            official = (official_pnl(files.get("eod_equity")) if sf is None
-                        else official_pnl(files.get("eod_equity"), switch_from=sf))
+            sc = source_changes(files)
+            official = (official_pnl(files.get("eod_equity")) if not sc
+                        else official_pnl(files.get("eod_equity"), source_changes=sc))
         except Unmeasured as exc:
             official = {"UNMEASURED": str(exc)}
         if events:
@@ -1000,21 +1012,23 @@ def _render_pnl(sec: dict) -> None:
            + (f" ({age} trading day(s) ago)" if age is not None else ""))
         _p("", "[U] Alpaca's docs say neither when a day's point is published nor whether "
                "a published one is revised (docs/REFERENCES.md 12an): this is the file as read now")
+        across = ("" if "source_changes" not in o else
+                  " (across the change of source on " + ", ".join(m["date"] for m in o["source_changes"])
+                  + ": change_usd chained over both records)")
         _p("cumulative (official)", f"{_usd(o['cumulative_usd'], True)} over {o['n_sessions']} "
            f"session(s): the {f0['date']} close ({_usd(f0['equity'])}, first funded row) to the "
-           f"{last['date']} close ({_usd(last['equity'])})")
+           f"{last['date']} close ({_usd(last['equity'])})" + across)
         _p("high-water mark (official)", f"{_usd(h['equity'])} at the {h['date']} close; "
            + ("the last close is at it" if abs(o["drawdown_usd"]) < PNL_TOL_USD else
-              f"drawdown from it {_usd(o['drawdown_usd'], True)} ({o['drawdown_frac']:+.2%})"))
+              f"drawdown from it {_usd(o['drawdown_usd'], True)} ({o['drawdown_frac']:+.2%})") + across)
         _p("realised vol (official)",
            f"{vol['annual']:.2%}/yr, n={vol['n']} daily returns (sample sd of change_usd / "
            f"previous EOD equity, x sqrt({TRADING_DAYS_PER_YEAR}))" if vol["annual"] is not None
            else f"UNMEASURED — {vol['why']}")
-        if "source_change" in o:
-            sc = o["source_change"]
-            _p("  source", f"from {sc['date']} the record is the IBKR twin ledger's value at the official "
-                           f"close (this checkout's book settings file sets `broker`; "
-                           f"eod_equity_sources.json on the VM); before it, Alpaca's end-of-day history. "
+        for sc in o.get("source_changes") or ():
+            what = ("the IBKR twin ledger's value at the official close" if sc["source"] == "ibkr_twin_ledger"
+                    else "Alpaca's end-of-day history" if sc["source"] == "alpaca_eod_history" else sc["source"])
+            _p("  source", f"from {sc['date']} the record is {what} (the VM's eod_equity_sources.json). "
                            f"The equity level moved {sc['equity_diff_usd']:+.2f} there and change_usd "
                            f"{sc['change_usd']:+.2f}: the figures use change_usd, and that day's return is "
                            f"left out of the vol")

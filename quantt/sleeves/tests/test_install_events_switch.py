@@ -121,18 +121,20 @@ def _check_broker(tmp_path: Path, broker, *, twin=True) -> subprocess.CompletedP
     if twin:
         (root / "twin").mkdir()
     body = [assignments(), f'STATE_ROOT="{root}"', f'TWIN_STATE="{root}/twin"', f'PROD="{REPO}"',
-            'PY="python3"', f'BOOK_FILE="{book}"', 'TAG="release-test-1"', 'TWIN_LINE=""',
+            'PY="python3"', f'BOOK_FILE="{book}"', 'TAG="release-test-1"', 'TWIN_LINE=""', 'AT_IBKR_EXIT=""',
             'as_quantt() { "$@"; }', function("die"), function("step"), function("check_broker"),
-            "check_broker", 'printf "TWIN_LINE=[%s]\\n" "${TWIN_LINE}"']
+            "check_broker", 'printf "TWIN_LINE=[%s]\\n" "${TWIN_LINE}"',
+            'printf "AT_IBKR_EXIT=[%s]\\n" "${AT_IBKR_EXIT}"']
     return sh("\n".join(body), tmp_path)
 
 
 def test_check_broker_reads_the_key_with_the_runners_parser(tmp_path):
     r = _check_broker(tmp_path / "a", None)
-    assert r.returncode == 0 and "TWIN_LINE=[]" in r.stdout, r.stderr
+    assert r.returncode == 0 and "TWIN_LINE=[]" in r.stdout and "AT_IBKR_EXIT=[]" in r.stdout, r.stderr
     r = _check_broker(tmp_path / "b", {"name": "ibkr", "from": "2026-11-30", "capital_usd": 100000})
     assert r.returncode == 0, r.stderr
     assert "takes exit 7 AT_IBKR as normal" in r.stdout
+    assert "AT_IBKR_EXIT=[ 7]" in r.stdout          # the variable write_units appends, not only the text
     assert f"Environment=QUANTT_TWIN_STATE_DIR={tmp_path / 'b' / 'state_root' / 'twin'}]" in r.stdout
 
 

@@ -1729,7 +1729,10 @@ team lead's go after the order list is shown (CLAUDE.md order-path rule 1).
    its units are then written without `QUANTT_TWIN_STATE_DIR`, as before the switch. A plan.json
    decided for IBKR is never sent from Alpaca (the send refuses it with gate `broker`), so a
    release that lands between a switched decide and its send costs that session at Alpaca, never
-   a double.
+   a double. THE REVERT BARRIER: the Alpaca send also refuses while the book's state shows an open
+   IBKR segment in `eod_equity_sources.json`, whatever the key. The collector closes it on its
+   first data day without the key (after that day's close), so the first Alpaca send is the
+   session after: one session is traded at neither broker. Plan the revert for it.
 4. The core and C4 decide on the Alpaca account as it is: flat after step 7 above, so the first
    session back trades from flat at the band edge (a flat book is never an opening session).
    The events runner's own `ledger.json` is booked only to the session before `from`, and the

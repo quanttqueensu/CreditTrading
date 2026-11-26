@@ -468,6 +468,33 @@ def at_ibkr_since(state: Path) -> dt.date | None:
     return segs[-1]["first"]
 
 
+def revert_barrier(state: Path) -> str | None:
+    """Why an Alpaca SEND must not go for this book, read from its OWN record, or None.
+
+    THE REVERT BARRIER (independent review, 2026-11-26). The Alpaca send of a switched book stands
+    down because its key is set. A release WITHOUT the key reaching a book that still trades at
+    IBKR (a mistaken release, or a revert landed before the twin let the book go) would decide on
+    Alpaca and send there, while the twin also trades it: the book twice, across two brokers
+    (CLAUDE.md order-path rule 2). So both runners' Alpaca sends also refuse while the book's state
+    shows an OPEN ledger segment in eod_equity_sources.json (`at_ibkr_since`), whatever key the
+    running code carries. The collector closes that segment on the first data day it runs without
+    the key (step eod_equity, BACK ON ALPACA), so after a deliberate revert the Alpaca sends resume
+    from the session after that day; the session in between is traded at neither broker (the twin
+    holds a book whose state shows a switch and whose plan has no `broker`: the twin build's half).
+    A sources file that cannot be read refuses too, naming why: an unreadable record is not one
+    that says Alpaca. None, and nothing changes, for every book that never switched (no file)."""
+    try:
+        since = at_ibkr_since(state)
+    except SwitchError as e:
+        return (f"the book's record of where it trades cannot be read ({e}); nothing is sent from "
+                f"Alpaca until it can")
+    if since is None:
+        return None
+    return (f"the book's own record says it trades at IBKR since {since} ({sources_path(state)}: an "
+            f"open ledger segment), whatever this code's book settings say; nothing is sent from "
+            f"Alpaca until the collector closes that segment (docs/RUNBOOK.md 8.16, the revert)")
+
+
 def twin_traded_sessions(state: Path, asof: dt.date) -> list:
     """The sessions on or before `asof` the book traded at IBKR, as the collector recorded them in
     every ledger segment (`traded_sessions`). Raises on a ledger segment without the list."""

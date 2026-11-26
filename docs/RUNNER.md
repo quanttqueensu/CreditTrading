@@ -285,6 +285,15 @@ and the twin records it reads are in `quantt/session/switch.py`.
   day. `DRY_RUN` is unchanged: not "0" is recorded beside it. A plan.json that carries `broker`
   is never sent from Alpaca even after the key is deleted: the normal send refuses it with gate
   `broker` (the revert's first session).
+- **THE REVERT BARRIER** (independent re-review, 2026-11-26; `switch.revert_barrier`). Both
+  runners' Alpaca sends also refuse, with gate `broker`, while the book's OWN state shows an open
+  IBKR segment in `eod_equity_sources.json`, whatever key the running code carries (or when that
+  file cannot be read). A release without the key reaching a switched book therefore decides on
+  Alpaca and sends nothing there, so the book is never traded at both brokers; the twin holds a
+  book whose state shows a switch and whose plan has no `broker` (the twin build's half). The
+  collector closes the segment on its first data day without the key, and the Alpaca sends resume
+  from the session after it: a deliberate revert costs one session, traded at neither broker.
+  No file for a book that never switched: nothing changes (the no-op pins).
 - **ARMING IS UNCHANGED.** A switched book is armed exactly as before: its own send unit's
   `DRY_RUN=0` plus `<state>/AUTO_ARMED` (or the day's `APPROVED`), and no halt naming it
   (`ops/HALT.md`, `ops/HALT_<book>.md`, `<state>/HALT`). The twin build reads those at its send and
@@ -320,13 +329,18 @@ and the twin records it reads are in `quantt/session/switch.py`.
   * the collector's `account_snapshot` writes no account.json or equity.csv row from `from`;
   * `scripts/ops/risk_daily.py`: the day and to-date P&L and `live_sharpe` (the core's kill rule
     a) run inside the newest source (`drawdown.one_source`), labelled; the 17:30 snapshot and the
-    exposure block are UNMEASURED, naming the switch; `traded_sessions` counts the twin-traded
-    sessions;
+    exposure block are UNMEASURED, naming the switch; `traded_sessions` counts scores.csv's traded
+    ROWS as it always has (a re-run duplicate included: 727b5c7's count, pinned) plus the twin's
+    booked sessions no traded row names, and the block says that count spans both brokers while
+    rule (a)'s Sharpe is the newest source only;
   * `scripts/ops/pnl_report.py` reads nothing and writes an UNMEASURED report (exit 0): its
     attribution is the Alpaca account's;
-  * `ops/orient.py` reads the key from this checkout's settings file, prints from which date the
-    record is the twin ledger's, and keeps that day's return out of the vol (its figures run on
-    change_usd, which never spans the two);
+  * `ops/orient.py` reads each change of source from the VM's own `eod_equity_sources.json`
+    (`prod_state.pnl_tails` returns its segments as `eod_sources`, only when the file exists),
+    never from the laptop's checkout; a file the VM cannot read makes the book's official figures
+    UNMEASURED with the reason. It prints from which date the record is whose, keeps that day's
+    return out of the vol, and labels the cumulative and the high-water mark "across the change of
+    source on <date>": they chain change_usd over both records;
   * the site shows a stood-down session as UNMEASURED, not as broker-confirmed empty holdings.
 - **Required of the twin build** (read 2026-11-25 on `ibkr-twin-build`): its verify.json carries
   `session_date`, `started`, `ledger_applied`, `bookings` and `slug_pnl`, and its STARTED
@@ -351,9 +365,8 @@ and the twin records it reads are in `quantt/session/switch.py`.
   `quantt/sleeves/tests/test_install_events_switch.py`). Drop-ins stay refused.
 - **Not built.** The sizing `/spec-change` of step 11 (the equity source is moved here, the
   spec's numbers are not); exposure, attribution and the site's holdings from the twin's ledger
-  (UNMEASURED until then); prod_state's reading of eod_equity_sources.json (orient labels from the
-  checkout); peer session 3f's MOC record reads the core's orders from Alpaca and needs an IBKR
-  read at cut-over.
+  (UNMEASURED until then); peer session 3f's MOC record reads the core's orders from Alpaca and
+  needs an IBKR read at cut-over.
 
 ## As built (2026-11-24): four rulings after the health check (late NAVs, the drawdown read, unnamed corporate actions, the events cap), and the events book's buying-power fit (2026-11-25)
 

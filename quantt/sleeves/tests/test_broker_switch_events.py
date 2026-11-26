@@ -151,3 +151,20 @@ def test_a_plan_decided_for_ibkr_is_never_sent_from_alpaca_after_a_revert(w):
     send = read(w.day / "send.json")
     assert any(r["gate"] == "broker" and "decided for IBKR" in r["detail"] for r in send["refusals"])
     assert w.c.submitted == []
+
+
+def test_an_alpaca_send_refuses_while_the_books_own_record_shows_it_at_ibkr(w):
+    """MAJOR 9 for the events book: the key absent in the running code, the state's record open at
+    IBKR. Refused, nothing sent; once the record is gone the same send goes."""
+    assert do_plan(w) == core.EXIT_PLANNED
+    arm(w)
+    sw.write_sources(w.state, [
+        {"source": sw.SOURCE_TWIN, "label": "t", "first": D, "last": None, "traded_sessions": []}],
+        note="fixture")
+    assert do_send(w) == core.EXIT_REFUSED
+    send = read(w.day / "send.json")
+    assert any(r["gate"] == "broker" and "trades at IBKR since 2026-11-16" in r["detail"]
+               for r in send["refusals"])
+    assert w.c.submitted == [] and not (w.day / "STARTED").exists()
+    sw.sources_path(w.state).unlink()
+    assert do_send(w) == core.EXIT_SENT and w.c.submitted

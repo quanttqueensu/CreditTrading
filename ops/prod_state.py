@@ -302,6 +302,14 @@ def pnl_tails(state_dir, files):
     A row whose field count differs from the header's is an error naming its
     line, not a skipped row: scores.csv is appended in place, and a half-written
     last line read mid-append must not become a silently shorter series.
+
+    A BOOK THAT TRADES AT IBKR (quantt/session/switch.py, contract B9): when the
+    state dir holds eod_equity_sources.json, the dated change of source the
+    collector writes beside eod_equity.csv, its segments come back too, as
+    eod_sources: {'segments': [[source, first, last or None], ...]}, or an error.
+    For a book that never switched the file is absent and the reply is exactly
+    what it was (no such key), so orient labels the record from the VM, never
+    from the laptop's checkout.
     '''
     import collections
     import csv
@@ -341,6 +349,17 @@ def pnl_tails(state_dir, files):
             out[key] = {'error': name + ': ' + type(e).__name__ + ': ' + str(e)}
             continue
         out[key] = {'rows': list(tail), 'n_rows': n, 'file': name}
+    src = os.path.join(state_dir, 'eod_equity_sources.json')
+    if os.path.exists(src):
+        import json
+        try:
+            with open(src, encoding='utf-8') as fh:
+                segs = json.load(fh)['segments']
+            out['eod_sources'] = {'segments': [[str(s['source']), str(s['first']),
+                                                None if s.get('last') is None else str(s['last'])]
+                                               for s in segs]}
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            out['eod_sources'] = {'error': 'eod_equity_sources.json: ' + type(e).__name__ + ': ' + str(e)}
     return out
 
 
@@ -369,6 +388,20 @@ def pnl_readings(raw, where: str, files: dict = PNL_FILES) -> dict:
                              "n_rows": r["n_rows"], "where": where})
         else:
             out[key] = _unm(f"{where}/{name}: the reply's rows are not {len(cols)} strings each")
+    # A BOOK THAT TRADES AT IBKR (pnl_tails): only when the VM sent it, so a book that never
+    # switched reads exactly as before.
+    r = raw.get("eod_sources")
+    if r is not None:
+        segs = r.get("segments") if isinstance(r, dict) else None
+        if isinstance(segs, list) and segs and all(
+                isinstance(x, list) and len(x) == 3 and all(isinstance(c, str) for c in x[:2])
+                and (x[2] is None or isinstance(x[2], str)) for x in segs):
+            out["eod_sources"] = _val({"file": "eod_equity_sources.json", "segments": segs, "where": where})
+        elif isinstance(r, dict) and "error" in r:
+            out["eod_sources"] = _unm(f"{where}/{scrub(str(r['error']))}")
+        else:
+            out["eod_sources"] = _unm(f"{where}/eod_equity_sources.json: the reply's segments are not "
+                                      f"[source, first, last] each")
     return out
 
 

@@ -507,3 +507,64 @@ def test_verify_main_writes_the_stand_down_line_and_runs_no_alpaca_score_hook(tm
     assert rj["broker"]["twin_verify"] == str(twin / D.isoformat() / "verify.json")
     assert hooks == [] and "hooks: not run, the session is at IBKR" in capsys.readouterr().out
     assert not (state / "scores.csv").exists()
+
+
+# ------------------------------------------------------------------ the revert barrier (MAJOR 9)
+
+def _open_ledger_segment(state: Path, start=D):
+    sw.write_sources(state, [
+        {"source": sw.SOURCE_ALPACA, "label": "a", "first": dt.date(2026, 9, 1), "last": start - dt.timedelta(days=1)},
+        {"source": sw.SOURCE_TWIN, "label": "t", "first": start, "last": None, "traded_sessions": []}],
+        note="fixture")
+
+
+@pytest.mark.parametrize("name", ["cef", "c4"])
+def test_an_alpaca_send_refuses_while_the_books_own_record_shows_it_at_ibkr(tmp_path, name):
+    """A release WITHOUT the key reaches a book whose state still shows an open IBKR segment: the
+    decide runs on Alpaca, and the Alpaca send must not go beside the twin's (independent
+    re-review, 2026-11-26). Without the segment the same send goes, so the barrier is what stops it."""
+    book = rn.Book(name, name, Path("unused.json"), Path("unused_book.json"))
+    results = {}
+    for case in ("open_segment", "no_record", "unreadable"):
+        root = tmp_path / case
+        st = root / name
+        st.mkdir(parents=True)
+        # a filled order of the book's own spends C4's first-session gate (not under test here)
+        closed = [{"client_order_id": f"{name}-20260925-AAA-0", "symbol": "AAA", "filled_qty": "10",
+                   "submitted_at": "2026-09-25T19:52:00Z"}]
+        c, deps, _, _, out = make(root, env={"QUANTT_STATE_DIR": str(st)}, execution=LATE,
+                                  positions={"AAA": 10}, closed=closed)
+        assert deps.broker is None                                     # the running code has no key
+        assert rn.run_session(book, SPEC, deps) == rn.EXIT_PLANNED, text(out)
+        (st / "AUTO_ARMED").touch()
+        if case == "open_segment":
+            _open_ledger_segment(st)
+        elif case == "unreadable":
+            sw.sources_path(st).write_text("{not json")
+        c2 = FakeClient(st, positions={"AAA": 10}, closed=closed, clock_ts=SEND_UTC.astimezone(ET))
+        c2, deps2, _, _, out2 = make(root, env={"QUANTT_STATE_DIR": str(st)}, client=c2, execution=LATE,
+                                     now_utc=SEND_UTC)
+        code = rn.run_session(book, SPEC, deps2)
+        results[case] = (code, c2.submits(), (st / D.isoformat() / "STARTED").exists())
+        if case != "no_record":
+            send = json.loads((st / D.isoformat() / "send.json").read_text())
+            why = [r["detail"] for r in send["refusals"] if r["gate"] == "broker"]
+            assert why and ("trades at IBKR since 2026-09-29" in why[0] if case == "open_segment"
+                            else "cannot be read" in why[0]), why
+    assert results["open_segment"][0] == results["unreadable"][0] == rn.EXIT_REFUSED
+    assert results["open_segment"][1:] == results["unreadable"][1:] == ([], False)
+    assert results["no_record"][0] == rn.EXIT_SENT and results["no_record"][1]
+
+
+def test_default_deps_never_resolves_the_twin_dir(monkeypatch, tmp_path):
+    """MINOR 5: the real `default_deps`, the key set, no QUANTT_TWIN_STATE_DIR: it builds the deps
+    and leaves the twin's directory to run_session, which resolves it only from `from` on.
+    Moving the resolution back into default_deps fails here."""
+    from quantt.broker import alpaca as al
+    monkeypatch.setattr(al.AlpacaClient, "from_environment", staticmethod(lambda name: "a client"))
+    monkeypatch.setattr(rn, "broker_for", lambda book: sw.Setting("ibkr", D, None))
+    book = rn.BOOKS["cef"]
+    env = {"QUANTT_ENV_FILE": str(tmp_path / "k.env"), "QUANTT_STATE_DIR": str(tmp_path)}
+    deps = rn.default_deps(book, rn.load_spec(book.spec_path), env)
+    assert deps.broker == sw.Setting("ibkr", D, None) and deps.twin_state is None
+    assert sw.TWIN_STATE_ENV not in deps.env
