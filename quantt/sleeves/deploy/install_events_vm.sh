@@ -98,6 +98,7 @@ PROD="${RUN_HOME}/prod/quantt-alpaca"          # = quantt/deploy/install_vm.py L
 PY="${RUN_HOME}/venv/bin/python"               # = Layout.venv_python
 STATE_ROOT="${RUN_HOME}/quantt_state"
 STATE="${STATE_ROOT}/events"
+TWIN_STATE="${STATE_ROOT}/twin"                 # = quantt/deploy/install_vm.py TWIN_STATE_DIR_NAME
 LOGS="${STATE}/logs"
 RUN_NAME="quantt-events"
 RUN_DIR="/run/${RUN_NAME}"
@@ -120,6 +121,7 @@ EOD_FROM=""
 KEEP_STATE=0
 TAG=""
 SLUGS=""
+TWIN_LINE=""
 
 die() { echo "REFUSED: $*" >&2; exit 2; }
 step() { echo "== $*"; }
@@ -267,6 +269,37 @@ print(eod_from_from_env("events", {EOD_FROM_ENV: sys.argv[1]}))
   echo "   ${EOD_FROM} (QUANTT_EOD_FROM in quantt-events-collect.service)"
 }
 
+check_broker() {
+  # THE SWITCH TO IBKR (contract B9; quantt/session/switch.py; docs/RUNBOOK.md 8.16). A book file
+  # at the tag that carries `broker` trades at IBKR from its `from` session, and its plan, verify
+  # and collect read the twin's state directory from QUANTT_TWIN_STATE_DIR, which has no default.
+  # ONLY then do those three units get the line, after their last Environment= line; the send,
+  # the timers and the key service never do. With the key absent every unit is written exactly
+  # as before. The key is checked by the runner's own parser at the tag, which also refuses a
+  # `from` that is not an NYSE trading session (ops/schedule/nyse_calendar.py); a tag older than
+  # the parser cannot carry the key (read_slugs refuses an unknown key there).
+  step "the book's broker at ${TAG}"
+  from="$(cd "${PROD}" && as_quantt "${PY}" -B -c '
+import json, sys
+from pathlib import Path
+doc = json.loads(Path(sys.argv[1]).read_text())
+if "broker" not in doc:
+    print("")
+    raise SystemExit(0)
+from quantt.session import switch as sw
+print(sw.parse(doc, book="events", where=sys.argv[1]).start.isoformat())
+' "${BOOK_FILE}")" || die "the runner at ${TAG} refuses the broker block in ${BOOK_FILE}"
+  if [ -z "${from}" ]; then
+    TWIN_LINE=""
+    echo "   none: the book trades at Alpaca"
+    return 0
+  fi
+  [ -d "${TWIN_STATE}" ] || die "${BOOK_FILE} at ${TAG} switches the book to IBKR from ${from}, and the twin's state directory ${TWIN_STATE} does not exist: install the twin first (docs/RUNBOOK.md 8.16)"
+  TWIN_LINE="
+Environment=QUANTT_TWIN_STATE_DIR=${TWIN_STATE}"
+  echo "   IBKR from ${from}: the plan, verify and collect units get QUANTT_TWIN_STATE_DIR=${TWIN_STATE}"
+}
+
 check_state() {
   step "events state directory"
   if [ -e "${STATE}/ledger.json" ] && [ "${KEEP_STATE}" -ne 1 ]; then
@@ -342,6 +375,9 @@ unit_file() {
 
 job_service() {
   # $1 = phase (plan|send|verify), $2 = exit codes that are a normal outcome
+  # QUANTT_TWIN_STATE_DIR for the plan and verify of a switched book only (check_broker).
+  tw=""
+  case "$1" in plan|verify) tw="${TWIN_LINE:-}" ;; esac
   unit_file "quantt-events-$1.service" <<UNIT
 # quantt-events-$1.service : the events book's $1 phase (PAPER ONLY), release ${TAG}.
 # WRITTEN by quantt/sleeves/deploy/install_events_vm.sh; re-run it rather than hand-editing
@@ -364,7 +400,7 @@ Environment=QUANTT_STATE_DIR=${STATE}
 Environment=QUANTT_ENV_FILE=${ENV_FILE}
 Environment=QUANTT_SLEEVES_DECISIONS_DIR=${SHADOW_STATE}
 Environment=PATH=${UNIT_PATH_ENV}
-Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONUNBUFFERED=1${tw}
 ExecStart=${PY} -B -m quantt.sleeves $1
 ReadOnlyPaths=${PROD}
 $2
@@ -396,7 +432,7 @@ Environment=QUANTT_STATE_DIR=${STATE}
 Environment=QUANTT_ENV_FILE=${ENV_FILE}
 Environment=QUANTT_EOD_FROM=${EOD_FROM}
 Environment=PATH=${UNIT_PATH_ENV}
-Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONUNBUFFERED=1${TWIN_LINE:-}
 ExecStart=${PY} -B -m quantt.collect --book events
 ReadOnlyPaths=${PROD}
 StandardOutput=append:${LOGS}/collect.out.log
@@ -656,6 +692,7 @@ main() {
   check_release
   check_eod_from
   read_slugs
+  check_broker
   check_state
   grant_acl
   verify_access

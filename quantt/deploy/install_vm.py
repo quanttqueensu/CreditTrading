@@ -464,6 +464,79 @@ C4_VM = VmBook(
 VM_BOOKS = {b.name: b for b in (CORE_VM, C4_VM)}
 EOD_FROM_ENV = "QUANTT_EOD_FROM"         # quantt/collect/collect.py EOD_FROM_ENV
 
+# -- THE SWITCH TO IBKR (contract B9; quantt/session/switch.py; docs/RUNBOOK.md 8.16)
+#
+# A book whose book json AT THE TAG carries `broker` trades at IBKR from its `from` session: its
+# decide sizes from the IBKR twin's ledger, its verify points at the twin's record and its
+# collector writes the twin's ledger value. All three read the twin's state directory from
+# QUANTT_TWIN_STATE_DIR, which has no default. So, ONLY for such a book, every job unit (session,
+# verify, collect) gets one more line, `Environment=QUANTT_TWIN_STATE_DIR=<state root>/twin`,
+# after its last Environment= line (Environment order is pinned). The templates are not changed:
+# the line is added to the rendered text, so with the key absent every unit file is the one this
+# installer wrote before, byte for byte (tests/test_install_vm_switch.py proves it against
+# 727b5c7's installer). The timers and the key service never get it. Drop-ins stay refused.
+#   checked   the tag's book json is read with `git show`, never from the working tree. `broker`
+#             must be an object with name "ibkr" and `from` an ISO date that is an NYSE trading
+#             session by ops/schedule/nyse_calendar.py, the repository's rule-based calendar,
+#             which the runner already cross-checks against Alpaca's (quantt/session/run.py
+#             asof_for); the installer holds no Alpaca calendar (no key, no network at
+#             planning). A `from` in the past is NOT refused (team lead's process: the switch is
+#             released after its date is chosen). Every other rule of the key is the runner's own
+#             parser's (switch.parse), which this module may not import (its AST test keeps
+#             quantt.session out); a key the runner refuses FAILs every run of the book, naming it.
+#   the dir   must exist: the twin's own installer makes it. Without it every run of a switched
+#             book would FAIL, so the install refuses first.
+TWIN_STATE_ENV = "QUANTT_TWIN_STATE_DIR"        # quantt/session/switch.py TWIN_STATE_ENV (pinned)
+TWIN_STATE_DIR_NAME = "twin"                    # quantt/session/switch.py TWIN_STATE_DIR_NAME (pinned)
+BROKER_KEY, BROKER_NAMES = "broker", ("ibkr",)  # quantt/session/switch.py KEY, NAMES (pinned)
+BOOK_JSON = {BOOK: "ops/books/cef_discount_book.json",      # quantt/session/run.py BOOKS (pinned)
+             C4_BOOK: "ops/books/c4_families_book.json"}
+
+
+def broker_from_at_tag(text: str, rel: str) -> dt.date | None:
+    """The `from` session of the book json's `broker` block (`text`, the file at the tag), or
+    None when the block is absent. Refuses, naming the file, a block that is not an object, a
+    name other than "ibkr", a `from` that is not an ISO date, or one that is not an NYSE trading
+    session (THE SWITCH TO IBKR, above). A file that does not name the key at all is not parsed,
+    exactly as before the switch."""
+    if f'"{BROKER_KEY}"' not in text:
+        return None
+    try:
+        doc = json.loads(text)
+    except ValueError as e:
+        raise InstallRefused(f"{rel} at the tag names {BROKER_KEY!r} and is not JSON ({e})") from None
+    if not isinstance(doc, dict) or BROKER_KEY not in doc:
+        return None
+    b = doc[BROKER_KEY]
+    if not isinstance(b, dict) or b.get("name") not in BROKER_NAMES:
+        raise InstallRefused(f"{rel}: {BROKER_KEY} is {b!r}; it must be an object whose name is one of "
+                             f"{list(BROKER_NAMES)} (absent = Alpaca: delete the key)")
+    raw = b.get("from")
+    try:
+        d = dt.date.fromisoformat(raw) if isinstance(raw, str) else None
+    except ValueError:
+        d = None
+    if d is None or d.isoformat() != raw:
+        raise InstallRefused(f"{rel}: {BROKER_KEY}.from is {raw!r}, not an ISO date YYYY-MM-DD")
+    from ops.schedule.nyse_calendar import is_trading_day
+    if not is_trading_day(d):
+        raise InstallRefused(f"{rel}: {BROKER_KEY}.from {d} is not an NYSE trading session "
+                             f"(ops/schedule/nyse_calendar.py): the first session at IBKR must be one")
+    return d
+
+
+def with_twin_env(text: str, name: str, value: str) -> str:
+    """`text` with `Environment=QUANTT_TWIN_STATE_DIR=<value>` after its last Environment= line."""
+    if not SAFE_VALUE_RE.match(value):
+        raise InstallRefused(f"{name}: {TWIN_STATE_ENV} value {value!r} has characters a unit file "
+                             f"would misread")
+    lines = text.split("\n")
+    at = [i for i, ln in enumerate(lines) if ln.startswith("Environment=")]
+    if not at:
+        raise InstallRefused(f"{name}: no Environment= line to add {TWIN_STATE_ENV} after")
+    lines.insert(at[-1] + 1, f"Environment={TWIN_STATE_ENV}={value}")
+    return "\n".join(lines)
+
 
 # -- the report-only units (team lead 2026-11-08: the nightly check is owned by a VM timer)
 #
@@ -1612,6 +1685,16 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
     if missing:
         raise InstallRefused(f"tag {tag} lacks files the VM units need: {', '.join(missing)}")
     _refuse_if_venv_is_stale(git, commit, tag, layout)
+    # THE SWITCH TO IBKR (above): None for a book json without `broker`, and nothing below changes.
+    twin_from = broker_from_at_tag(git("show", f"{commit}:{BOOK_JSON[vb.name]}"), BOOK_JSON[vb.name])
+    twin_dir = layout.state_root / TWIN_STATE_DIR_NAME
+    if twin_from is not None:
+        if not twin_dir.is_dir():
+            raise InstallRefused(f"{BOOK_JSON[vb.name]} at {tag} switches {vb.name} to IBKR from "
+                                 f"{twin_from}, and the twin's state directory {twin_dir} does not "
+                                 f"exist: install the twin first (docs/RUNBOOK.md 8.16)")
+        notes.append(f"{vb.name} trades at IBKR from {twin_from} ({BOOK_JSON[vb.name]} {BROKER_KEY}): "
+                     f"its session, verify and collect units get {TWIN_STATE_ENV}={twin_dir}")
 
     dry_run = "0" if armed else "1"
     env = ip.expected_env(dry_run, layout, vb.env_file, python)
@@ -1624,6 +1707,8 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
     for vj in vb.jobs:
         job_env[vj.service] = (dict(env, **{EOD_FROM_ENV: eod.isoformat()})
                                if eod is not None and vj.job.log_stem == "collect" else env)
+        if twin_from is not None:          # THE SWITCH TO IBKR: last, after QUANTT_EOD_FROM
+            job_env[vj.service] = dict(job_env[vj.service], **{TWIN_STATE_ENV: str(twin_dir)})
     if eod is not None:
         values["EOD_FROM"] = eod.isoformat()
         notes.append(f"{vb.name}'s paper account first funded {eod} (--eod-from, the team "
@@ -1640,6 +1725,8 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
         assert unit_file.startswith(UNIT_PREFIX), unit_file
         tmpl = git("show", f"{commit}:{template_path(unit_file)}")
         text = render(tmpl, values, unit_file)
+        if twin_from is not None and unit_file in job_env:   # THE SWITCH TO IBKR: job units only
+            text = with_twin_env(text, unit_file, str(twin_dir))
         check_unit(text, unit_file, expected[unit_file])
         rendered[unit_file] = text
     # systemd's own parser on every calendar expression: a line this module

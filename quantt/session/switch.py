@@ -147,6 +147,13 @@ def parse(doc: dict, *, book: str, where) -> Setting | None:
         raise SwitchError(f"{where}: {KEY}.from is missing: the first session at IBKR has no "
                           "default (the P&L of record must say when its source changed)")
     start = _date(b["from"], f"{where}: {KEY}.from")
+    # The first session at IBKR must be a session (the installers refuse the same; RUNBOOK 8.16).
+    # ops/schedule/nyse_calendar.py, the rule-based calendar the runner's asof_for already checks
+    # against Alpaca's.
+    from ops.schedule.nyse_calendar import is_trading_day
+    if not is_trading_day(start):
+        raise SwitchError(f"{where}: {KEY}.from {start} is not an NYSE trading session "
+                          "(ops/schedule/nyse_calendar.py): the first session at IBKR must be one")
     cap = b.get("capital_usd")
     if book == "events":
         if cap is None:

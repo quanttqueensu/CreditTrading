@@ -1665,11 +1665,8 @@ team lead's go after the order list is shown (CLAUDE.md order-path rule 1).
 
 1. The twin build is released and armed, and the book has had at least one clean side-by-side
    session on which the team lead has ruled (§2 of that note).
-2. The book's decide, verify and collect units carry `QUANTT_TWIN_STATE_DIR` (the twin's state
-   directory, named `twin`, e.g. `<state root>/twin`). **Not built yet:** neither
-   `quantt/deploy/install_vm.py` nor `quantt/sleeves/deploy/install_events_vm.sh` writes it, and
-   both refuse drop-ins. Until one does, a switched book's decide, verify and collector FAIL naming
-   the variable, and nothing trades from either broker for it.
+2. The twin's state directory exists: `/home/quantt/quantt_state/twin`, made by the twin's own
+   installer. The book's installer refuses a switched book without it (step 3 below).
 3. The twin's verify writes `slug_pnl` on every session, traded or not (docs/RUNNER.md, "Required
    of the twin build"); otherwise a session the twin did not trade is a gap in the P&L of record.
 
@@ -1679,26 +1676,39 @@ team lead's go after the order list is shown (CLAUDE.md order-path rule 1).
    `eod_equity.csv` (the collector refuses a `from` on or before a row Alpaca has already
    written). A Monday, with the release at the weekend, keeps every decide, send and EOD row of
    one session on one broker.
-2. Add the key to the book's settings file, through `/spec-change` (a new key; its absence is
-   proved a no-op by `quantt/session/tests/test_broker_switch_noop.py`):
+2. Commit the key in the book's settings file, through `/spec-change` (a new key; its absence is
+   proved a no-op by `quantt/session/tests/test_broker_switch_noop.py`), with its evidence entry:
    ```json
    "broker": {"name": "ibkr", "from": "YYYY-MM-DD",
               "_note": "Team lead YYYY-MM-DD: ... REVERT: delete this key (RUNBOOK 8.16)."}
    ```
-   For `ops/sleeves/events_sleeves.json` add `"capital_usd"`, the figure the team lead states (no
-   default; the core's and C4's come from their frozen spec, and the key refuses one there).
-   Release check, then the release (the team lead's).
-3. After the first switched decide, read `<state>/<from>/plan.json`: `broker` names the book's
+   `from` must be an NYSE trading session (`ops/schedule/nyse_calendar.py`); the runner and both
+   installers refuse any other date. For `ops/sleeves/events_sleeves.json` add `"capital_usd"`, the
+   figure the team lead states (no default; the core's and C4's come from their frozen spec, and
+   the key refuses one there).
+3. Release check, then the release (merge, tag) and the install from that tag, on the team lead's
+   go (CLAUDE.md order-path rule 1). The core and C4: `quantt/deploy/install_vm.py` as §8.3 and
+   §8.9 (the core first, then `--book c4` at the same tag). The events book:
+   `quantt/sleeves/deploy/install_events_vm.sh`. Each installer reads the book's settings file AT
+   THE TAG and, only for a book that sets `broker`, writes
+   `Environment=QUANTT_TWIN_STATE_DIR=/home/quantt/quantt_state/twin` into that book's decide
+   (core and C4 `session`; events `plan`), `verify` and `collect` units, after their last
+   Environment= line; the events send, the timers and the key services never get it, and every
+   other book's units stay byte for byte as they were. The dry run's notes say so ("<book> trades
+   at IBKR from <from>"); check them before `--apply`. Drop-ins stay refused. Units are installed
+   `DRY_RUN=1`; arming is a separate go. Read back
+   `systemctl show -p Environment quantt-<book>-session.service` (events: `-plan`).
+4. After the first switched decide, read `<state>/<from>/plan.json`: `broker` names the book's
    slug(s), the capital, the ledger P&L, and `ledger_booked_through` the twin's record for the
    as-of; `targets[*].current` are the ledger's shares. The twin then sends the book's targets.
-4. At the Alpaca send window, `<state>/<from>/send.json` reads `REFUSED` with gate `broker` and no
+5. At the Alpaca send window, `<state>/<from>/send.json` reads `REFUSED` with gate `broker` and no
    STARTED exists; at 17:30 (core, C4) or 17:35 (events) verify's line reads
    `<from> PASS <book> AT IBKR: ...` with the twin's record's path.
-5. After the twin's 17:45 verify, the collector's next slot writes the `<from>` row of
+6. After the twin's 17:45 verify, the collector's next slot writes the `<from>` row of
    `eod_equity.csv` (capital plus ledger P&L at the official close), writes
    `eod_equity_sources.json` and logs `DATA SOURCE_CHANGE` in data.log. orient names `<from>` as a
    change_usd/equity disagreement: the equity level changes there, the daily P&L does not.
-6. Disarm the book's Alpaca send (the team lead's go; it refuses anyway), then flatten the book's
+7. Disarm the book's Alpaca send (the team lead's go; it refuses anyway), then flatten the book's
    Alpaca account on a go, with the order list shown first. Not before `from`: until then the
    Alpaca account is still the record.
 
@@ -1708,10 +1718,12 @@ team lead's go after the order list is shown (CLAUDE.md order-path rule 1).
    brokers from the first session back.
 2. Choose the first session back on Alpaca, and land the release before its decide and after the
    last IBKR session's row is in `eod_equity.csv` (a weekend is simplest).
-3. Delete the `broker` key. A plan.json decided for IBKR is never sent from Alpaca (the send
-   refuses it with gate `broker`), so a release that lands between a switched decide and its send
-   costs that session at Alpaca, never a double.
-4. The core and C4 decide on the Alpaca account as it is: flat after step 6 above, so the first
+3. Delete the `broker` key, release, and re-install the book from that tag on the team lead's go:
+   its units are then written without `QUANTT_TWIN_STATE_DIR`, as before the switch. A plan.json
+   decided for IBKR is never sent from Alpaca (the send refuses it with gate `broker`), so a
+   release that lands between a switched decide and its send costs that session at Alpaca, never
+   a double.
+4. The core and C4 decide on the Alpaca account as it is: flat after step 7 above, so the first
    session back trades from flat at the band edge (a flat book is never an opening session).
    The events runner's own `ledger.json` is booked only to the session before `from`, and the
    switched sessions' plans are not booked in it, so its PLAN refuses ("VERIFY has not booked ...")

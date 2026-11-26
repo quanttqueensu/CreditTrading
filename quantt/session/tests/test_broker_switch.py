@@ -114,6 +114,7 @@ def test_the_setting_absent_is_none_and_every_bad_value_raises_naming_it():
            ({"broker": {"name": "alpaca", "from": "2026-11-30"}}, "cef", "only value built"),
            ({"broker": {"name": "ibkr"}}, "cef", "from is missing"),
            ({"broker": {"name": "ibkr", "from": "30/11/2026"}}, "cef", "not an ISO date"),
+           ({"broker": {"name": "ibkr", "from": "2026-11-28"}}, "cef", "not an NYSE trading session"),
            ({"broker": {"name": "ibkr", "from": "2026-11-30", "colour": 1}}, "cef", "unknown key"),
            ({"broker": {"name": "ibkr", "from": "2026-11-30", "capital_usd": 1}}, "c4",
             "frozen spec"),

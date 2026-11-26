@@ -310,8 +310,16 @@ and the twin records it reads are in `quantt/session/switch.py`.
   test_broker_switch_noop.py`, pins made on `git archive 727b5c7`). The switched behaviour is
   tested in `test_broker_switch.py`, `quantt/sleeves/tests/test_broker_switch_events.py` and
   `quantt/collect/tests/test_collect_switch.py`, each failing on the old runners.
-- **Not built.** The installers do not yet write `QUANTT_TWIN_STATE_DIR` into the decide, verify
-  and collect units (a switched book FAILs naming it until they do); the sizing `/spec-change` of
+- **The installers** (2026-11-26). `quantt/deploy/install_vm.py` (core, C4) and
+  `quantt/sleeves/deploy/install_events_vm.sh` read the book's settings file at the tag and, only
+  when it sets `broker`, write `Environment=QUANTT_TWIN_STATE_DIR=/home/quantt/quantt_state/twin`
+  into its decide (`session`; events `plan`), `verify` and `collect` units, after the last
+  Environment= line. They refuse a `from` that is not an NYSE trading session (the repository's
+  `ops/schedule/nyse_calendar.py`; the installers hold no Alpaca calendar, and the runner's
+  `switch.parse` applies the same rule) and a missing twin directory. With the key absent every
+  unit is 727b5c7's installer's, byte for byte (`quantt/deploy/tests/test_install_vm_switch.py`,
+  `quantt/sleeves/tests/test_install_events_switch.py`). Drop-ins stay refused.
+- **Not built.** The sizing `/spec-change` of
   step 11 (the equity source is moved here, the spec's numbers are not); orient's and prod_state's
   source label for a switched book (their figures run on change_usd); peer session 3f's MOC record
   reads the core's orders from Alpaca and needs an IBKR read at cut-over.
