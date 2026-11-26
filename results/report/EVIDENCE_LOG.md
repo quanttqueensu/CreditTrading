@@ -6279,7 +6279,7 @@ that adds it does not exist when it is written.
 - era: ALPACA
 - date: 2026-11-26
 - figures:
-  - the rulings, by question prompt on 2026-11-26, as `docs/SYSTEM.md` §5 quotes them: "Yes, auto-arm from Friday" (shown the dry run of 2026-11-25's plans: 201 MOC orders, est. $446,569); "Keep side by side until I rule"; the release "sunday 4pm"; "Yes, restore as armed now"; "Stay armed; it refuses itself"; events capital "$170,500 (sum of its sleeves)"; the Alpaca log fix "Yes, in Sunday's release" [S]
+  - the rulings, by question prompt on 2026-11-26, as `docs/SYSTEM.md` §5 quotes them: "Yes, auto-arm from Friday" (shown the dry run of 2026-11-25's plans: 201 MOC orders, est. $446,569); "Keep side by side until I rule"; the release "sunday 4pm"; "Yes, restore as armed now"; "Stay armed; it refuses itself"; events capital "$170,500 (sum of its sleeves)"; the Alpaca log fix "Yes, in Sunday's release"; the shadow runner's logs and the installer's root writes through quantt-owned paths, both "Yes, in Sunday's release" [S]
 - source: `docs/SYSTEM.md` @ `4a069fc` (§5, before the block this commit adds); `docs/SYSTEM.md` §5 "arming the IBKR twin, the switch, and the weekend release" (in the commit that carries this entry)
 - supports: §5
 - status: supersedes, for the switch, E-2026-11-25-64's "1 clean session" (narrowed: the team lead rules)

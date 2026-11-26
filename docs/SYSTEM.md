@@ -1135,6 +1135,8 @@ Asked in the team lead's session, through question prompts, after release-202611
 | After Sunday's installs, which by design rewrite the events and twin send units to `DRY_RUN=1` | **"Yes, restore as armed now."** The installing agent restores both sends to `DRY_RUN=0` (their AUTO_ARMED files kept), reads every book's arming back and reports, without asking again |
 | The twin's arming if its first armed session ends in verify FAIL, with nobody watching | **"Stay armed; it refuses itself."** The twin refuses every later send while a session is unbooked or its ledger disagrees with IBKR |
 | The events book's capital once it switches | **$170,500**, the sum of its eight sleeves' capitals, stated in its `broker` block (`docs/RUNBOOK.md` §8.16) |
+| The shadow runner's logs, the same pattern (`/home/quantt-shadow/logs`), found by the log fix's build | **"Yes, in Sunday's release."** Moved to a root-owned directory; it ships with Sunday's push of the `shadow` branch |
+| The Alpaca installer's root-run steps that set owner and mode, and append a seed log, inside quantt-owned state folders through any symlink planted there | **"Yes, in Sunday's release."** No root write, chown or chmod through a quantt-owned path; a symlinked state path is refused |
 | The Alpaca units' logs, written by root into directories the trading user owns (found by the twin build's audit, older than it: `results/ops/IBKR_PAPER_MOVE_2026-11-25.md` N8) | **"Yes, in Sunday's release."** Moved to a root-owned directory, as the twin's are, with a no-op proof for everything else |
 
 ## 6. Governance — where each rule lives
