@@ -38,7 +38,11 @@ every 30 min  python3 -m quantt.session run --book cef --scheduled
                         NAV(D-1) is checked against CEFConnect's D: stale copy -> replaced,
                         genuine repeat -> kept, unverified -> the decide is deferred to the
                         morning; from the final check the name keeps its shares.
-                        "As built (2026-10-13)" below. With data.missing_nav = hold
+                        "As built (2026-10-13)" below. Under `wait` (both books since
+                        2026-11-24) a repeat defers the decide on the evening slots, and
+                        from 06:00 (the first morning slot) the decide goes ahead on the
+                        panel as it is: no replacement, no hold, and no CEFConnect read,
+                        so trigger 2 is off. "As built (2026-11-24)". With data.missing_nav = hold
                         (dark), a name whose NAV is not dated the as-of date is held
                         the same way from the final check. "As built (2026-10-29)".
           2. read       Alpaca account (equity), positions, closed orders, assets
@@ -46,7 +50,10 @@ every 30 min  python3 -m quantt.session run --book cef --scheduled
                         is the only mode built: record only). The drawdown from the
                         high-water mark of <state>/eod_equity.csv against the frozen
                         spec's risk.halve_drawdown / risk.kill_drawdown, recorded in
-                        plan.json and the log. "As built (2026-10-19)" below. Under
+                        plan.json and the log. "As built (2026-10-19)" below. With
+                        risk.drawdown_read = freshest (both books since 2026-11-24) it
+                        reads the as-of's own row, else the session before, labelled
+                        one session stale. "As built (2026-11-24)". Under
                         CEF trial 55's key (dark) K0 makes its own reading of the same
                         check through the session before the as-of (the team lead's
                         ruling of 2026-11-03): only OK lets a reduced book be built.
@@ -81,8 +88,8 @@ every 30 min  python3 -m quantt.session run --book cef --scheduled
 | `quantt/session/decide.py` | Pure function: sleeve targets + holdings + equity + last closes → order list. Whole shares, netting, flip split, shortability. | Touches the network. |
 | `quantt/session/gate.py` | Pure checks → a list of refusals. | Transmits. |
 | `quantt/session/run.py` (+ `__main__.py`) | Orchestration of the session above; the only caller of `submit_order`. | Transmits when any gate refuses. |
-| `quantt/session/nav_gate.py` | The stale-NAV gate (step 1b): finds each NAV(D) equal to the previous NAV or to CEFConnect's NAV(D-1), reads CEFConnect, replaces stale copies in the NAV panel through the logged fallback, defers or holds the unverified, records every check. | Transmits. Decides a target. |
-| `quantt/session/drawdown.py` | The drawdown check (step 2b): reads `<state>/eod_equity.csv` by header, the frozen spec's two drawdown lines (units-checked), and records the status and what an acting mode would do. Also CEF trial 55's K0-K3 report lines (`thin_stop_record`). Under that trial's key run.py's K0 makes its own reading of the check, through the session before the as-of (`read_through`; the team lead's ruling of 2026-11-03), and it only restricts. | Transmits. Changes an order. Falls back to `equity.csv`. |
+| `quantt/session/nav_gate.py` | The stale-NAV gate (step 1b): finds each NAV(D) equal to the previous NAV or to CEFConnect's NAV(D-1), reads CEFConnect, replaces stale copies in the NAV panel through the logged fallback, defers or holds the unverified, records every check. Under `wait` (2026-11-24) it reads no CEFConnect, defers on a repeat through the evening slots and, from the 06:00 cutoff, lets the decide go ahead as is. | Transmits. Decides a target. Writes the panel or holds a name under `wait`. |
+| `quantt/session/drawdown.py` | The drawdown check (step 2b): reads `<state>/eod_equity.csv` by header, the frozen spec's two drawdown lines (units-checked), and records the status and what an acting mode would do. Also CEF trial 55's K0-K3 report lines (`thin_stop_record`). The freshest-row reader (`freshest`: the as-of's own row, else the session before, labelled) serves K0 (the team lead's rulings of 2026-11-03 and 2026-11-04) and, with `risk.drawdown_read = freshest`, step 2b's own record (2026-11-24). K0 only restricts. | Transmits. Changes an order. Falls back to `equity.csv`. |
 | `quantt/session/combine.py` | The multi-sleeve combiner (2026-10-28, **dark**): reads the book json's `sleeves[]`; for a book whose enabled sleeves all carry `risk_budget`, builds each from its own spec on its own sleeve_nav, nets the whole-share targets per symbol into one `decide`, and records the per-sleeve attribution. Absent a budget, `None`: the single-spec session, byte-identical to de6e9c5 (proved by test). | Transmits. Splits a held position between sleeves. |
 | `quantt/session/corp_actions.py` | The corporate-action gate (step 3b): dates each held name's shares from the account's closed orders, draws each name's window, keeps the actions that block, and writes the record and the refusal's sentence. Pure apart from the read it is handed. | Transmits. Changes an order. Reads an absent or failed feed as clear. |
 | `quantt/session/verify.py` | Post-close reconcile + dual scoring + the one-line verdict. Read-only against the broker. | Transmits. |
@@ -218,6 +225,298 @@ gets one recorded exception, **paper only**: `ops/books/cef_discount_book.json`
 - **Scoring is unchanged:** verify marks every fill against the official closing
   print (`fill_vs_auction_bp`), beside the shadow benchmark. Revisit after a week.
 - **Revert:** delete the `execution` block; the runner sends `cls` exactly as before.
+
+## As built (2026-11-24): four rulings after the health check (late NAVs, the drawdown read, unnamed corporate actions, the events cap), and the events book's buying-power fit (2026-11-25)
+
+The team lead ruled these by question prompt on 2026-11-24, after the health check of the
+three paper books (`results/ops/HEALTH_CHECK_2026-11-24.md`, which carries the measurements
+quoted here). They ship in one release, after the half day of 2026-11-27. Each new setting is
+a book-json key whose absence is the session before it, byte for byte: pinned on b912a56's
+code, on a synthetic panel, a copy of the real panel and C4's generated panel
+(`quantt/session/tests/test_rulings_20261124_noop.py`).
+
+**1. Late NAVs: `data.stale_nav = "wait"`, both books** ("Wait on repeated NAVs"; at the
+cutoff "Decide on it as is"; the cutoff "At the first morning slot, 06:00"; CEFConnect "Stop
+reading it": the last two answered on 2026-11-24 after the build of dcb447f).
+- **Why.** At the 22:00 decide a fund's NAV for D often still equals its previous NAV row:
+  Yahoo serves the old value under D's date and corrects it later. The core decided on a NAV
+  that later changed on 22 of 28 sessions. On C4 the spec's NAV-repeat mask makes such a fund
+  ineligible, and the band trims a held one: 39% of C4's dollars traded after its opening
+  build. Gate 5's missing-NAV hold waits only for an absent row.
+- **The rule** (`quantt/session/nav_gate.py`, WAIT). On the evening slots, a deployed name
+  whose NAV dated D equals its previous NAV row defers the decide. That is a gate-5 `data`
+  refusal, exactly as `on` defers ("As built (2026-10-13)", The deferral and the order path):
+  nothing is decided or marked, and the next slot runs the refresh again. fetch_daily
+  refetches six months and keeps the last row for each date, so a corrected NAV is in the
+  panel the next slot reads.
+- **The cutoff** is the first morning-backstop slot: `nav_gate.wait_cutoff_at`, run.py's
+  `MORNING_FROM` on the session date, 06:00 ET. It is one constant, the same that opens the
+  morning window. From the cutoff the decide goes ahead on the panel as it is. Nothing is
+  replaced and nothing is held. The core decides on the value; C4's pre-registered mask
+  applies as before. Neither strategy changes; only the timing does. The 14:30 final check
+  (`final_check_at`) stays what it is for `on` and for gate 5's missing-NAV hold.
+- **No CEFConnect, on either book.** run.py builds every `wait` gate with no reader
+  (`run.stale_nav_reads_cefconnect`). So no repeat can be verified as genuine, and **trigger 2
+  (`cc_prev`, the PDI case: a NAV(D) equal to CEFConnect's D−1 while the panel's own previous
+  row differs) is off while a book is in `wait`.** Only the panel's own repeat triggers.
+  `stale_nav_panel` admits a non-core NAV file only under `wait`. `wait` never writes the
+  panel, so it needs neither the core's lock nor its fallback log.
+- **Records.** Before the cutoff `wait` acts: it writes its `nav_gate.csv` rows before the
+  deferral (record first). A failure to write them, or an error in the gate, stops the
+  session (FAIL; the next slot retries), as under `on`. From the cutoff the decide is the
+  gate-off decide by construction, so, as under `report`, the rows are written after the gate.
+  A failed write or a gate error is then recorded as UNMEASURED and the session goes on
+  (`nav_gate.acts`; reviewer of dcb447f, 2026-11-25).
+- **What the record says.** plan.json `nav_gate` gains `waiting`, `decided_as_is` and
+  `wait_until` (the cutoff). The checks are read at the gate. From the cutoff, run.py re-reads
+  the panel after the sleeve and lists under `after_gate` every name whose NAV dated D changed
+  in between (`PanelGate.changed_since`), so the record describes the panel the decide used.
+  The log line reads `DEFERRED` or `DECIDED AS IS`.
+- **What it costs.** A repeat that never changes in the panel stood at the decide on 22 of
+  the core's 28 sessions and on 9 of C4's 15. On those sessions the decide moves from 22:00 to
+  06:00, sized on the account as read then. When Yahoo's corrections land is not measured;
+  the collector records no arrival time for its rows.
+- **Refreshes.** A deferred evening runs the refresh on up to 6 slots (22:00, 22:30, 23:00,
+  23:30, 00:00 and 00:30), and the 06:00 slot runs it once more before it decides. The
+  refresh is never skipped for a panel that is already current. `fetch_daily` refetches six
+  months of price and NAV for every deployed fund on each run, two Yahoo requests a fund: 26
+  for the core and 148 for C4 per slot [V: `scripts/cef/fetch_daily.py` `_refresh_locked`, read
+  at b912a56]. The core's fetch took 58 s on 2026-09-28 [S: run.py's comment on
+  `REFRESH_TIMEOUT_CAP_S`]. C4's time is not measured. Whether Yahoo throttles the extra
+  requests is [U]. The collector does not take the correction in: it idles once the data day
+  is complete, and a repeated NAV does not make it incomplete.
+- **The slots** (`quantt/deploy/install_prod.py` JOBS; the VM's units derive from it, and
+  `install_vm._book_job` gives C4 the same schedule). The session job fires every :00 and :30
+  on every day, plus 15:52, 15:55, 12:52 and 12:55 on weekdays. `run.scheduled_slot` admits
+  22:00-00:30 on the as-of evening, then 06:00-15:00 on the session date.
+  `test_nav_gate_wait.py` runs every firing in order, on a book whose repeat never changes:
+
+  | session | waits (REFUSED) | idle | decides (PLANNED) | then | sends |
+  |---|---|---|---|---|---|
+  | Tuesday, 16:00 close | Mon 22:00, 22:30, 23:00, 23:30; Tue 00:00, 00:30 | Tue 01:00-05:30 | Tue 06:00 | 06:30-15:30 idle, 14:30 and 15:00 included (free to retry a failed decide) | 15:52 (15:55 idles) |
+  | Tuesday, 13:00 close | the same six | Tue 01:00-05:30 | Tue 06:00 | 06:30-12:30 idle | 12:52 (12:55 idles) |
+  | Monday, as-of Friday | Fri 22:00, 22:30, 23:00, 23:30; Sat 00:00, 00:30 | Sat 01:00 to Mon 05:30 | Mon 06:00 | 06:30-15:30 idle | 15:52 (15:55 idles) |
+
+  The installed units on the VM were not read for this (no ssh). The health check read them
+  on 2026-11-24 [S].
+- **Interactions.**
+  - **Gate 5's missing-NAV hold** keeps its 14:30 final check. Before 06:00 both defer. From
+    06:00 to 14:30 the repeated NAV no longer defers, but a NAV with no row dated D still
+    does. At 14:30 the missing one is held and the repeated one decided as is. The stale-NAV
+    gate judges only a NAV dated D, and the hold's age limit counts only missing NAVs.
+  - **CEF trial 55 (te4, dark)** is unchanged: `wait` holds nothing, so from the cutoff a
+    reduced build may run on a repeated NAV, which is the ruling's "as is".
+  - **`still_holds`** checks a decide that went ahead before the cutoff: a name that repeats
+    now and did not at the gate fails the session.
+  - **Verify** is unchanged: a plan still deferred at the send reads `MISSED`, a FAIL. That
+    needs every decide from 06:00 to have failed.
+  - **The shadow books** (`shadow/`) read no CEF panel and no plan of these books. The shadow
+    benchmark runs after verify on the decided plan, whenever it was decided.
+- **Revert.** The core: set `stale_nav` back to `report` (it then reads CEFConnect again, as
+  before). C4: delete the key and its note.
+
+**2. HALVE/KILL: `risk.drawdown_read = "freshest"`, both books** ("Previous close,
+labelled"; still report-only on paper).
+- At the 22:00 decide Alpaca's EOD row for D is not there yet (it lands overnight),
+  so step 2b's record read UNMEASURED on every session, and its `would_on` said an acting
+  mode would refuse every decide.
+- The record now reads `drawdown.freshest`: the as-of's own row if it exists, else the NYSE
+  session before the as-of, labelled one session stale. An older newest row, or a bad file,
+  is UNMEASURED. This is the rule te4's K0 reads by. `_thin_k0_drawdown` now calls the same
+  function, so the two cannot drift apart.
+- The record carries `read_through` and `reading.stale`, and the DRAWDOWN line carries the
+  label (`drawdown.read_label`). Report mode stays the only mode, and nothing that trades
+  reads the record (`test_drawdown_freshest.py`).
+- The nightly risk report (`scripts/ops/risk_daily.py`) now reads `freshest` too, which was
+  its own follow-up from 2026-11-08. Its block shows the label; a row older than D-1 reads
+  UNMEASURED there (it was INFO), and a crossed line is still an ACT. `ops.daily_page`
+  prints the report's lines. Orient does not read the record: its drawdown is computed from
+  `eod_equity.csv` and already names the row's date and age.
+- **Revert:** delete the key and its note.
+
+**3. Corporate actions: a row that names nothing is recorded, not judged** ("Record, don't
+block"; both books stay in `report`). No key. See "A malformed row" in the corporate-action
+section below. In short: an unresolved row whose party fields are present and null or "",
+with no key ending in symbol, cusip, isin or name holding a value, a usable id and readable
+dates, is recorded under `unresolved` with `names_nothing`, and blocks nothing. Data QA (Q7)
+lists it, labelled, at level INFO, so it never makes the day's data QA a FLAG (team lead
+2026-11-24, "Show them as INFO"). The example is 2026-11-24's 3d567376, which blocked all 13
+held names.
+
+**4. The events book's gross cap: `max_gross_x_equity` 1.5 -> 1.8**
+(`ops/sleeves/events_sleeves.json`). Team lead 2026-11-25, "Cap 1.8x now + bigger account". It
+supersedes 2026-11-24's "Raise the cap to 1.6x instead", which dcb447f built.
+- **Why.** At a quarter of full size the book wants more gross than 1.5 allowed. The VM's
+  events plans scaled every sleeve by `gross_factor` 0.9586 on 2026-11-24 (about 1.53× wanted)
+  and 0.9012 on 2026-11-25 (about 1.63× wanted), so 1.6 would still have scaled it. These were
+  read from the VM by the coordinating session on 2026-11-25 and not re-read here [S].
+- **The account.** A larger events paper account comes later, before any sleeve reaches half
+  size; its size is not decided. It has to be a new account: Alpaca's paper docs say a paper
+  balance cannot be changed after the account is created.
+- What SEND's exposure gate (`gate.gate_exposure`, called from `quantt/sleeves/run.py` with
+  this multiple) allows at 1.8, on equity of about $99,800:
+  - **The stress rule.** A set that adds gross is refused above 1.8 × the lower of planned and
+    live equity: about $179,600. For any adding set it binds before Reg T.
+  - **Reg T initial margin.** 50% of the gross after the plan must not exceed live equity. A
+    plan at the cap uses 90% of equity (about $89,800). A set that does not add gross passes
+    the stress rule at any equity, and Reg T refuses it only once live equity is below 90% of
+    the plan's: a 10% fall, where it was 20% at 1.6 and 25% at 1.5.
+  - **Maintenance.** The account's own measured ratio (maintenance_margin / gross held) times
+    the gross after must not exceed equity. This passes while the ratio is at most 1/1.8, 55.6%
+    (62.5% at 1.6). Alpaca's table gives 30% for longs above $6 and for shorts at $5 or more,
+    with more for cheaper names [S: Alpaca margin docs, fetched 2026-11-24]. The events
+    account's ratio is not in the repository [U].
+  - **Buying power.** The opening notional, shorts at 1.03×, must not exceed Alpaca's live
+    `buying_power`. Alpaca's account reference [S, fetched 2026-11-24] gives two formulas:
+    - **Multiplier 2:** max(equity − initial_margin, 0) × 2, which is (2 − the held gross
+      multiple) × equity. That is 20% of equity (about $20,000) with 1.8× held, and 35%
+      (about $34,900) with 1.65× held.
+    - **Multiplier 4:** (last_equity − last maintenance_margin) × 4. That is about 1.8× equity
+      at a 30% maintenance ratio with 1.8× held.
+
+    **The events account's multiplier is [U]:** it is not in the repository and was not read.
+    The core's account, a different one, had `buying_power` $188.5k against `regt_buying_power`
+    $80.8k on 2026-10-06 ("As built (2026-10-07)"), which looks like multiplier 4.
+  - **A refused set is refused whole, not scaled.** The events runner has no send-time re-fit
+    (`quantt/sleeves/run.py`, THE GROSS LIMIT AT SEND). So a rebalancing day whose opening
+    buys and short sales need more buying power than that is refused: exit 11, nothing sent,
+    and verify reads a MISSED day. The backup slot retries on fresh reads, but it is refused
+    again unless buying power has changed. PLAN shows the same check as
+    `would_refuse_at_send`, and does not scale for it either. *Superseded 2026-11-25 (team
+    lead, "1.8x + send scales to buying power"): the events book file sets
+    `execution.bp_shortfall = "scale"`, and SEND scales the opening orders to the buying power
+    instead (item 5). The stress rule, Reg T and maintenance still refuse whole.*
+  - **max_name_usd.** Not moved by the cap: the largest net name is the IWM hedge, bounded by
+    the sleeves' `capital_usd`.
+- `quantt/sleeves/tests/test_run.py` pins 1.8 and runs these gates at the released cap. That
+  includes a rotation, with the book held at the cap, that the gate refuses on buying power on
+  a multiplier-2 account, and that the released fit (item 5) scales so that it passes.
+- **Revert:** set 1.6 (or 1.5), and only between a send and the next PLAN. A plan decided at
+  the higher cap and sent under a lower one is refused at SEND if it adds gross above the lower
+  cap × the lower of planned and live equity, so the day is missed (reviewer of dcb447f).
+  Raising the cap has no such trap.
+
+**5. The events book's buying power at SEND: `execution.bp_shortfall = "scale"`,
+`execution.bp_fit_fraction = 0.97`** (`ops/sleeves/events_sleeves.json`). Team lead 2026-11-25:
+"1.8x + send scales to buying power", then "Keep 3% spare" and "Flag as WATCH under 50% kept".
+A set whose opening orders need more than 97% of Alpaca's live `buying_power` is scaled to
+that, not refused.
+- **Why** *(corrected 2026-11-25 after the independent review of 4b1890c; the first text read
+  as if a send had been refused).* No send has been refused on buying power yet.
+  - **The 15:41 send of 2026-11-24 passed.** It sent the day's first full build. Its openings
+    needed $126,840.81 by the gate's estimate, with $23,437.95 of gross held before it (net
+    $13,942.81) [V: re-computed from that day's plan.json, a copy taken from the VM on
+    2026-11-24].
+  - **The $49,802.32 was read later.** "Alpaca buying_power $49,802.32" was read at 15:49 by
+    the backup slot, after those 205 orders had filled. Equity was $99,741 with $146,287 held,
+    1.47× [S: the reviewer's and the coordinating session's read of the VM's send log; not
+    re-read here].
+  - **The multiplier is unmeasured.** That read is consistent with multiplier 2 at about 51%
+    initial margin. The first `bp_scale_at_send` record will show the multiplier.
+  - **The concern.** On multiplier 2 a book held at 1.8× would have about $16k of buying
+    power. A normal day's openings were about $38.7k on the 2026-11-25 plan [S: the
+    coordinating session's extrapolation and read].
+- **The rule** (`quantt/sleeves/fit.py`; `quantt/sleeves/run.py`, BUYING POWER AT SEND). It is
+  applied at SEND, before the gates, on the account SEND has just read:
+  - **The target** is `bp_fit_fraction` × the live buying power, 97% ("Keep 3% spare"). The
+    need is priced at the as-of close, while Alpaca reserves buying power at the live price,
+    order by order. The fraction is required with `"scale"`; there is no default.
+  - **A set that needs more than the target** has every OPENING order scaled by one factor,
+    target ÷ need, rounded down to whole shares.
+  - **CLOSING orders go in full;** an opening order rounded to zero is dropped.
+  - **A set that needs between 97% and 100%** of the buying power is now scaled to 97%. Gate 8
+    alone passed it, and 4b1890c sent it in full.
+  - **The gates then judge the fitted set,** so the stress rule, Reg T and maintenance refuse
+    as before. This is the core's 2026-10-07 rule on buying power alone. The core's
+    four-factor fit is not reused because it scales reductions to keep one sleeve
+    dollar-neutral.
+  - **A `buying_power` that is NaN, infinite or negative refuses,** naming it. A missing one,
+    and since item 6 a non-finite one, is already the client's refusal.
+  - **One factor does not keep every sleeve's hedge in proportion.** It applies to NET orders.
+    A sleeve's legs stay in proportion only when both of its symbols' net orders are opening.
+    IWM nets across three sleeves (`specdiv_wait_small`, `specdiv_wait`, `pead_small_long` in
+    the 2026-11-24 plan). On a day IWM's net order is closing, it goes in full while the same
+    sleeves' opening longs are scaled, so a sleeve can end the day over-hedged or
+    under-hedged. The next PLAN re-targets each sleeve from its own ledger holdings.
+- **Why at SEND, not PLAN.** Buying power is read at order time, six hours after the 09:45
+  plan. A factor applied at PLAN would still need this check at SEND, which would then have to
+  refuse or scale a second time. The plan's orders and `plan_sha` stay the full set, so an
+  approval covers what goes: the same orders, at fewer shares.
+- **What it writes.**
+  - PLAN records what the fit would do on its own read as `bp_scale` (`applied: false`). It
+    judges `would_refuse_at_send`'s exposure check on the fitted set.
+  - SEND records `bp_scale_at_send` in `send.json` and in STARTED, before the first order.
+    The record holds:
+    - the buying power read, the fraction and the target;
+    - the buying power needed before and after (`need_usd`, shorts at 1.03×);
+    - the opening notional before and after, and `opening_kept`, their ratio;
+    - `kept`, the share of the traded notional kept (the core's meaning);
+    - the factor, the orders in and out, and the account's multiplier;
+    - each scaled order's planned and sent quantity.
+- **The verdict.** VERIFY's line reads WATCH, not PASS, when `opening_kept` is under 0.5
+  (`run.WATCH_OPENING_KEPT`). verify.json then carries the reason in a `watch` list. It reads
+  MISSED (a FAIL) only when the fit left nothing to send, and a FAIL outranks a WATCH.
+  - **What the word means.** Neither runner's verify had a WATCH: their verdicts were PASS and
+    FAIL. It was added the smallest way, as a third word on the verdict line plus the `watch`
+    list. The exit code stays 0 and `ok` stays true, so the systemd unit stays green and every
+    reader of `ok` is unchanged. The word means what `risk_daily`'s WATCH means (INFO <
+    UNMEASURED < WATCH < ACT): something to look at, no stop.
+  - **Where it shows today.** In `logs/verify.out.log` and verify.json only. The morning page
+    (`ops/daily_page.py`) reads the cef and c4 books alone, so the events verdict is not on it.
+    The site exporter (`dashboard/export.py`) maps `ok` to PASS or FAIL, so a WATCH day shows
+    there as PASS. Both are left for the team lead to decide.
+- **The ledger.** VERIFY accepts a logged quantity below the plan's only where STARTED says the
+  fit scaled that opening order of this plan. It books a scaled order as a smaller fill with
+  the rule that already books partial fills (`ledger.allocate`):
+  - sleeves on the other side of a symbol's net are met in full;
+  - the net's side shares the rest pro rata, in whole shares;
+  - the largest remainders take the odd shares, and ties go to the first slug.
+
+  The sleeves still sum to the broker's positions symbol by symbol.
+- **The proofs.**
+  - With the key absent, the runner is b4d4954's byte for byte, on four fixture scenarios
+    (`quantt/sleeves/tests/test_bp_shortfall_noop.py`).
+  - The same holds on the recorded 2026-11-24 events plan (205 orders), with buying power
+    ample and short, by a scratch run on both trees. That plan is live state and is not in the
+    repository.
+  - **A hypothetical input.** That plan was fed the $49,802.32 read after the day's fills. At
+    15:41 the account in fact had enough. With the key on, the plan then sends 200 of 205
+    orders:
+    - factor 0.3809, applied to all 180 opening orders, 5 of which round to zero;
+    - all 25 closing orders in full;
+    - $46,269.11 of buying power used against a target of $48,308.25;
+    - 36.5% of the $125,203.93 opening notional, so VERIFY reads WATCH.
+
+    VERIFY books it with the ledger equal to the broker in all 219 symbols and the cash
+    conserved. Tests: `quantt/sleeves/tests/test_fit.py` and `test_bp_scale_at_send.py`.
+- **The send budget is unchanged.** The fit makes no broker call. It runs before the gate's
+  clock read, and it never adds an order. The budget is 3 s an order plus 42 s; the [20, 2]
+  window ends at 15:58 (12:58 on a 13:00 close).
+  - **15:41 slot (12:41 on a half day):** 1,020 s to the window's end, less the reads.
+    On 2026-11-24 the reads took about 78 s: the send started at 15:41:00 and its first fill
+    was at 15:42:18. That leaves room for about 300 orders, which is `max_orders`.
+  - **15:46 slot (12:46 on a half day):** about 200 orders.
+  - **Transmit time:** the 205 orders of 2026-11-24 transmitted in about 168 s (first fill to
+    last), against 657 s of budget.
+- **Revert:** delete `bp_shortfall` (absent = refuse); `bp_fit_fraction` is then unread and may
+  stay. VERIFY reads the fit from STARTED, never from the keys, so they can be deleted on any
+  day.
+
+**6. A non-finite account number stops the run, on every book** (independent review of
+4b1890c, 2026-11-25). Alpaca sends account numbers as strings, and `alpaca._num` reads them
+through Decimal. Decimal accepts "NaN", "nan", "Infinity" and "-Infinity", and "1e999"
+becomes infinity on the way to float. Every comparison with NaN is False, so a NaN live
+equity disabled gate 8 entirely, and a NaN `buying_power` passed its buying-power check. The
+reviewer probed this on the gate both runners call.
+- **The fix, in one place:** `AlpacaClient.account()` now raises `UnexpectedResponse` for any
+  non-finite account number, naming the field and the value. `_num` itself is unchanged, so
+  the fill, order and price paths parse exactly as before.
+- **Tests:** `quantt/tests/test_alpaca_client.py`. Those five values in `equity` and in
+  `buying_power` raise; all ten cases fail on 4b1890c. Finite strings parse to what they
+  always did.
+- **No-op:** re-run unchanged and identical, the REAL ones on a copy of the real panels with
+  no pin skipped: `test_rulings_20261124_noop` (SYN, REAL, C4), `test_combine_noop`,
+  `test_panels_noop`, `test_trade_eligible_noop` and `test_bp_shortfall_noop`.
 
 ## As built (2026-11-09): the daily P&L report, beside the runner and outside its order path
 
@@ -707,6 +1006,9 @@ other panel (`require_core_panel`, C4 step 1). The why of each choice is in
 - **The stale-NAV gate** stays on the core panel: `data.stale_nav` on a book
   with a sleeve on another NAV file is refused before any client is built
   (CEFConnect is disabled for C4; the gate locks and logs as the core's fetch).
+  *Since 2026-11-24 the exception is `wait`.* It reads no CEFConnect on any book and writes nothing, so
+  it runs on the book's one NAV file, C4's included, with no reader ("As built
+  (2026-11-24)"). A book whose sleeves read two NAV files is still refused.
 - **Revert:** the commit. C4's spec and book json name another panel (below).
 
 ## As built (2026-10-29): C4's own book, dark (C4 plan rows 6A, 8 and 11)
@@ -729,6 +1031,9 @@ until the team lead installs it; the steps are
   team lead's 2026-11-02 ruling (it was `halt` until then; the ruling followed the
   measurement in the checklist's "corporate-action mode"). **No `data.stale_nav`**:
   CEFConnect is disabled for C4, and the spec's NAV-repeat mask is its defence.
+  *Corrected 2026-11-24:* C4 now sets `data.stale_nav = "wait"` (team lead, "Wait on repeated
+  NAVs"). It reads no CEFConnect, and the mask still applies when the decide goes ahead from
+  the 06:00 cutoff ("As built (2026-11-24)").
 - **The refresh** is `fetch_daily --data-book c4 --book ops/books/c4_families_book.json`
   under C4's own lock. Its exit 6 (an unruled spike-and-revert bar) is a gate-5
   refusal at every check. It outranks the fetch's INCOMPLETE exit 4 (since the
@@ -817,6 +1122,33 @@ our funds". The second is docs/SYSTEM.md §5, team lead 2026-11-02 (unresolved c
   hash of the raw row (`row-sha256:...`). An unresolved row whose dates
   cannot be read is UNDATED: keyed by its hash and treated as inside every
   window, so it halts until acknowledged.
+- **A row that names nothing** (team lead, 2026-11-24, "Record, don't block"). An unresolved
+  row cannot be tied to any of our funds when all of these hold:
+  - every party field it is missing is present and null or "";
+  - no party symbol on it reads as a ticker;
+  - no key on the row or its legs that ends in `symbol`, `cusip`, `isin` or `name` holds a
+    value (`alpaca._CA_IDENTIFYING_ENDINGS`);
+  - its id is usable and its dates and terms can be read.
+
+  The reader marks such a row `names_nothing` (`alpaca._ca_names_nothing`). The gate judges it
+  on no window and lists it under `corporate_actions.unresolved` with the label, blocking
+  nothing. Data QA (Q7) lists it too, labelled, at level INFO, never the day's FLAG (team
+  lead, "Show them as INFO").
+
+  Until this ruling such a row was treated as each of the gate's names. The core's read for
+  2026-11-24 held one, 3d567376, a worthless removal processed 2026-11-23, which blocked all
+  13 held names. That is why both books' gate read BLOCKING every session.
+
+  The rule is narrow. A row naming a symbol is judged as before, and a row with a CUSIP keeps
+  the CUSIP logic below. A value in the missing field that is not a ticker keeps the row
+  unresolved. A row whose dates or terms cannot be read stays UNDATED and fail-closed, and so
+  does one with an unusable id; neither is labelled.
+
+  *Tightened 2026-11-25 (reviewer of dcb447f):* dcb447f also labelled four other rows, each
+  CLEAR under `halt`: a row whose party field was absent altogether, one with a ticker under
+  a key the reader does not parse (`underlying_symbol`), one with an `isin`, and one with a
+  malformed id. Each now blocks as before. Tests: `quantt/session/tests/test_ca_names_nothing.py`
+  and the property test's case (e).
 - **A bond by its ISIN** (team lead, 2026-11-08, "Start the fix"). A party field
   holding a bond's ISIN (ISO 6166 check digit, US, its CUSIP part equal to the
   row's own CUSIP field, an alphabetic issue code) is a bond, not a missing
@@ -973,6 +1305,7 @@ and a person has to look.
 | short-window match: a merger acquirer, a reorganization's allocated leg, any match through the process date alone | itself, at the next session |
 | long-window match on a target-only name | itself, once the as-of date passes the event's date |
 | long-window match on a held name | a filled order in the name submitted on the second trading day after the event or later, through the team lead (§6.1 step 3); or `ca-ack` of its id (step 7) |
+| a row that names nothing (no symbol, no value in the missing field, no CUSIP; 2026-11-24) | never halts: recorded only |
 | unresolved row (a party symbol missing), short role: acquirer, allocated leg | itself, at the next session |
 | unresolved row, any other role, in a name's window | `ca-ack` of the id its refusal names (`row-sha256:...` when its own id is null); or Alpaca completing the row, which is then judged afresh |
 | UNDATED unresolved row (a party missing and a date unreadable): blocks in every window | `ca-ack` of its `row-sha256:...` key; or Alpaca completing the row, which is then a new row, judged afresh |
@@ -1083,7 +1416,10 @@ it sends already carries the record.
   UNMEASURED because the newest row was D−1 (E-2026-11-03-41 [S]). This record is
   unchanged by that finding (what HALVE/KILL reads is the owning session's to
   rule); CEF trial 55's K0 alone reads the check through D−1 (`read_through`,
-  "As built (2026-11-03)").
+  "As built (2026-11-03)"). *Ruled 2026-11-24 (team lead, "Previous close,
+  labelled"):* with `risk.drawdown_read = freshest`, which both books set, this record
+  reads the freshest row by K0's rule, labelled ("As built (2026-11-24)"). Absent, it is
+  the reading above, byte for byte.
 - **Lines.** `risk.halve_drawdown` and `risk.kill_drawdown`, read from the spec
   that `run.load_spec` loaded, never a literal. Each must be a fraction in (0, 1),
   with halve below kill. A percent written where a fraction belongs is refused,
@@ -1255,7 +1591,7 @@ else was built for it.
 **Modes** (`ops/books/cef_discount_book.json`, `"data": {"stale_nav": <mode>}`; absent
 means off, and the session runs exactly as before):
 
-- `report` **(the release setting)** records every check and what `on` *would* do:
+- `report` **(the release setting until 2026-11-24; `wait` since, below)** records every check and what `on` *would* do:
   replace, keep, defer or hold. It changes nothing.
   - The orders, the `plan_sha` and plan.json are those of a gate-off session apart from
     the added `nav_gate`. This is proved on the live spec, the real sleeve and the real
@@ -1263,6 +1599,11 @@ means off, and the session runs exactly as before):
   - An error is recorded as UNMEASURED and never stops the session.
 - `on` applies the rule. Team lead: `on` after a measured week of `report`. Turning it
   on is a reviewed edit of that key, and so is the revert (delete the `data` block).
+  *Not used:* the team lead ruled against a hold on 2026-11-19 ("no stale-NAV hold gate").
+- `wait` (team lead, 2026-11-24; both books from the release after 2026-11-27): a repeat
+  defers the decide on the evening slots, and from 06:00, the first morning slot, the decide
+  goes ahead on the panel as it is, with no replacement and no hold. No CEFConnect is read, so
+  trigger 2 is off ("As built (2026-11-24)"). The core's setting was `report` until then.
 
 **Records (H14).** These are measured at run time and never keyed on a document.
 

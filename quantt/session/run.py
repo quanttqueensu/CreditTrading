@@ -29,7 +29,12 @@ RUNNER.md "The session, in order"; the reasons for the order are the incidents:
                shares, out of the cross-section (team lead 2026-10-13;
                `nav_gate.py`, "DEFERRAL AND THE ORDER PATH" below). After the
                sleeve has read the panel, `still_holds` checks it was the panel
-               the gate certified, or the session FAILs.
+               the gate certified, or the session FAILs. `wait` (team lead
+               2026-11-24; nav_gate.py, WAIT): a repeated NAV DEFERS the decide
+               the same way through the evening slots, and from the first morning
+               slot (MORNING_FROM, 06:00 ET on the session date) the decide goes
+               ahead on the panel as it is: no replacement, no hold, and no
+               CEFConnect read on any book, so trigger 2 is off.
   2. read      Alpaca clock, calendar, account, positions, closed orders, assets.
                Gate 6's order lists are read at step 4, not here.
   2b. drawdown only when the book json sets `risk.drawdown` (absent = off;
@@ -39,7 +44,11 @@ RUNNER.md "The session, in order"; the reasons for the order are the incidents:
                frozen spec's risk.halve_drawdown / risk.kill_drawdown and
                recorded in plan.json and the log, with what an `on` mode would
                do. Report mode acts on nothing (`drawdown.py`; team lead
-               2026-10-19). ONE READER RESTRICTS ON IT: under the core spec's
+               2026-10-19). With `risk.drawdown_read = "freshest"` (team lead
+               2026-11-24, "Previous close, labelled") the record reads the
+               as-of's own row when it exists, else the session before, labelled
+               one session stale (`drawdown.freshest`), because at the 22:00
+               decide the as-of's row never exists. ONE READER RESTRICTS ON IT: under the core spec's
                `below_min_names = "trade_eligible"` (CEF trial 55, paper only),
                K0 builds a reduced book only when the status is exactly OK, and
                otherwise takes today's flatten (CEF TRIAL 55 block below). With
@@ -127,6 +136,17 @@ the session date; an evening run is never final) is REFUSED with a gate-5
     send before the cls cutoff.
   * verify: a day still deferred at the send reads, from plan.json's refusal,
     `MISSED: ... [data] stale-NAV gate: ... deferred`: a FAIL, never a PASS.
+The same holds, unchanged, for `wait`'s deferral (team lead 2026-11-24). Only its
+end differs: from its cutoff, the first morning-backstop slot (MORNING_FROM on the
+session date: "At the first morning slot, 06:00"), nothing is held and the decide
+goes ahead on the panel as it is. The scheduler fires this runner every 30 minutes
+(quantt/deploy/install_prod.py JOBS; the VM's units derive from it), so a `wait`
+evening defers at most the six evening slots, 22:00-00:30; nothing runs from 01:00
+to 06:00 (`scheduled_slot`; on a Monday session from Saturday 01:00 to Monday
+06:00); the 06:00 slot decides, and every morning slot after it, the final check
+and the 15:00 retry included, is left to retry a decide that failed. Each deferred
+slot runs the refresh again (step 1), which always refetches every deployed fund;
+it is never skipped for a panel that is already current.
 
 MULTI-SLEEVE BOOKS (quantt/session/combine.py; DARK, team lead 2026-10-28).
 `Deps.sleeves` is None for the released book json, and every step above runs
@@ -912,9 +932,22 @@ def stale_nav_panel(panels: BookPanels, mode: str) -> Path:
     fetch_daily's CORE lock and fallback log when it acts, which are not
     another panel's. A per-panel gate, like a per-sleeve stale-NAV mode
     (combine.py, NOT BUILT), is new code; until it exists a book json that sets
-    data.stale_nav on another panel is refused before any client is built."""
+    data.stale_nav on another panel is refused before any client is built.
+
+    `wait` (team lead 2026-11-24; nav_gate.py, WAIT) needs neither: it never
+    writes the panel, so it takes no lock and logs no fallback, and run.py builds
+    it with no CEFConnect reader on every book ("Stop reading it", `default_deps`).
+    So under `wait` the file is the one NAV file the book's sleeves read, whichever
+    panel it is (C4's `data/cef_c4/`). A book whose sleeves read two NAV files is
+    still refused: one gate certifies one file."""
     navs = tuple(dict.fromkeys(p.nav for p in panels.panels()))
     core = core_panel().nav
+    if mode == ng.WAIT:
+        if len(navs) != 1:
+            raise SessionError(f"data.stale_nav={mode!r}, but the book's sleeves read {len(navs)} "
+                               f"NAV files {[str(n) for n in navs]}; one gate certifies one file, "
+                               f"and a gate per panel is not built")
+        return navs[0]
     if navs != (core,):
         other = [label for label, p, _ in panels.entries if p.nav != core]
         raise SessionError(f"data.stale_nav={mode!r}, but {other} read NAV file(s) "
@@ -922,8 +955,18 @@ def stale_nav_panel(panels: BookPanels, mode: str) -> Path:
                            f"The stale-NAV gate reads CEFConnect (disabled for C4, team lead "
                            f"2026-10-28) and locks and logs as the core's fetch_daily; it is "
                            f"not built for another panel. Delete data.stale_nav from this "
-                           f"book json")
+                           f"book json, or set it to {ng.WAIT!r}, which reads no CEFConnect")
     return core
+
+
+def stale_nav_reads_cefconnect(mode: str) -> bool:
+    """Whether the stale-NAV gate in `mode` reads CEFConnect: `report` and `on`, which
+    are built on it and run only on the core's panel (`stale_nav_panel`), yes; `wait`,
+    on any book, no (team lead 2026-11-24, "Stop reading it": CEFConnect has answered
+    JSONDecodeError for every fund since about 2026-10-21, it is disabled for C4, and
+    its terms forbid repeated automated access, docs/REFERENCES.md §12y). So trigger 2
+    (`cc_prev`) is off while a book is in `wait` (nav_gate.py, WAIT)."""
+    return mode != ng.WAIT
 
 
 def sleeve_targets(spec: dict, capital: float, asof: dt.date, holdings: dict,
@@ -1210,7 +1253,9 @@ def stale_nav_for(book: Book) -> str | None:
     Present, it must be one of `nav_gate.MODES`; anything else raises. Why the
     gate is a runner setting and not a frozen-spec key: `nav_gate` docstring.
     Since 2026-10-29 the `data` block may set `missing_nav` without it
-    (`missing_nav_for`); a block that sets neither still raises."""
+    (`missing_nav_for`); a block that sets neither still raises. Since
+    2026-11-24 the modes include `wait` (nav_gate.py, WAIT); `report` and `on`
+    read exactly as before."""
     data = _data_block(book)
     if data is None or "stale_nav" not in data:
         return None
@@ -1378,6 +1423,30 @@ def drawdown_for(book: Book) -> str | None:
     return mode
 
 
+def drawdown_read_for(book: Book) -> str | None:
+    """The book json's `risk.drawdown_read`: which EOD row step 2b's record reads, or None.
+
+    ABSENT means the as-of's own row only, the check as first built: at the 22:00
+    decide that row is never there, so the record reads UNMEASURED every evening
+    (drawdown.py, THE MEASURE). "freshest" is the team lead's ruling of 2026-11-24
+    ("Previous close, labelled"): `drawdown.freshest`, the as-of's own row when it
+    exists, else the session before, labelled one session stale; the rule te4's K0
+    already reads by. Anything else raises, and so does the key without
+    `risk.drawdown` (a read rule for a check that is off is a setting nothing reads).
+    Report only either way: nothing that trades reads step 2b's record."""
+    risk = json.loads(book.book_path.read_text()).get("risk")
+    if not isinstance(risk, dict) or "drawdown_read" not in risk:
+        return None
+    v = risk["drawdown_read"]
+    if "drawdown" not in risk:
+        raise SessionError(f"{book.book_path}: risk.drawdown_read {v!r} is set without "
+                           f"risk.drawdown")
+    if v not in ddm.READS:
+        raise SessionError(f"{book.book_path}: risk.drawdown_read {v!r} is not one of "
+                           f"{ddm.READS} (absent: the as-of's own row only)")
+    return v
+
+
 def corporate_actions_for(book: Book) -> str | None:
     """The book json's `corporate_actions.mode`: the corporate-action gate's mode, or None.
 
@@ -1508,16 +1577,26 @@ def _plan_targets(targets: dict, combine: dict | None = None) -> list:
     return sorted(out)
 
 
-def _drawdown(deps, state: Path, spec: dict, asof: dt.date) -> tuple[dict, list]:
+def _drawdown(deps, state: Path, spec: dict, asof: dt.date,
+              cal: list | None = None) -> tuple[dict, list]:
     """Step 2b, the drawdown check (quantt/session/drawdown.py): (record, log
     lines). Report mode changes nothing that trades, so an unexpected error,
     in the check or in its log lines, is recorded as UNMEASURED with its type
     and the session goes on, like the stale-NAV gate's report mode and the
     pre-flight. Only report mode exists; an acting mode would have to stop the
     session instead (drawdown.py, WHY UNMEASURED SHOULD BLOCK UNDER `on`), hence
-    the re-raise."""
+    the re-raise.
+
+    `deps.drawdown_read` (`drawdown_read_for`): None reads the as-of's own row,
+    `drawdown.check` as always; "freshest" (team lead 2026-11-24) reads
+    `drawdown.freshest` through the session before the as-of when that row has
+    not landed, the date from `asof_for` on Alpaca's calendar `cal` (both
+    calendars must agree, as for K0), labelled in the record and the log line."""
     try:
-        res = ddm.check(state, spec, asof, deps.drawdown)
+        if deps.drawdown_read is None:
+            res = ddm.check(state, spec, asof, deps.drawdown)
+        else:
+            res = ddm.freshest(state, spec, asof, deps.drawdown, asof_for(asof, cal))
         return res, ddm.lines(res)
     except Exception as e:  # report mode: recorded in plan.json and printed, never swallowed
         if deps.drawdown != ddm.REPORT:
@@ -1667,11 +1746,9 @@ def _thin_k0_drawdown(deps, state: Path, spec: dict, asof: dt.date, cal: list) -
     read fails closed. HALVE/KILL's own record (step 2b) is not this, and unchanged."""
     try:
         prev = asof_for(asof, cal)
-        fresh = ddm.check(state, spec, asof, deps.drawdown, read_through=asof)
-        r = fresh.get("reading")
-        if fresh["status"] == ddm.UNMEASURED and r is not None and r["last_date"] < asof:
-            return ddm.check(state, spec, asof, deps.drawdown, read_through=prev)
-        return fresh
+        # The rule itself lives in drawdown.py since 2026-11-24, unchanged, because
+        # step 2b reads by it too when the book json asks (`drawdown_read_for`).
+        return ddm.freshest(state, spec, asof, deps.drawdown, prev)
     except Exception as e:  # recorded in thin_session.k0, and K0 stops on it: fails closed
         return ddm.unmeasured_record(deps.drawdown, asof, f"{type(e).__name__}: {e}")
 
@@ -1909,16 +1986,21 @@ def _thin_stops(thin: dict | None, spec: dict, state: Path, asof: dt.date,
         print(line, file=out)
 
 
-def _nav_gate(deps, asof: dt.date, universe, refresh_exit, final: bool, record_csv):
+def _nav_gate(deps, asof: dt.date, universe, refresh_exit, final: bool, record_csv, *,
+              wait_until: dt.datetime | None = None):
     """Step 1b, the stale-NAV gate (quantt/session/nav_gate.py). Returns
     (record dict, GateResult or None).
 
     It runs only on a refresh that passed (or was skipped): a failed refresh is
-    gate 5's refusal and nothing is decided, so there is no NAV to certify. In
-    act mode an error is the session's error (FAIL, the next slot retries):
+    gate 5's refusal and nothing is decided, so there is no NAV to certify. When
+    the gate can act (`nav_gate.acts`: `on`, and `wait` before its cutoff) an
+    error is the session's error (FAIL, the next slot retries):
     deciding without knowing which NAVs are stale is what the gate exists to
-    stop. In report mode it changes nothing that trades, so an error is
-    recorded as UNMEASURED and the session goes on, like the pre-flight.
+    stop. In report mode, and under `wait` at or after its cutoff, whose decide
+    is the gate-off decide by construction (reviewer of dcb447f, 2026-11-25), it
+    changes nothing that trades, so an error is recorded as UNMEASURED and the
+    session goes on, like the pre-flight. `wait_until` is `wait`'s cutoff, for
+    its record.
     `record_csv(result)` is the gate's record; in act mode the gate writes it
     BEFORE it writes the panel (nav_gate.PanelGate.run, RECORD FIRST).
 
@@ -1950,13 +2032,17 @@ def _nav_gate(deps, asof: dt.date, universe, refresh_exit, final: bool, record_c
     if deps.nav_gate is None:
         raise SessionError(f"the book sets data.stale_nav={mode!r} but this session has no "
                            f"NAV gate wired in its deps")
+    acting = ng.acts(mode, final)
     try:
         res = deps.nav_gate.run(asof, universe, mode, deps.utcnow(), final,
-                                record=record_csv if mode == ng.ON else None)
-    except Exception as e:  # report mode only: recorded, never swallowed (docstring)
-        if mode != ng.REPORT:
+                                record=record_csv if acting else None,
+                                **({"wait_until": wait_until} if mode == ng.WAIT else {}))
+    except Exception as e:  # not acting: recorded, never swallowed (docstring)
+        if acting:
             raise
         out = {"mode": mode, "unmeasured": f"{type(e).__name__}: {e}"}
+        if mode == ng.WAIT:
+            out.update(final_check=final, wait_until=wait_until)
         if on_incomplete:
             out["refresh_exit"] = _incomplete_note(deps)
         return out, None
@@ -1998,13 +2084,16 @@ class Deps:
     # means not wired; the pre-flight then records itself UNMEASURED, never ok.
     history: Callable[[dt.date, tuple, int], object] | None = None
     # The stale-NAV gate (step 1b): its mode from the book json (None = off,
-    # today's behaviour; `stale_nav_for`) and the gate itself, a
-    # `nav_gate.PanelGate` or a fake with its `run` and `still_holds`.
+    # today's behaviour; `stale_nav_for`: report, on or wait) and the gate itself,
+    # a `nav_gate.PanelGate` or a fake with its `run` and `still_holds`.
     stale_nav: str | None = None
     nav_gate: object | None = None
     # The drawdown check (step 2b): its mode from the book json (None = off,
     # today's behaviour; `drawdown_for`).
     drawdown: str | None = None
+    # ... and which EOD row its record reads (`drawdown_read_for`): None = the as-of's
+    # own row, today's check; "freshest" = drawdown.freshest (team lead 2026-11-24).
+    drawdown_read: str | None = None
     # The multi-sleeve combiner (combine.py; dark): the book's enabled sleeves as
     # `combine.load_sleeves` read them, or None = the single-spec book above,
     # today's behaviour, which never reads this field.
@@ -2052,8 +2141,12 @@ def default_deps(book: Book, spec: dict, env) -> Deps:
         # The sleeves' own NAV file, which must be the core's (`stale_nav_panel`):
         # the gate certifies the file the sleeve reads. The fallback log and the
         # panel lock are fetch_daily's, resolved only when the gate writes, so no
-        # run imports scripts/ here (`nav_gate.PanelGate`).
-        gate = ng.PanelGate(nav_path=stale_nav_panel(panels, stale_nav))
+        # run imports scripts/ here (`nav_gate.PanelGate`). Under `wait` the file
+        # may be another panel's (C4's), and no `wait` gate gets a CEFConnect reader,
+        # the core's included (`stale_nav_reads_cefconnect`; nav_gate.py, WAIT).
+        nav_path = stale_nav_panel(panels, stale_nav)
+        gate = (ng.PanelGate(nav_path=nav_path) if stale_nav_reads_cefconnect(stale_nav)
+                else ng.PanelGate(nav_path=nav_path, reader=None))
     return Deps(
         client=AlpacaClient.from_environment(book.name),
         env=dict(env),
@@ -2068,6 +2161,7 @@ def default_deps(book: Book, spec: dict, env) -> Deps:
         stale_nav=stale_nav,
         nav_gate=gate,
         drawdown=drawdown_for(book),
+        drawdown_read=drawdown_read_for(book),
         sleeves=sleeves,
         # None for the released book json (missing_nav_for; dark, 2026-10-29).
         missing_nav=missing_nav_for(book),
@@ -2210,8 +2304,18 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
         # record, the panel's stale copies and the names the sleeve drops.
         gate_res = None
         if deps.stale_nav is not None:
-            final = len(cal_today) == 1 and clock["timestamp"] >= ng.final_check_at(
-                session_date, cal_today[0]["close"])
+            wait_until = None
+            if deps.stale_nav == ng.WAIT:
+                # `wait`'s cutoff is the first morning-backstop slot, MORNING_FROM on the
+                # session date (team lead 2026-11-24, "At the first morning slot, 06:00"),
+                # not the 14:30 final check, which stays `on`'s and gate 5's.
+                wait_until = ng.wait_cutoff_at(session_date, MORNING_FROM)
+                final = clock["timestamp"] >= wait_until
+            else:
+                final = len(cal_today) == 1 and clock["timestamp"] >= ng.final_check_at(
+                    session_date, cal_today[0]["close"])
+            acting = ng.acts(deps.stale_nav, final)
+
             def record_csv(res):
                 """`on`: the gate's record, written by the gate BEFORE it touches
                 the panel; a failure stops the session with the panel unwritten."""
@@ -2224,23 +2328,25 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
                                        f"record, and the panel was not written") from e
 
             record["nav_gate"], gate_res = _nav_gate(deps, asof, p["universe"], refresh_exit,
-                                                     final, record_csv)
+                                                     final, record_csv, wait_until=wait_until)
             if gate_res is not None:
                 # The gate's own record (release-check 2026-10-13). In report mode
                 # nothing that trades depends on it, so its failure -- a bad
                 # nav_gate.csv (moved aside by append_csv), or anything else -- is
                 # recorded as UNMEASURED and the session goes on, as the book
-                # json promises. Under `on` the gate acts, and acting without its
-                # record breaks H14: the gate already wrote it, before the panel
-                # (record_csv), and a failure here stops the session.
+                # json promises; so for `wait` at or after its cutoff, whose decide
+                # is the gate-off decide (nav_gate.acts). Under `on`, and `wait`
+                # before its cutoff, the gate acts, and acting without its record
+                # breaks H14: the gate already wrote it, before the panel or the
+                # deferral (record_csv), and a failure here stops the session.
                 try:
-                    if deps.stale_nav == ng.REPORT:
+                    if not acting:
                         ng.append_csv(state / ng.CSV_NAME, gate_res, run=f"{stamp}-{mode}",
                                       session_date=session_date, written_utc=deps.utcnow())
                     lines = gate_res.lines()
-                except Exception as e:  # report: recorded below, never swallowed; on: raised
+                except Exception as e:  # not acting: recorded below, never swallowed; acting: raised
                     why = f"recording failed: {type(e).__name__}: {e}"
-                    if deps.stale_nav != ng.REPORT:
+                    if acting:
                         raise SessionError(f"stale-NAV gate ({deps.stale_nav}): {why}; "
                                            f"not deciding without its record") from e
                     record["nav_gate"]["unmeasured"] = why
@@ -2334,12 +2440,13 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
 
         # 2b. the drawdown check (quantt/session/drawdown.py). Off unless the
         # book json sets risk.drawdown; in `report` mode it is recorded and
-        # printed, and nothing below reads it. Under CEF trial 55's key K0 makes
+        # printed, and nothing below reads it. risk.drawdown_read (2026-11-24)
+        # says which EOD row it reads (`_drawdown`). Under CEF trial 55's key K0 makes
         # its OWN reading of the same check, through the previous session's EOD
         # row (`_thin_k0_drawdown`; team lead's ruling 2026-11-03), and can only
         # stop a reduced build (`_thin_k0`).
         if deps.drawdown is not None:
-            record["drawdown"], dd_lines = _drawdown(deps, state, spec, asof)
+            record["drawdown"], dd_lines = _drawdown(deps, state, spec, asof, cal)
             for line in dd_lines:
                 print(line, file=out)
         if thin is not None:                 # CEF trial 55 (te4): K0 reads through D-1
@@ -2386,6 +2493,15 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
                 if changed:
                     raise SessionError(f"the NAV panel changed between the stale-NAV gate and "
                                        f"the sleeve's read: {changed}; not deciding on it")
+                if deps.stale_nav == ng.WAIT and final:        # `final`: step 1b's, the cutoff
+                    # At or after `wait`'s cutoff the decide is the panel as it is, so
+                    # nothing is certified; the record says which NAVs the sleeve read
+                    # that differ from the gate's (nav_gate.PanelGate.changed_since;
+                    # reviewer of dcb447f, item 4). Report only: an error is recorded.
+                    try:
+                        record["nav_gate"]["after_gate"] = deps.nav_gate.changed_since(gate_res)
+                    except Exception as e:  # recorded, never swallowed: nothing trades on it
+                        record["nav_gate"]["after_gate"] = f"UNMEASURED: {type(e).__name__}: {e}"
             _thin_after_targets(thin, record, None if deps.sleeves is not None else targets)
             if missing_held:
                 # THE HOLD SHORT OF min_names (release-check of 6d42f4f; the

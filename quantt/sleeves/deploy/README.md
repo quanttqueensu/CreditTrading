@@ -87,7 +87,7 @@ Manual runs use `run_events.sh`, which always sets `DRY_RUN=1` and refuses a bar
 | code | phase | meaning for the operator |
 |---|---|---|
 | 0 SENT | send | Orders went. Read VERIFY at 17:35. |
-| 0 PASS / 1 FAIL | verify | See "When VERIFY FAILs". |
+| 0 PASS or WATCH / 1 FAIL | verify | WATCH (team lead 2026-11-25): the day was sent and booked, but the buying-power fit sent under half its opening notional; the line and `verify.json` `watch` say how much. Nothing stops; read it. FAIL: see "When VERIFY FAILs". |
 | 3 NOTHING_TO_SEND | send | The plan held no order. Normal. |
 | 4 PREVIEW | plan, send, approve | Printed only; nothing written or sent. |
 | 5 IDLE | plan, send | Not a trading day, or a send before the window. Nothing written. |

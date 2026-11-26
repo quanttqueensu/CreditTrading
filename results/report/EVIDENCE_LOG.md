@@ -6179,3 +6179,21 @@ that adds it does not exist when it is written.
 - source: `docs/SYSTEM.md` @ `c0e4692` (§5, before the block this commit adds); `docs/SYSTEM.md` §5 "the closing auction" (in the commit that carries this entry); `.claude/skills/go-live/SKILL.md` (the capacity row, in the same commit)
 - supports: §5
 - status: current
+
+### E-2026-11-24-64 · Method: the four runner rulings of 2026-11-24 built for one release (late NAVs wait, HALVE/KILL on the freshest row, nameless corporate-action rows recorded, the events cap at 1.6×); with the keys absent the session is b912a56's
+- kind: method
+- era: ALPACA
+- date: 2026-11-24
+- figures:
+  - the rulings are E-2026-11-24-63's, by question prompt: "Wait on repeated NAVs" and, at the final check, "Decide on it as is"; "Previous close, labelled"; "Record, don't block"; "Raise the cap to 1.6x instead" [S]
+  - built as: `data.stale_nav = "wait"` in both books (the core's was `report`; C4 had none), `risk.drawdown_read = "freshest"` in both, the corporate-action reader's `names_nothing` label with no key, and `max_gross_x_equity` 1.6 in `ops/sleeves/events_sleeves.json` [V]
+  - the measurements they rest on: sessions with at least one late NAV, core 22 of 28 and C4 14 of 15; "$48,273 of $124,550 filled after the opening build (39%) trimmed held masked funds"; "the plan scaled every sleeve by 0.9586, to a gross of $146,125 on $99,892 (1.46×)"; "the core's 11-24 read has one, `3d567376` (a worthless removal dated 2026-11-23), applied to all 13 held names" [S]
+  - sessions with at least one NAV that repeated at the decide and never changed in the panel afterwards (`stands` > 0), on which `wait` would have decided at the 14:30 final check with CEFConnect down: core 22 of 28, C4 9 of 15; counted in this session from by_session.csv, one count, not re-derived by build_pack [U]
+  - the no-op: with `data.stale_nav` absent, `report` and `on`, `risk.drawdown_read` absent, and corporate-action rows that each name a symbol or carry a CUSIP, every output of the 22:00 decide, the 14:30 final check and the armed 15:52 send (exit codes, plan.json, nav_gate.csv, run records, send.json and the orders sent) is the same bytes on b912a56's code (`git archive b912a56`, unseeded and under PYTHONHASHSEED 1) and on this tree, on three books: a synthetic 13-fund panel, a copy of the real panels through 2026-09-25 with the live spec v9, and C4's generated 74-fund panel [V]
+  - every new test of the changed behaviour fails when run on b912a56's code, 2026-11-24 [V]
+  - the slots: the session job fires every :00 and :30 on every day, plus 15:52, 15:55, 12:52 and 12:55 on weekdays, and C4's is the same schedule; run firing by firing on a day whose repeat never changes, the book decides once, at 14:30 (11:30 on a 13:00 close), and sends once, at 15:52 (12:52), every earlier slot waiting and none running from 01:00 to 06:00 [V]
+  - what the events SEND allows at 1.6×: a plan at the cap uses 80% of equity in Reg T initial margin, and a set that does not add gross is refused by Reg T only below 80% of the planned equity (75% at 1.5×); maintenance passes while the account's measured ratio is at most 62.5% (66.7% at 1.5×); a set that adds gross is held to 1.6 × the lower of planned and live equity [V]
+  - Alpaca's paper-trading docs, fetched 2026-11-24: "You cannot change the account balance after it is created, unless you reset it" [S]
+- source: `results/ops/HEALTH_CHECK_2026-11-24.md` @ `08ffde8`; `results/ops/late_nav_2026-11-24/by_session.csv` @ `08ffde8`; `results/report/EVIDENCE_LOG.md` @ `9fd8bc2` (E-2026-11-24-63, branch `records-healthcheck-20261124`, PR #124); `quantt/session/nav_gate.py` @ `b912a56` (before the change); the change, `docs/RUNNER.md` "As built (2026-11-24)" and `quantt/session/tests/test_rulings_20261124_noop.py` are in the commit that carries this entry; https://docs.alpaca.markets/docs/paper-trading
+- supports: §5
+- status: current. On branch `runner-rulings-20261124`, committed locally, not pushed, not merged, installed nowhere; released on the VM only on the weekend of 2026-11-28/29 (E-2026-11-24-63: "After the half day"). The health check's note and E-2026-11-24-60 to -63 reach `main` with PR #124

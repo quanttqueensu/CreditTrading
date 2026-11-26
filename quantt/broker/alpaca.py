@@ -544,6 +544,16 @@ class AlpacaClient:
         present in the 2026-09-28 probe of the cef account; if one ever goes
         missing the session must stop, not size against a default.
         `equity` is "cash + long_market_value + short_market_value" [V].
+
+        EVERY ACCOUNT NUMBER MUST BE FINITE (independent review of 4b1890c, 2026-11-25).
+        `_num` reads Alpaca's strings through Decimal, which accepts "NaN", "nan",
+        "Infinity", "-Infinity" and turns "1e999" into infinity on the way to float. A NaN
+        is worse than a missing field: every comparison with it is False, so a NaN live
+        equity disabled gate 8 entirely and a NaN buying_power passed its buying-power
+        check (the reviewer's probe, run on both books' gate). So the account read raises
+        here, naming the field and the value, before any gate sees it. It is checked in
+        this one place and NOT in `_num`, so the fill, order and price paths, which have
+        their own checks, parse exactly as before; a finite string parses as it always did.
         """
         raw = self._get(self._base, "/v2/account")
         w = "GET /v2/account"
@@ -552,6 +562,10 @@ class AlpacaClient:
         out = {"id": raw["id"], "status": raw["status"], "currency": raw["currency"],
                "multiplier": str(raw["multiplier"]), "raw": raw}
         out.update({f: _num(raw, f, w) for f in self.ACCOUNT_NUMERIC})
+        bad = [f for f in self.ACCOUNT_NUMERIC if not math.isfinite(out[f])]
+        if bad:
+            raise UnexpectedResponse(w + ": " + "; ".join(
+                f"field {f!r} = {raw[f]!r} is not a finite number" for f in bad))
         out.update({f: _bool(raw, f, w) for f in self.ACCOUNT_BOOL})
         return out
 
@@ -1543,7 +1557,11 @@ class AlpacaClient:
         the gate's names in the missing role, and is otherwise recorded only.
         A row whose dates cannot be read is UNDATED (`_ca_event`): keyed by its
         hash and treated as inside every window, so it blocks until
-        acknowledged. A row naming one of `symbols` with a null, empty or
+        acknowledged. A ROW THAT NAMES NOTHING (team lead 2026-11-24, "Record,
+        don't block"): an unresolved row with no party symbol, no value in the
+        party fields it is missing and no CUSIP anywhere carries `names_nothing`
+        (`_ca_names_nothing`), and the gate records it and blocks on nothing;
+        a row naming a symbol or carrying a CUSIP is judged as before. A row naming one of `symbols` with a null, empty or
         non-string id, and every row of an id listed with different content,
         is keyed by its hash too (`_ca_key_events`) and judged on the windows
         like any other; it names ours, so it halts whenever the gate would halt
@@ -1917,7 +1935,10 @@ def _ca_event(r: dict, kind: str, date_field: str, parties, unread: list, bad: d
     symbol is null or empty, and `undated` (each unreadable date field and its
     raw value) when a date is absent or not YYYY-MM-DD; an unreadable date is
     None. Never raises: what the gate cannot read it judges fail-closed
-    (corp_actions.blocking_events: an undated event is inside every window)."""
+    (corp_actions.blocking_events: an undated event is inside every window).
+    `names_nothing` (team lead 2026-11-24, "Record, don't block"): set only on an
+    unresolved row that carries no identifier at all, no party symbol and no
+    CUSIP (`_ca_names_nothing`); the gate records it and it blocks nothing."""
     def day(f):
         return None if f in bad else _ca_date(r.get(f))[0]
     ev = {"type": kind, "date": day(date_field), "date_field": date_field,
@@ -1939,7 +1960,85 @@ def _ca_event(r: dict, kind: str, date_field: str, parties, unread: list, bad: d
         # Any other field unreadable (a ratio, a cash amount, a price, a CUSIP,
         # another date): its terms cannot be read, so it is fail-closed too.
         ev["faults"] = faults
+    # Only on a row the gate can read and key: an undated or faulted one, or one whose id
+    # is not usable (left out of `faults`, so checked here: reviewer of dcb447f, item 1d),
+    # stays as before, judged as each of the gate's names, and carries no label.
+    nameless = (None if (undated or faults or "id" in bad)
+                else _ca_names_nothing(r, parties, unread))
+    if nameless is not None:
+        ev["names_nothing"] = nameless
     return ev
+
+
+NAMES_NOTHING = ("no party symbol and no CUSIP anywhere on the row: it names no security, "
+                 "so nothing on it ties it to any fund of ours; recorded only (team lead "
+                 "2026-11-24, \"Record, don't block\")")
+
+
+# Key endings that name a security on a corporate-action row, whether the reader parses the
+# key or not (`_ca_names_nothing`): a party ticker (`symbol`, `new_symbol`, an unparsed
+# `underlying_symbol`), a CUSIP, an ISIN or a name. A row with any of them holding a value is
+# not a row that names nothing.
+_CA_IDENTIFYING_ENDINGS = ("symbol", "cusip", "isin", "name")
+
+
+def _ca_names_nothing(r, parties, unread) -> str | None:
+    """NAMES_NOTHING when an unresolved row carries no identifier at all, else None.
+
+    THE ROWS (results/ops/HEALTH_CHECK_2026-11-24.md §2 [S]): both books' gate read
+    BLOCKING on every session only because Alpaca publishes rows that name nothing.
+    The core's read for 2026-11-24 held one, 3d567376, a worthless removal processed
+    2026-11-23 with its subject symbol missing, no other party and no CUSIP; judged as
+    each of the gate's names in the missing role (corp_actions.blocking_events,
+    UNRESOLVED ROWS) it blocked for all 13 held funds. The team lead ruled on
+    2026-11-24, by question prompt, "Record, don't block": such a row is recorded,
+    in the gate's record and in data QA, labelled, and blocks nothing.
+
+    WHAT "NOTHING" MEANS, read narrowly on purpose, because a row classified here
+    leaves the gate (the same care as `_ca_bond_isin`). All of:
+      * the row is an object and has a missing party (`unread`);
+      * no party symbol on it reads as a ticker (`parties` empty): a row naming a
+        symbol is judged exactly as before;
+      * every missing party field is PRESENT and null or "" (reviewer of dcb447f,
+        item 1a: a field ABSENT from the row is not a row saying it has no party, it
+        is a row that does not say). A value that is not a ticker (a CUSIP, an ISIN,
+        garbage) is something, which `saw` records, so that row stays as before; so
+        does a `stock_movements` that is not a list or a leg that is not an object;
+      * no key anywhere on the row or its legs that ends in `symbol`, `cusip`, `isin`
+        or `name` holds anything but null or "" (`_CA_IDENTIFYING_ENDINGS`; reviewer,
+        items 1b and 1c: a ticker under a key the reader does not parse, such as
+        `underlying_symbol`, or an `isin`, names a security). A row with a CUSIP keeps
+        today's logic, the CUSIP table included (`_CaCusipTable`).
+    `_ca_event` asks only about a row whose dates and terms it could read and whose id is
+    usable: an undated or otherwise unreadable row stays fail-closed
+    (corp_actions.blocking_events, UNDATED), and a bad id is judged as before (item 1d),
+    so the label sits only on rows the gate records without blocking. Never raises
+    (EVERY FIELD VALIDATED, NOTHING RAISES)."""
+    if not isinstance(r, dict) or not unread or parties:
+        return None
+    legs = r.get("stock_movements")
+    if legs is not None and not (isinstance(legs, list) and all(isinstance(m, dict) for m in legs)):
+        return None                           # a leg the reader cannot read is not "nothing"
+    holders = [r] + list(legs or [])
+    for u in unread:
+        f = u["field"]
+        if u.get("saw"):
+            return None                       # a value was sent there
+        leg = re.fullmatch(r"stock_movements\[(\d+)\]\.symbol", f)
+        if leg is not None:
+            holder, key = legs[int(leg.group(1))], "symbol"
+        elif "[" in f or f == "stock_movements":
+            return None
+        else:
+            holder, key = r, f
+        if key not in holder or holder[key] not in (None, ""):
+            return None                       # absent is not "nothing" (item 1a)
+    for holder in holders:
+        for k, v in holder.items():
+            if isinstance(k, str) and k.lower().endswith(_CA_IDENTIFYING_ENDINGS) \
+                    and v is not None and v != "":
+                return None                   # a ticker, CUSIP, ISIN or name (items 1b, 1c)
+    return NAMES_NOTHING
 
 
 def _ca_key_events(cands: list, out: list, raw_rows: dict | None) -> None:

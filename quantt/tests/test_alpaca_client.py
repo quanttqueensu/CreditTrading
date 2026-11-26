@@ -228,6 +228,29 @@ def test_account_rejects_a_null_number_and_a_string_boolean(env_file, sleeps):
             c.account()
 
 
+@pytest.mark.parametrize("field", ["equity", "buying_power"])
+@pytest.mark.parametrize("value", ["NaN", "nan", "Infinity", "-Infinity", "1e999"])
+def test_account_rejects_a_number_that_is_not_finite_naming_it(env_file, sleeps, field, value):
+    """Independent review of 4b1890c (2026-11-25): Decimal reads these, and a NaN live
+    equity disabled gate 8 (every comparison with NaN is False). The account read refuses."""
+    c, _ = client(env_file, sleeps, route({"/v2/account": FakeResp(200, {**ACCOUNT, field: value})}))
+    with pytest.raises(al.UnexpectedResponse, match=f"{field}.*{value}.*not a finite number"):
+        c.account()
+
+
+@pytest.mark.parametrize("value", ["100000.5", "0", "-0", "1e5", "49802.32", "0.000001",
+                                   "-1234.5", "99741", 12345.6, 7])
+def test_a_finite_account_number_parses_exactly_as_before(env_file, sleeps, value):
+    """The finiteness check is in account() alone and changes no finite value: each parses to
+    float(Decimal(str(v))), `_num`'s own rule, which is untouched."""
+    from decimal import Decimal
+    c, _ = client(env_file, sleeps, route({"/v2/account": FakeResp(200, {**ACCOUNT, "equity": value,
+                                                                          "buying_power": value})}))
+    a = c.account()
+    assert a["equity"] == a["buying_power"] == float(Decimal(str(value)))
+    assert al._num({"x": "NaN"}, "x", "w") != al._num({"x": "NaN"}, "x", "w")   # _num itself unchanged
+
+
 def pos(sym, qty, side):
     return {"symbol": sym, "qty": qty, "side": side, "avg_entry_price": "10"}
 

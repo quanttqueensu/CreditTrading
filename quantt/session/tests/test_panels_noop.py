@@ -89,6 +89,17 @@ pins are unchanged, byte for byte. Their real-panel pair now reads v8 from git a
 862b1d0 (`test_combine_noop.v8_spec`, `_v8_input`) instead of the live file, so they
 still run. The book json still names the live spec's path, as when they were made.
 
+THE TEAM LEAD'S RULINGS OF 2026-11-24 MOVED TWO RUNNER KEYS of the released book json:
+`data.stale_nav` from "report" to "wait" ("Wait on repeated NAVs"), and a new
+`risk.drawdown_read = "freshest"` ("Previous close, labelled"). 862b1d0's code knows
+neither value, so these pins are proofs about the book json AS IT WAS PINNED: `_book`
+puts both keys back to their values at 862b1d0 (PINNED_RUNNER_KEYS: stale_nav "report",
+no drawdown_read) before it hashes or runs anything, and every pin, `book` hashes
+included, is unchanged, byte for byte. The two new values are proved separately: with
+each key absent, or `report` and `on`, the session is b912a56's byte for byte
+(test_rulings_20261124_noop.py, pinned on b912a56's code), and what each new value does
+is tested in test_nav_gate_wait.py and test_drawdown_freshest.py.
+
 THE BOOK'S PROSE IS NOT HASHED (release-check of 336df9d, QR3, 2026-11-03). `_runner_keys`
 drops the top-level `description` too (PROSE_KEYS): no code reads it, and the core's named
 v8 x1.13 after v9 x1.30 shipped. Correcting it changed only the six `book` hashes, which
@@ -141,6 +152,10 @@ from quantt.session.tests.test_missing_nav_hold import (
 )
 
 MISSING_NAV_KEYS = ("missing_nav", "missing_nav_max_sessions", "_missing_nav_note")
+# The runner keys the 2026-11-24 rulings moved, at the values these pins were made on
+# (module docstring, THE TEAM LEAD'S RULINGS OF 2026-11-24).
+PINNED_RUNNER_KEYS = {"stale_nav": "report"}
+UNPINNED_RISK_KEYS = ("drawdown_read", "_drawdown_read_note")
 GATE_BLOCK = "corporate_actions"     # main's gate (module docstring); 5e627ff never reads it
 
 
@@ -177,6 +192,9 @@ def _book(work: Path, spec_path: Path, key: bool, *, released: bool = False) -> 
     CORPORATE-ACTION GATE), unless `released`: then the json is exactly as
     released, gate and hold included, and `key` must say the hold is on."""
     book = json.loads(rn.BOOKS["cef"].book_path.read_text())
+    # The keys the 2026-11-24 rulings moved, put back to the values these pins were made on.
+    book["data"] = {**book["data"], **PINNED_RUNNER_KEYS}
+    book["risk"] = {k: v for k, v in book["risk"].items() if k not in UNPINNED_RISK_KEYS}
     if released:
         assert key and (book.get("data") or {}).get("missing_nav") == HOLD, book.get("data")
         data = dict(book.get("data") or {})
