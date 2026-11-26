@@ -1518,6 +1518,71 @@ the gates, decide, the NAV gate and the scheduler units are untouched.
   reads `INCOMPLETE eod_equity`, as it reads `INCOMPLETE prices_nav` until
   the evening NAVs arrive.
 
+## As built (2026-11-25): the events account's P&L of record, and the events book on the state surfaces
+
+Team lead, 2026-11-25, by question prompt: "Build now, ship Saturday" (docs/ROADMAP.md 7.2 and
+7.3; E-2026-11-25-61). The events paper account (book `events`, quantt/sleeves) gets the record
+the core and C4 have: Alpaca's end-of-day portfolio history, in `<events state>/eod_equity.csv`,
+through the same code. Until now it had only its 17:35 after-close reading (verify.json `equity`,
+the `_book` rows of sleeve_scores.csv) and its per-sleeve marks. Nothing on any order path
+changes: no runner, gate, plan or send is touched.
+
+- **The collection is the collector's own step.** `python3 -m quantt.collect --book events` runs
+  `step_eod_equity` and nothing else (`collect.BOOKS["events"]`, `ACCOUNT_ONLY_BOOKS`): the same
+  file contract, the same rewrite of every funded session, the same freshest-row rule (a point is
+  written only once its stamp has passed by Alpaca's clock) and the same client read with the
+  half-day stamp rule of PRs #83/#84. The events book has no panels, so its context holds none and
+  a fetcher or CEFConnect read for it raises by name. Its start, like C4's, is the team lead's to
+  state: the installer's `--eod-from`, written as `QUANTT_EOD_FROM`; without it the step fails
+  naming the installer. The state directory must be named `events`.
+- **Where it runs, and why there.** `quantt-events-collect.service` and `.timer`, written by
+  `quantt/sleeves/deploy/install_events_vm.sh` beside the plan, send and verify units, because
+  that installer owns the events key file (`/run/quantt-events/alpaca.env`), the 0700 state
+  directory and the unit names; `install_vm.py` only registers the two names
+  (`EVENTS_UNIT_FILES`) so a C4 or `--reports` install does not refuse beside them. Not a step of
+  VERIFY: verify runs at 17:35, a full day's point is stamped 20:00 New York and was published
+  around 03:10 to 03:40 on the nights measured. The timer fires at :20 and :50 from 17:20 to
+  08:50, every day: the first slot after a half day's 17:00 stamp, and none in the trading day,
+  so it never spends the events account's request budget beside a PLAN or a SEND. Its unit is
+  `DRY_RUN=1` and is never edited to arm; the collector calls GETs only.
+- **On the surfaces.** `ops.prod_state` reads the events book in the same ssh call as the core
+  and C4 (`EVENTS_SCRIPT`): armed or not by gates 1 and 2 on its SEND unit, its four timers,
+  AUTO_ARMED, the newest verify.json's verdict and account reading (a snapshot), its plan, and its
+  P&L files. orient PNL prints its official cumulative, high-water mark, drawdown, realised vol
+  and last ten sessions through the core's `official_pnl` and `pnl_table`, with the columns its
+  records have: official (eod_equity.csv), snapshot (`_book` equity_change) and ledger (`_book`
+  day_change, the sleeves marked at the daily-bar close), under its own legend and never summed
+  with another book. `ops.daily_page` reads it as a third account (official history only; "no
+  risk report is built" is said as UNMEASURED), sums all three over their common sessions and
+  names it as left out while it has no history. Summing all three restarts the combined line on
+  the events account's first official session; one line says so and points to each book's own
+  section for the core and C4 record before it (team lead, 2026-11-25, "All three only"). The
+  events start passed to the installer is `--eod-from 2026-11-20` (team lead, 2026-11-25: the
+  first plan read $100,000 that day, and nothing traded before it). The SessionStart banner's
+  3-second call leaves the events reads out (`books=OTHER_VM_BOOKS`; it prints no per-book line);
+  orient keeps them. Each events timer's is-enabled is read on its own, so a timer not yet
+  installed reads "not installed yet" and hides nothing else. The events verdict is shown as
+  VERIFY wrote it, PASS, WATCH or FAIL, never WATCH as PASS (team lead, 2026-11-25: a day whose
+  buying-power fit kept under half the opening notional reads WATCH "so it shows on the morning
+  page"; the runner side is on `runner-rulings-20261124`): orient from the newest verify.json by
+  the runner's own rule (`prod_state.events_verdict_word`, FAIL if not `ok`, else WATCH if
+  `watch` holds an item, else PASS), with the watch items listed; the daily page from the last
+  `<date> <WORD> events` line of `logs/verify.out.log`, the only line that leaves the VM. Both read
+  PASS and FAIL before that branch is merged and WATCH after it. The public site needed no change: its exporter
+  reads every book's eod_equity.csv by one function and the portfolio prefers an official
+  history, so the Event Book switches from its after-close readings when the file appears
+  (`dashboard/tests/test_events_official.py`).
+- **Not extended: the morning P&L report.** `scripts/ops/pnl_report.py` is the CEF books'
+  attribution (hold split into NAV and discount parts, fill cost, fees, distributions, factor
+  readout); none of it applies to the events book. The smallest events report, official against
+  the snapshot and the runner's ledger by session, is orient PNL's events table; per sleeve, it is
+  `quantt.sleeves.promote`'s job.
+- **Not built: HALVE and KILL for events** (ROADMAP 7.4). The series exists now; the levels are the
+  team lead's to set.
+- **No-op.** With no events record anywhere, the core's and C4's collector output, prod_state
+  readings and lines, orient PNL blocks and daily-page sections equal f1003a8's, loaded from git
+  (`quantt/collect/tests/test_collect_events.py`, `ops/tests/test_events_surfaces.py`).
+
 ## As built (2026-10-13): the stale-NAV gate, in `report` mode first
 
 **The defect.** Yahoo serves a NAV row dated D that still carries an older NAV, and

@@ -112,6 +112,40 @@ is "cef"); nothing runs this until the installer step adds C4's units. With
 (release-20261029-3) made (quantt/collect/tests/test_collect_books.py; the proof
 was re-based from 29e5dc0 when step 3 met main's SECOND SOURCE UNAVAILABLE).
 
+THE EVENTS BOOK: ITS P&L OF RECORD AND NOTHING ELSE (docs/ROADMAP.md 7.3; team lead
+2026-11-25, "Build now, ship Saturday")
+------------------------------------------------------------------------------
+`--book events` runs ONE step, `eod_equity`, on the events paper account
+(`AlpacaClient.from_environment("events")`, GETs only), into
+`<events state>/eod_equity.csv`. It is the same function, file contract, freshest-row
+rule (a point is written only once its own stamp has passed by Alpaca's clock), the same
+client read with its half-day stamp rule (`AlpacaClient.eod_equity_history`: 17:00 New
+York after a 13:00 close, 20:00 after a 16:00 one), the same revision log and the same
+UNMEASURED-never-a-fallback readers downstream as the core's and C4's. A second
+implementation would be a second place for the half-day rule to be wrong on 2026-11-27.
+  * WHY ONLY THAT STEP. The events book trades decision files on live data
+    (quantt/sleeves); it has no price or NAV panel, no CEFConnect cross-check and no
+    official-close file of its own, and its verify (17:35) already reads the account
+    after the close (verify.json `equity`, a labelled snapshot). What it lacked was
+    Alpaca's end-of-day history, which the team lead ruled on 2026-10-19 is the
+    official daily P&L of every paper account. `ACCOUNT_ONLY_BOOKS` names the books
+    built this way; their context holds no panel directory and refuses, by name, any
+    subprocess or CEFConnect read (`build_ctx`), so a step added to their list that
+    reads a panel fails loudly instead of reading the core's.
+  * `eod_from`, as for C4: the date the account was first funded is the team lead's
+    to state. The events installer records it (`install_events_vm.sh --eod-from`,
+    required) as QUANTT_EOD_FROM in quantt-events-collect.service. Without it the
+    step fails naming it. Days before funding come back from Alpaca as equity 0 and
+    the client drops them by name, so a date on or before funding gives the same file;
+    a later one would cut real rows, which is why it is never guessed here.
+  * The state directory must be named `events` (`state_dir_name`), as the events
+    runner requires: its `<state>/<day>/` directories and ledger live there, and the
+    collector adds only `data/` (status.json, report.json, the lock), `data.log` and
+    `eod_equity.csv`, none of which the runner reads.
+With `--book cef` or `--book c4` every command, call, file and line is unchanged
+(quantt/collect/tests/test_collect_events.py runs both books through this file and
+through f1003a8's, with no events file anywhere, and compares every output).
+
 EXIT CODES
 ----------
 0  complete, or idle (nothing to do). Complete may carry a second source that
@@ -246,7 +280,34 @@ BOOKS = {"cef": {"book_path": "ops/books/cef_discount_book.json",
          "c4": {"book_path": None,
                 "eod_from": None,    # the installer's QUANTT_EOD_FROM: module docstring, THE C4 BOOK
                 "steps": C4_STEPS, "data_book": "c4", "close_universe": None,
-                "spike_flag": True, "state_dir_name": "c4"}}
+                "spike_flag": True, "state_dir_name": "c4"},
+         # The events paper account (module docstring, THE EVENTS BOOK): its P&L of record
+         # only. data_book/close_universe/spike_flag are never read for it: no step it runs
+         # touches a panel, and build_ctx gives it none (ACCOUNT_ONLY_BOOKS).
+         "events": {"book_path": None,
+                    "eod_from": None,    # install_events_vm.sh --eod-from, as QUANTT_EOD_FROM
+                    "steps": ("eod_equity",), "data_book": None, "close_universe": None,
+                    "spike_flag": False, "state_dir_name": "events"}}
+# Books whose collector reads the account and nothing else (THE EVENTS BOOK). Each may
+# list only these steps: they need a client and a state directory, never a panel.
+ACCOUNT_ONLY_BOOKS = ("events",)
+ACCOUNT_STEPS = ("eod_equity",)
+# Which installer records a book's QUANTT_EOD_FROM, for the message when it is missing.
+# C4's wording is the one this step has printed since C4 was built.
+EOD_FROM_INSTALLER = {"c4": "install_vm --book c4 --eod-from",
+                      "events": "quantt/sleeves/deploy/install_events_vm.sh --eod-from"}
+
+
+def check_account_only_books(books: dict = BOOKS) -> None:
+    """Raise when an account-only book lists a step that is not an account step. Run at
+    import (below), so a bad list never runs a single slot."""
+    for b in ACCOUNT_ONLY_BOOKS:
+        if not set(books[b]["steps"]) <= set(ACCOUNT_STEPS):
+            raise RuntimeError(f"BOOKS[{b!r}] lists {books[b]['steps']}; an account-only book may "
+                               f"run only {ACCOUNT_STEPS} (module docstring, THE EVENTS BOOK)")
+
+
+check_account_only_books()
 
 EXIT_OK, EXIT_INCOMPLETE, EXIT_UNEXPECTED = 0, 5, 20
 
@@ -287,7 +348,8 @@ class Ctx:
     book: str
     client: Any                  # the GET surface of quantt.broker.alpaca.AlpacaClient
     state_dir: Path              # QUANTT_STATE_DIR
-    cef_dir: Path                # the book's panels: data/cef, or data/cef_c4 for C4
+    cef_dir: Path | None         # the book's panels: data/cef, or data/cef_c4 for C4; None
+                                 # for an account-only book (events), which has none
     repo: Path
     book_path: str | None        # repo-relative, as fetch_daily's --book takes it; None: C4
     deployed: list               # frozen.universe
@@ -909,14 +971,14 @@ def step_eod_equity(ctx: Ctx, day: dt.date, clk: dict, status: dict) -> dict:
     """
     eod_from = BOOKS[ctx.book]["eod_from"]
     if eod_from is None:
-        eod_from = ctx.eod_from          # C4: the installer's QUANTT_EOD_FROM (main)
+        eod_from = ctx.eod_from          # C4, events: the installer's QUANTT_EOD_FROM (main)
     if eod_from is None:
-        # C4 (module docstring, THE C4 BOOK): never a made-up start for the
-        # official series. Fails visibly until the installer records it.
+        # C4 and events (module docstring, THE C4 BOOK, THE EVENTS BOOK): never a made-up
+        # start for the official series. Fails visibly until the installer records it.
         raise StepFailed(f"BOOKS[{ctx.book!r}]['eod_from'] is not set and {EOD_FROM_ENV} is not "
                          f"in this run's environment: the date this book's paper account was "
-                         f"first funded is not recorded; the installer records it (install_vm "
-                         f"--book {ctx.book} --eod-from) before the EOD series is read",
+                         f"first funded is not recorded; the installer records it "
+                         f"({EOD_FROM_INSTALLER[ctx.book]}) before the EOD series is read",
                          {"flags": [], "gaps": []})
     points = ctx.client.eod_equity_history(eod_from, day)
     now = clk["timestamp"]
@@ -1305,8 +1367,26 @@ class _CollectorLock:
             self.fd = None
 
 
+def no_panels(book: str) -> Callable:
+    """The `run` and `cefconnect_nav` of an account-only book (THE EVENTS BOOK): a reader
+    that refuses, naming the book. Such a book has no panels, so a step that would run a
+    fetcher or read CEFConnect for it is a mistake in its step list, and it fails here
+    instead of reaching another book's data."""
+    def refuse(*args, **kwargs):
+        raise RuntimeError(f"--book {book} is an account-only book (collect.ACCOUNT_ONLY_BOOKS): "
+                           f"it has no panels, fetchers or second source; only "
+                           f"{ACCOUNT_STEPS} may run for it")
+    return refuse
+
+
 def build_ctx(book: str, state_dir: Path) -> Ctx:
     from quantt.broker.alpaca import AlpacaClient
+    if book in ACCOUNT_ONLY_BOOKS:
+        # THE EVENTS BOOK: the account and the state directory, nothing else. cef_dir is
+        # None, so a panel read raises a TypeError at once rather than opening a path.
+        return Ctx(book=book, client=AlpacaClient.from_environment(book), state_dir=state_dir,
+                   cef_dir=None, repo=REPO, book_path=None, deployed=[],
+                   run=no_panels(book), cefconnect_nav=no_panels(book))
     if BOOKS[book]["data_book"] is None:
         from scripts.cef.spec import frozen
         return Ctx(book=book, client=AlpacaClient.from_environment(book), state_dir=state_dir,
@@ -1328,7 +1408,7 @@ EOD_FROM_ENV = "QUANTT_EOD_FROM"
 def eod_from_from_env(book: str, env) -> dt.date | None:
     """The installer's record of when `book`'s account was first funded, or None.
 
-    Only for a book whose BOOKS entry has no constant start (C4). The value must
+    Only for a book whose BOOKS entry has no constant start (C4, events). The value must
     be an ISO date (YYYY-MM-DD) exactly; anything else raises, because a start
     the collector half-understood would date the official series wrongly. For a
     book WITH a constant (the core) the variable must be absent: two starts for
@@ -1381,7 +1461,7 @@ def main(argv=None, *, make_ctx=build_ctx, env=None) -> int:
     ctx = None
     try:
         ctx = make_ctx(args.book, state_dir)
-        if eod_from is not None:     # C4 only (eod_from_from_env); the core's ctx is untouched
+        if eod_from is not None:     # C4 and events only (eod_from_from_env); the core's ctx is untouched
             ctx.eod_from = eod_from
         return collect(ctx)
     except Exception as e:  # noqa: BLE001 -- recorded below, traceback to stderr, exit 20

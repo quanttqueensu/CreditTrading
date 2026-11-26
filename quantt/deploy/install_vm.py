@@ -593,10 +593,12 @@ SHADOW_UNIT_FILES = ("quantt-shadow-secret.service", "quantt-shadow.service", "q
 # main, as the note above asks, so a C4 or `--reports` install does not refuse beside them.
 # THESE UNITS SEND ORDERS (the events paper account). Knowing their names changes nothing
 # about them: this installer never writes, starts, stops or arms them, and a drop-in or a
-# stray `quantt-events-*` file that is not one of these seven is still refused by name.
+# stray `quantt-events-*` file that is not one of these nine is still refused by name.
+# `collect` (2026-11-25, docs/ROADMAP.md 7.3) is the events account's P&L of record, the
+# collector's eod_equity step, written by that installer too.
 # Pinned to the shell installer by test_events_unit_names_are_the_ones_the_events_installer_writes.
 EVENTS_UNIT_FILES = ("quantt-events-secret.service",) + tuple(
-    f"quantt-events-{job}.{kind}" for job in ("plan", "send", "verify") for kind in ("service", "timer"))
+    f"quantt-events-{job}.{kind}" for job in ("plan", "send", "verify", "collect") for kind in ("service", "timer"))
 
 # The public site's nightly build (dashboard/deploy/install_site_vm.sh, team lead 2026-11-23):
 # one service and its timer, as user quantt, with no network and the state read-only. It sends

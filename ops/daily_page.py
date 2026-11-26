@@ -22,9 +22,26 @@ an order (CLAUDE.md: any monitor is read-only). It prints no position list: only
 counts, and the risk report's own summary lines, which may name a book's largest holding.
 
 NO FALLBACKS. A file that cannot be read is UNMEASURED and named, for that book only. The
-combined line is printed only over the sessions BOTH accounts have an official row for, and
-says how many; a book whose newest official row is older than the other's is named, never
-padded with its last value. Nothing is carried forward or filled.
+combined line is printed only over the sessions EVERY account it sums has an official row for,
+and says how many; a book whose newest official row is older than another's is named, never
+padded with its last value, and an account with no readable history is named as left out of
+it. Nothing is carried forward or filled.
+
+THE EVENTS ACCOUNT (2026-11-25, docs/ROADMAP.md 7.2; team lead, "Build now, ship Saturday").
+The event sleeves' paper account is a third account (`EOD_ONLY_BOOKS`). Its official history is
+the same file, `<state>/events/eod_equity.csv`, written by the same collector step, read here by
+the same `eod_rows`. It has no nightly risk report (scripts/ops/risk_daily.py is the core's and
+C4's), so its section says so as an UNMEASURED line rather than printing a drawdown judged
+against lines nobody has set: its HALVE and KILL levels are the team lead's (ROADMAP 7.4). Until
+its collector has written the file, its section reads UNMEASURED and the combined line sums the
+other two, naming it as left out. Once it has, the combined line sums all three over the sessions
+all of them share, so it restarts on the events account's first official session, and says so
+(team lead, 2026-11-25, "All three only"); the core and C4 record before that date is in each
+book's own section. Its section also carries the newest verdict its VERIFY printed: the last line
+of `<state>/events/logs/verify.out.log` shaped `<date> <WORD> events <reason>`, the word as
+written. PASS or FAIL today; WATCH once the runner reads a day whose buying-power fit sent under
+half its opening notional as WATCH (team lead, 2026-11-25: "so it shows on the morning page").
+WATCH is never shown as PASS. Only that one line leaves the VM (`grep | tail` there).
 
 WHAT "COMBINED" MEANS. The sum of the accounts' official equity on each common session, and
 its change. The accounts are separate paper accounts with separate limits; there is no
@@ -49,6 +66,10 @@ from pathlib import Path
 from ops import prod_state as ps
 
 BOOKS = ("cef", "c4")
+EOD_ONLY_BOOKS = ("events",)        # official history only; no risk report (docstring, THE EVENTS ACCOUNT)
+VERIFY_LOG = "logs/verify.out.log"  # the events VERIFY unit's stdout (install_events_vm.sh)
+# A verdict line as the events VERIFY prints it: `<date> <WORD> <book> <reason>` (quantt/sleeves/run.py).
+VERDICT_LINE = re.compile(r"(\d{4}-\d{2}-\d{2}) (PASS|WATCH|FAIL) (\S+) (.*)")
 STATE_ROOT = "/home/quantt/quantt_state"
 SHADOW_SCOREBOARD = "/home/quantt-shadow/shadow_state/SCOREBOARD.md"
 EOD_COLUMNS = ("date", "equity", "change_usd", "read_at_utc")
@@ -59,6 +80,8 @@ BEGIN, END, MISSING, DONE = "@@BEGIN ", "@@END ", "@@MISSING ", "@@DONE"
 # (mode 700). A file that is not there prints a MISSING line, never an empty section.
 REMOTE_SCRIPT = "\n".join(
     [f"""emit() {{ if sudo test -r "$2"; then echo "{BEGIN}$1"; sudo cat "$2"; echo; echo "{END}$1"; else echo "{MISSING}$1 $2"; fi; }}"""]
+    + [f"emit eod_{b} {STATE_ROOT}/{b}/eod_equity.csv" for b in EOD_ONLY_BOOKS]
+    + [f"""if sudo test -r {STATE_ROOT}/{b}/{VERIFY_LOG}; then echo "{BEGIN}verify_{b}"; sudo cat {STATE_ROOT}/{b}/{VERIFY_LOG} | grep -E '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}} (PASS|WATCH|FAIL) {b} ' | tail -n 1; echo; echo "{END}verify_{b}"; else echo "{MISSING}verify_{b} {STATE_ROOT}/{b}/{VERIFY_LOG}"; fi""" for b in EOD_ONLY_BOOKS]
     + [f"""emit eod_{b} {STATE_ROOT}/{b}/eod_equity.csv
 r=$(sudo ls -1 {STATE_ROOT}/{b}/reports/risk 2>/dev/null | grep '\\.json$' | sort | tail -1)
 if [ -n "$r" ]; then emit risk_{b} {STATE_ROOT}/{b}/reports/risk/$r; else echo "{MISSING}risk_{b} {STATE_ROOT}/{b}/reports/risk/*.json"; fi"""
@@ -140,8 +163,9 @@ def drawdown(equity: list) -> tuple:
     return hwm, equity.index(hwm), (equity[-1] / hwm - 1.0)
 
 
-def book_reading(book: str, got: dict, missing: dict) -> dict:
-    """One account's block. Each of its two inputs is read or named as UNMEASURED."""
+def book_reading(book: str, got: dict, missing: dict, risk_report: bool = True) -> dict:
+    """One account's block. Each of its two inputs is read or named as UNMEASURED; an account
+    with no risk report built (`risk_report` False: EOD_ONLY_BOOKS) says so in the same list."""
     out = {"book": book, "unmeasured": []}
     key = f"eod_{book}"
     if key in got:
@@ -157,6 +181,11 @@ def book_reading(book: str, got: dict, missing: dict) -> dict:
             out["unmeasured"].append(f"official P&L: {e}")
     else:
         out["unmeasured"].append(f"official P&L: {missing.get(key, key)} could not be read")
+    if not risk_report:
+        out["unmeasured"].append("risk report: none is built for this account; its drawdown is judged "
+                                 "against no HALVE or KILL line until the team lead sets them "
+                                 "(docs/ROADMAP.md 7.4)")
+        return out
     key = f"risk_{book}"
     if key in got:
         try:
@@ -175,6 +204,24 @@ def book_reading(book: str, got: dict, missing: dict) -> dict:
     return out
 
 
+def verdict_reading(out: dict, got: dict, missing: dict) -> dict:
+    """The newest verdict line of an EOD_ONLY account's VERIFY into `out["verify"]` (date, word,
+    reason), or an UNMEASURED line naming why. The word is kept as written: PASS, WATCH or FAIL."""
+    book, key = out["book"], f"verify_{out['book']}"
+    if key not in got:
+        out["unmeasured"].append(f"verify: {missing.get(key, key)} could not be read")
+        return out
+    line = got[key].strip()
+    m = VERDICT_LINE.fullmatch(line)
+    if not line:
+        out["unmeasured"].append(f"verify: no verdict line in {STATE_ROOT}/{book}/{VERIFY_LOG} yet")
+    elif not m or m.group(3) != book:
+        out["unmeasured"].append(f"verify: the newest verdict line is not `<date> <WORD> {book} ...`: {line[:120]!r}")
+    else:
+        out["verify"] = {"date": m.group(1), "word": m.group(2), "reason": m.group(4)}
+    return out
+
+
 def combined(books: list) -> dict:
     """The accounts summed over the sessions every measured account has an official row for."""
     have = [b for b in books if "_rows" in b]
@@ -187,9 +234,23 @@ def combined(books: list) -> dict:
     eq = [sum(m[d] for m in by) for d in common]
     hwm, i, dd = drawdown(eq)
     behind = [f"{b['book']} (newest official row {b['official']['last']})" for b in have if b["official"]["last"] != max(x["official"]["last"] for x in have)]
+    # The account(s) a book that is behind is behind: named, never "the other accounts" (release
+    # check of 573a1a4: with cef and c4 both a session behind events, each read as behind the other).
+    ahead = [b["book"] for b in have if b["official"]["last"] == max(x["official"]["last"] for x in have)]
+    # THE RESTART (team lead, 2026-11-25, "All three only"): the line sums every account over the
+    # sessions all of them share, so an EOD_ONLY account whose history begins later moves its start
+    # to that account's first session. It is said, with where the earlier record is; never hidden.
+    core = [b for b in have if b["book"] in BOOKS]
+    late = [b["book"] for b in have if b["book"] not in BOOKS]
+    restart = None
+    if core and late:
+        core_first = min(set.intersection(*[{d for d, _, _ in b["_rows"]} for b in core]))
+        if core_first < common[0]:
+            restart = {"on": common[0], "by": late, "before": [b["book"] for b in core], "core_first": core_first}
     return {"books": [b["book"] for b in have], "first": common[0], "last": common[-1], "sessions": len(common) - 1,
             "equity": eq[-1], "day_change": eq[-1] - eq[-2], "to_date": eq[-1] - eq[0], "start_equity": eq[0],
-            "hwm": hwm, "hwm_date": common[i], "drawdown": dd, "behind": behind}
+            "hwm": hwm, "hwm_date": common[i], "drawdown": dd, "behind": behind,
+            "left_out": [b["book"] for b in books if "_rows" not in b], "ahead": ahead, "restart": restart}
 
 
 def shadow_table(text: str) -> dict:
@@ -214,7 +275,9 @@ def shadow_table(text: str) -> dict:
 
 def build(raw: str) -> dict:
     got, missing = sections(raw)
-    books = [book_reading(b, got, missing) for b in BOOKS]
+    books = ([book_reading(b, got, missing) for b in BOOKS]
+             + [verdict_reading(book_reading(b, got, missing, risk_report=False), got, missing)
+                for b in EOD_ONLY_BOOKS])
     page = {"books": books, "combined": combined(books)}
     if "shadow" in got:
         try:
@@ -241,13 +304,25 @@ def render(page: dict) -> str:
     if "unmeasured" in c:
         out.append(f"- UNMEASURED: {c['unmeasured']}")
     else:
-        out.append(f"- Accounts {' + '.join(c['books'])}, over the {c['sessions']} session(s) both have an official row for "
+        every = "both" if len(c["books"]) == 2 else f"all {len(c['books'])}"
+        out.append(f"- Accounts {' + '.join(c['books'])}, over the {c['sessions']} session(s) {every} have an official row for "
                    f"({c['first']} to {c['last']}): equity ${c['equity']:,.2f}, last session {_usd(c['day_change'])}, "
                    f"to date {_usd(c['to_date'])} on ${c['start_equity']:,.2f}")
         out.append(f"- Drawdown {c['drawdown']:.2%} from the high-water mark ${c['hwm']:,.2f} ({c['hwm_date']}); for information: "
                    "there is no combined risk budget (team lead, 2026-11-18)")
+        r = c["restart"]
+        if r:
+            whose = (f"the {r['by'][0]} account's official history begins" if len(r["by"]) == 1 else
+                     f"the {' and '.join(r['by'])} accounts' official histories begin")
+            out.append(f"- The combined line restarts on {r['on']}, when {whose}: "
+                       f"it sums every account over the sessions all of them share (team lead, 2026-11-25). The "
+                       f"{' + '.join(r['before'])} record before that date is in each book's own section.")
         for b in c["behind"]:
-            out.append(f"- NOTE: {b} is behind the other account; the combined line stops at the last session both have")
+            out.append(f"- NOTE: {b} is behind the other account; the combined line stops at the last session both have"
+                       if len(c["books"]) == 2 else
+                       f"- NOTE: {b} is behind {' and '.join(c['ahead'])}; the combined line stops at the last session all have")
+        for b in c["left_out"]:
+            out.append(f"- NOTE: {b} has no readable official history (its section says why); the combined line leaves it out")
     for b in page["books"]:
         out += ["", f"## {b['book']}"]
         o = b.get("official")
@@ -255,6 +330,9 @@ def render(page: dict) -> str:
             out.append(f"- Official: equity ${o['equity']:,.2f} at the {o['last']} close, that session {_usd(o['day_change'])}, "
                        f"to date {_usd(o['to_date'])} over {o['sessions']} session(s) since {o['first']}")
             out.append(f"- Drawdown {o['drawdown']:.2%} from the high-water mark ${o['hwm']:,.2f} ({o['hwm_date']})")
+        v = b.get("verify")
+        if v:
+            out.append(f"- Last VERIFY {v['date']}: **{v['word']}** ({v['reason'][:160]})")
         r = b.get("risk")
         if r:
             out.append(f"- Risk report as-of {r['asof']} (written {r['generated_at']}, spec {r['spec_id']}): severity **{r['severity']}**")
