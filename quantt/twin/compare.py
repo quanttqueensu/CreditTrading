@@ -63,6 +63,13 @@ def tally(rows: list) -> dict:
         out[b] = {
             "sessions": len(mine), "both_traded": len(both),
             "only_alpaca": sum(1 for r in mine if r["alpaca_traded"] == "True" and r["twin_traded"] != "True"),
+            # Contract section 2 line 1 (sessions traded / scored): a session the Alpaca book traded and the
+            # twin did not counts AGAINST the twin when the day's verdict is FAIL (a refusal, a logout, a
+            # raise before STARTED), and apart when it is PASS (not sent by the human's choice).
+            "only_alpaca_against": sum(1 for r in mine if r["alpaca_traded"] == "True" and r["twin_traded"] != "True"
+                                       and r["verdict"] != "PASS"),
+            "only_alpaca_by_choice": sum(1 for r in mine if r["alpaca_traded"] == "True" and r["twin_traded"] != "True"
+                                         and r["verdict"] == "PASS"),
             "only_twin": sum(1 for r in mine if r["twin_traded"] == "True" and r["alpaca_traded"] != "True"),
             "twin_full": sum(int(r["twin_full"] or 0) for r in both),
             "twin_orders": sum(int(r["twin_orders"] or 0) for r in both),
@@ -105,7 +112,8 @@ def render(state: Path, *, aggregates: bool) -> str:
     lines.append("TALLY (the side-by-side so far)")
     for b, t in tally(rows).items():
         lines.append(f"  {b}: {t['sessions']} session(s), both traded {t['both_traded']}, only Alpaca "
-                     f"{t['only_alpaca']}, only twin {t['only_twin']}; filled in full twin {t['twin_full']}/"
+                     f"{t['only_alpaca']} ({t['only_alpaca_against']} against the twin, {t['only_alpaca_by_choice']} "
+                     f"not sent by choice), only twin {t['only_twin']}; filled in full twin {t['twin_full']}/"
                      f"{t['twin_orders']}, Alpaca {t['alpaca_full']}/{t['alpaca_orders']}; fill vs close twin "
                      f"{_fmt(t['twin_bp'])}bp, Alpaca {_fmt(t['alpaca_bp'])}bp, paired diff "
                      f"{_fmt(t['paired_diff_bp'])}bp over {t['paired_sessions']} session(s), SE "

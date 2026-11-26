@@ -410,7 +410,7 @@ def test_a_flat_block_the_account_record_disagrees_with_is_a_watch(state):
     assert b["status"] == r.WATCH, b["lines"][0]
     assert b["lines"][0].startswith(f"Factor exposure FLAT DISAGREES with the account at the close of {ASOF} (WATCH)")
     assert "shows 3 position(s), 1 long and 2 short (AAA, BBB, HQH)" in b["lines"][0]
-    assert not any(q in b["lines"][0] for q in ("1000", "1500", "500"))
+    assert not any(q in b["lines"][0].replace(str(state.parent.parent), "<tmp>") for q in ("1000", "1500", "500"))
     assert b["lines"][1:] == [FLAT_LINE]
     assert {k: b["data"]["flat_cross_check"][k] for k in ("positions", "long", "short")} == {"positions": 3, "long": 1, "short": 2}
     rep, code = r.run_report("cef", state, ASOF, now_utc=dt.datetime(2026, 11, 6, 3, 30, tzinfo=dt.timezone.utc),
@@ -514,7 +514,9 @@ def test_a_held_block_the_account_record_disagrees_with_is_a_watch(state, accoun
                                     "P&L job's fill rebuild (the positions its factor block is read from) holds 1 "
                                     "position(s) there, 0 long and 1 short")
     assert f"they differ on {len(differ)} symbol(s) ({words})" in b["lines"][0]
-    assert not any(q in b["lines"][0] for q in ("1000", "2000", "4000"))
+    # No quantity in the line. Its record path (under pytest's temp dir, whose number can be 1000, 2000 or
+    # 4000) is removed first, so the path can neither satisfy nor break the check.
+    assert not any(q in b["lines"][0].replace(str(state.parent.parent), "<tmp>") for q in ("1000", "2000", "4000"))
     assert b["data"]["positions_cross_check"]["differ"] == differ
     assert not any(ln.startswith("ACT") for ln in b["lines"])
     rep, code = r.run_report("cef", state, ASOF, now_utc=dt.datetime(2026, 11, 6, 3, 30, tzinfo=dt.timezone.utc),

@@ -337,7 +337,7 @@ def _verify(deps, date, scheduled: bool = False) -> int:
             ok, reason = False, "MISSED: no send ran for this session"
         elif send_d.get("exit", {}).get("name") == "NOTHING_TO_SEND":
             ok, reason = True, "nothing to send"
-        elif gates and gates <= run.DELIBERATE:
+        elif gates and gates <= run.BY_CHOICE:
             ok, reason = True, f"not sent by choice ({', '.join(sorted(gates))})"
         elif send_d.get("exit", {}).get("name") in ("REFUSED", "FAIL"):
             # The send ran and refused (or failed) before STARTED, its record says why: not MISSED.

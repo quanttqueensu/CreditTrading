@@ -107,3 +107,50 @@ def test_a_dry_run_that_raises_writes_no_send_record(tmp_path, monkeypatch):
     assert run.send(d, dry=True, session=S) == run.EXIT_REFUSED
     day = st["twin"] / "2026-11-27"
     assert run.latest_send_record(day) is None if day.exists() else True
+
+
+# -- the label REFUSED keeps the day a FAIL against the twin; the human's choice stays a PASS -----------
+
+def refused_day(tmp_path, cause, monkeypatch):
+    """Friday's send refused by `cause`; the Alpaca core book traded; verify at 17:45. Returns (rc, state)."""
+    from quantt.twin.tests.test_verify import alpaca_record
+    st, w, mk, d, out = world_and_books(tmp_path, dry_run="1" if cause == "dry_run" else "0")
+    if cause != "unarmed":
+        armed(st)
+    if cause == "gateway":
+        w.reachable = False
+    elif cause == "raise":
+        monkeypatch.setattr(run, "events_min_usd", lambda clone: (_ for _ in ()).throw(books.TwinRefused("stub")))
+    elif cause == "halt":
+        (st["twin"] / "HALT").write_text("the team lead's halt\n")
+    run.send(d)
+    monkeypatch.undo()
+    w.reachable = True
+    if cause == "halt":
+        (st["twin"] / "HALT").unlink()
+    alpaca_record(st, "cef", [("PDI", "buy", 20, 20.05)], [{"qty": 20, "filled_qty": "20"}])
+    mk.now = F.et(2026, 11, 27, 17, 45, 5)
+    d.out = io.StringIO()
+    rc = verify.verify(d)
+    return rc, st, d.out.getvalue()
+
+
+@pytest.mark.parametrize("cause", ["gateway", "raise"])
+def test_a_refused_day_is_a_fail_and_counts_against_the_twin(tmp_path, monkeypatch, cause):
+    from quantt.twin import compare
+    rc, st, text = refused_day(tmp_path, cause, monkeypatch)
+    assert rc == 1 and "FAIL twin REFUSED:" in text                                # (a) the verdict line
+    s = json.loads((st["twin"] / "status.json").read_text())
+    assert s["last_verify"]["ok"] is False and s["last_verify"]["reason"].startswith("REFUSED:")   # (a) status
+    t = compare.tally(compare.read_rows(st["twin"]))["cef"]
+    assert t["only_alpaca"] == 1 and t["only_alpaca_against"] == 1 and t["only_alpaca_by_choice"] == 0   # (b)
+    assert "1 against the twin" in compare.render(st["twin"], aggregates=True)
+
+
+@pytest.mark.parametrize("cause", ["dry_run", "halt", "unarmed"])
+def test_the_humans_choice_is_not_sent_by_choice_and_not_against_the_twin(tmp_path, monkeypatch, cause):
+    from quantt.twin import compare
+    rc, st, text = refused_day(tmp_path, cause, monkeypatch)
+    assert rc == 0 and "PASS twin not sent by choice" in text
+    t = compare.tally(compare.read_rows(st["twin"]))["cef"]
+    assert t["only_alpaca_against"] == 0 and t["only_alpaca_by_choice"] == 1

@@ -61,7 +61,14 @@ from quantt.sleeves import ledger
 from quantt.twin import books, combine, config, guard, status
 from quantt.twin.books import LEGACY, TwinRefused
 
+# The send's exit: a run refused only by these is DRY (10), any other refusal REFUSED (11). Unchanged.
 DELIBERATE = frozenset({"dry_run", "arming", "staging"})
+# Verify's "not sent by choice" (team lead via the coordinator, 2026-11-26): a refusal that is the HUMAN'S
+# choice, not the twin's failure: DRY_RUN not "0", not armed, a staging install, and a halt (the twin's
+# own HALT or a halt in either clone). Only these make a day a PASS; every other refusal is a FAIL that
+# counts against the twin (compare's only_alpaca_against). A book's own disarm or halt never refuses the
+# send: it holds that book (books.book_not_armed), so it is not a gate here.
+BY_CHOICE = DELIBERATE | {"halt"}
 EPOCH_FILE = "EPOCH.json"
 CALENDAR_LOOKBACK_DAYS = 14
 

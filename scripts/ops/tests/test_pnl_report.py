@@ -674,7 +674,8 @@ def test_a_phantom_fill_that_reconciles_is_caught_by_risk_dailys_cross_check(tmp
     b = RD.factor_block("cef", state, ASOF)
     assert b["status"] == RD.WATCH, b["lines"][0]
     assert b["lines"][0].startswith(f"Factor exposure FLAT DISAGREES with the account at the close of {ASOF} (WATCH)")
-    assert "shows 2 position(s), 1 long and 1 short (AAA, BBB)" in b["lines"][0] and "4000" not in b["lines"][0]
+    line = b["lines"][0].replace(str(tmp_path), "<tmp>")       # pytest's temp dir can be numbered 4000
+    assert "shows 2 position(s), 1 long and 1 short (AAA, BBB)" in line and "4000" not in line
     assert b["lines"][1:] == rep["factor"]["lines"] and not any(ln.startswith("ACT") for ln in b["lines"])
     assert b["data"]["flat_cross_check"]["positions"] == 2
 
@@ -1074,7 +1075,8 @@ def test_a_phantom_sale_that_reconciles_is_caught_by_the_cross_check(tmp_path):
     _account_record(state, ASOF, {"AAA": 4000, "BBB": -2000})
     b = RD.factor_block("cef", state, ASOF)
     assert b["status"] == RD.WATCH and b["data"]["positions_cross_check"]["differ"] == ["AAA"]
-    assert b["lines"][1:] == f["lines"] and "4000" not in b["lines"][0] and "2000" not in b["lines"][0]
+    line = b["lines"][0].replace(str(tmp_path), "<tmp>")       # pytest's temp dir can be numbered 4000 or 2000
+    assert b["lines"][1:] == f["lines"] and "4000" not in line and "2000" not in line
     rep, _ = run(tmp_path / "truth")
     truth = tmp_path / "truth" / "cef"
     _account_record(truth, ASOF, {"AAA": 4000, "BBB": -2000})
