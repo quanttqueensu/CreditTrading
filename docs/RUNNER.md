@@ -310,8 +310,11 @@ reading it": the last two answered on 2026-11-24 after the build of dcb447f).
     now and did not at the gate fails the session.
   - **Verify** is unchanged: a plan still deferred at the send reads `MISSED`, a FAIL. That
     needs every decide from 06:00 to have failed.
-  - **The shadow books** (`shadow/`) read no CEF panel and no plan of these books. The shadow
-    benchmark runs after verify on the decided plan, whenever it was decided.
+  - **The shadow books** (`shadow/`) read no CEF panel. Two of them, `c4_mirror` and
+    `c4_spy_hedge`, read C4's decided plan through the read-only feed
+    (`scripts/ops/c4_shadow_feed.py`, `docs/RUNBOOK.md` §8.15), whenever it was decided; no
+    other shadow book reads a plan of these books. The shadow benchmark runs after verify on
+    the decided plan, whenever it was decided.
 - **Revert.** The core: set `stale_nav` back to `report` (it then reads CEFConnect again, as
   before). C4: delete the key and its note.
 
