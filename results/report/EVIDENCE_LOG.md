@@ -6261,3 +6261,15 @@ that adds it does not exist when it is written.
 - source: `results/ops/ibkr_paper_move_2026-11-25/baseline.csv` (in the commit that carries this entry, from local copies of the VM's verify records read 2026-11-24 evening); `docs/SYSTEM.md` @ `3dd9911` (§5, before the block this commit adds); `results/ops/IBKR_PAPER_MOVE_2026-11-25.md` and `docs/SYSTEM.md` §5 "the paper books move to IBKR paper" (in the commit that carries this entry)
 - supports: §5
 - status: supersedes 2026-10-28's "Where paper runs meanwhile: Alpaca paper, unchanged" (a ruling recorded in `docs/SYSTEM.md` §5, not an evidence entry)
+
+### E-2026-11-26-60 · Release: release-20261126-1, the IBKR paper twin, installed on the VM from its own clone, NOT armed; the Alpaca books unchanged
+- kind: release
+- era: ALPACA
+- date: 2026-11-26
+- figures:
+  - release-20261126-1 = 4a069fc, merged to main through PR #131 after the fifth release check (GO; the four earlier runs NO-GO, each fixed) [S]
+  - installed into /home/quantt/prod/quantt-twin with its own venv; every twin job unit DRY_RUN=1, no AUTO_ARMED; the Alpaca books' clone stays at release-20261124-17 [S]
+  - on the VM before the tag, in staging and again from the tag: IBC logged in to the paper account with no 2FA; send --dry on 2026-11-25's saved plans built 201 MOC orders (est. $446,569), buying power USD 2,221,931.80 against a need of $386,589.07 at IBKR's USDCAD midpoint bar of 1.42435; the paper account is CAD-based and held 2 positions from 2026-09-28, seeded once under `legacy` [S]
+- source: `results/ops/IBKR_PAPER_MOVE_2026-11-25.md` @ `4a069fc`; `docs/RUNBOOK.md` §9 @ `4a069fc`
+- supports: §5
+- status: current
