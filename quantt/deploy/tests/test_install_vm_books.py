@@ -5,7 +5,10 @@ THE CORE (no `--book`, or `--book cef`). The installer of cee16ad
 c4-integrate was cut) is read from git (scripts/cef/tests/noop_base.py) and run
 beside this one in the same fake VM: the dry run's whole printed output (every
 check, step and rendered unit) is identical, and after `--apply` every unit file
-is identical, byte for byte. A default run writes no C4 unit.
+is identical, byte for byte. A default run writes no C4 unit. Since THE LOGS ARE ROOT'S
+(install_vm, 2026-11-26) the comparison goes through test_install_vm's `moved_logs`: the
+units' StandardOutput/StandardError lines and the one directory step moved, and no other
+line differs.
 
 C4 (`--book c4`). Its own seven units (quantt-c4-*), rendered from templates at
 the tag and checked key by key: its own state dir (quantt_state/c4), key file
@@ -33,7 +36,7 @@ import pytest
 
 from quantt.deploy import install_vm as iv
 from quantt.deploy.tests.test_install_vm import (CLOCK, NOW, REAL_REPO, FakeSystemd, World,
-                                                  git, values)
+                                                  assert_only_logs_moved, git, moved_logs, values)
 from quantt.deploy.tests.test_install_vm import world  # noqa: F401  (the fixture)
 
 EOD = "2026-09-29"
@@ -140,8 +143,18 @@ def _base_installer(tmp_path, monkeypatch):
     return load_at_base("quantt/deploy/install_vm.py", "install_vm_cee16ad", tmp_path, monkeypatch)
 
 
+def own_layout(mod, layout):
+    """`layout` as module `mod`'s own Layout class builds it. A base installer read from git must
+    compute its paths with its own Layout, or a property changed since (THE LOGS ARE ROOT'S moved
+    `log_dir`, 2026-11-26) would hand it today's paths and the no-op proof would compare today's
+    code with itself."""
+    if mod is iv:
+        return layout
+    return mod.Layout(layout.home, units_dir=layout.units_dir, sysroot=layout.sysroot)
+
+
 def _run_with(mod, world, argv, capsys):
-    rc = mod.main(argv, layout=world.layout, origin_url=str(world.origin),
+    rc = mod.main(argv, layout=own_layout(mod, world.layout), origin_url=str(world.origin),
                   localtime=world.localtime, run_cmd=world.cmds, as_user=[], euid=0,
                   dont_write_bytecode=True, user_ids=lambda u: (os.getuid(), os.getgid()),
                   now_utc=NOW, read_environ=world.cmds.read_environ, clock=lambda: CLOCK)
@@ -158,13 +171,16 @@ def test_the_cores_install_is_byte_identical_to_the_prod_releases_installer(
     rc_n, out_n = _run_with(iv, world, argv, capsys)
     rc_c, out_c = _run_with(iv, world, argv + ["--book", "cef"], capsys)
     assert rc_b == rc_n == rc_c == 0
-    assert out_n == out_b and out_c == out_b                     # every check, step and unit
+    # every check, step and unit; only the log lines moved (install_vm THE LOGS ARE ROOT'S)
+    assert_only_logs_moved(out_b, out_n, world.layout)
+    assert out_c == out_n
     assert out_b.count("(rendered, not written)") == len(iv.ALL_UNIT_FILES) == 7
-    # --apply: the files written are the base's, byte for byte.
+    # --apply: the files written are the base's, byte for byte, but for the log lines.
     assert _run_with(base, world, argv + ["--apply"], capsys)[0] == 0
     written = _unit_bytes(world, iv.ALL_UNIT_FILES)
     assert _run_with(iv, world, argv + ["--apply"], capsys)[0] == 0
-    assert _unit_bytes(world, iv.ALL_UNIT_FILES) == written
+    assert _unit_bytes(world, iv.ALL_UNIT_FILES) == {n: moved_logs(b.decode(), world.layout).encode()
+                                                     for n, b in written.items()}
     assert sorted(p.name for p in world.layout.units_dir.iterdir()) == sorted(iv.ALL_UNIT_FILES)
     # The core's constants are the ones they were.
     assert (base.SECRET_UNIT, base.ENV_FILE, base.SECRET_MAP, base.REQUIRED_AT_TAG) == \
@@ -216,7 +232,7 @@ def test_book_c4_installs_its_own_units_dry_and_leaves_the_cores_untouched(c4wor
                            env[3], "PYTHONUNBUFFERED=1"]
         assert values(u, "Unit", "Wants") == [iv.C4_SECRET_UNIT]
         assert values(u, "Unit", "Requires") == []
-        assert values(u, "Service", "StandardOutput") == [f"append:{state}/logs/"
+        assert values(u, "Service", "StandardOutput") == [f"append:{c4world.layout.log_root}/c4/"
                                                           f"{vj.job.log_stem}.out.log"]
         (cmd,) = values(u, "Service", "ExecStart")
         assert "--book c4" in cmd and "--book cef" not in cmd

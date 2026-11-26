@@ -443,7 +443,7 @@ def _page(verdict_line=None, missing_log=False):
     parts = full(eod_events=eod(EV))
     if verdict_line is not None:
         parts["verify_events"] = verdict_line
-    miss = {"verify_events": "/home/quantt/quantt_state/events/logs/verify.out.log"} if missing_log else None
+    miss = {"verify_events": "/var/log/quantt/events/verify.out.log"} if missing_log else None
     return dp.build(reply(parts, missing=miss))
 
 
@@ -464,8 +464,8 @@ def test_the_daily_page_shows_the_events_verdict_word_as_written(line, word):
 
 
 @pytest.mark.parametrize("kw, why", [
-    ({"verdict_line": ""}, "verify: no verdict line in /home/quantt/quantt_state/events/logs/verify.out.log yet"),
-    ({"missing_log": True}, "verify: /home/quantt/quantt_state/events/logs/verify.out.log could not be read"),
+    ({"verdict_line": ""}, "verify: no verdict line in /var/log/quantt/events/verify.out.log yet"),
+    ({"missing_log": True}, "verify: /var/log/quantt/events/verify.out.log could not be read"),
     ({"verdict_line": "2026-01-07 OK events fine"}, "verify: the newest verdict line is not"),
     ({"verdict_line": "2026-01-07 PASS cef traded"}, "verify: the newest verdict line is not"),
 ])
@@ -477,9 +477,10 @@ def test_no_readable_events_verdict_is_unmeasured_and_named(kw, why):
 def test_the_real_remote_line_ships_only_the_newest_verdict_line(tmp_path):
     """The daily page's own line for the events verdict, run under sh against a log in the runner's
     output: verdict lines, a REFUSED run and a traceback that ends in an empty line. `sudo` is a fake
-    that runs its arguments; the state root is moved under tmp_path."""
+    that runs its arguments; the log root (root's /var/log/quantt since 2026-11-26) is moved under
+    tmp_path."""
     import os
-    log = tmp_path / "quantt_state" / "events" / "logs" / "verify.out.log"
+    log = tmp_path / "var_log_quantt" / "events" / "verify.out.log"
     log.parent.mkdir(parents=True)
     log.write_text("2026-11-23 PASS events 46 symbol(s) filled\n"
                    f"2026-11-24 WATCH events {WATCH_ITEM} | 205 symbol(s) filled\n"
@@ -490,13 +491,45 @@ def test_the_real_remote_line_ships_only_the_newest_verdict_line(tmp_path):
     (bin_ / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
     (bin_ / "sudo").chmod(0o755)
     line = next(ln for ln in dp.REMOTE_SCRIPT.splitlines() if "verify_events" in ln)
-    line = line.replace(dp.STATE_ROOT, str(tmp_path / "quantt_state"))
+    line = line.replace(dp.LOG_ROOT, str(tmp_path / "var_log_quantt"))
     r = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=30,
                        env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"})
     got, missing = dp.sections(r.stdout)
     assert got == {"verify_events": f"2026-11-24 WATCH events {WATCH_ITEM} | 205 symbol(s) filled"} and not missing
     ev = dp.verdict_reading({"book": "events", "unmeasured": []}, got, missing)
     assert ev["verify"]["word"] == "WATCH"
+
+
+def test_the_verdict_is_read_from_roots_log_dir_and_never_from_the_old_one(tmp_path):
+    """THE LOG MOVED (daily_page docstring; team lead 2026-11-26): the events VERIFY's stdout is in root's
+    /var/log/quantt/events. A verdict only in the old `<state>/events/logs/verify.out.log` is history and
+    is not read in its place: the page says UNMEASURED and names the new file. Once the new file has a
+    verdict, that is the one shown. Fails on the reader before the move, which read the old file."""
+    import os
+    state, logs = tmp_path / "quantt_state", tmp_path / "var_log_quantt"
+    old = state / "events" / "logs" / "verify.out.log"
+    old.parent.mkdir(parents=True)
+    old.write_text("2026-11-27 PASS events 46 symbol(s) filled\n")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
+    (bin_ / "sudo").chmod(0o755)
+    line = next(ln for ln in dp.REMOTE_SCRIPT.splitlines() if "verify_events" in ln)
+    assert "/var/log/quantt/events/verify.out.log" in line and "/home/quantt" not in line and "/logs/" not in line
+    line = line.replace(dp.STATE_ROOT, str(state)).replace(dp.LOG_ROOT, str(logs))
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}
+
+    def read():
+        r = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=30, env=env)
+        got, missing = dp.sections(r.stdout)
+        return dp.verdict_reading({"book": "events", "unmeasured": []}, got, missing)
+
+    ev = read()
+    assert "verify" not in ev and ev["unmeasured"] == [f"verify: {logs}/events/verify.out.log could not be read"]
+    (logs / "events").mkdir(parents=True)
+    (logs / "events" / "verify.out.log").write_text("2026-11-30 FAIL events CCC holds ['CCC'] | booked\n")
+    ev = read()
+    assert ev["verify"] == {"date": "2026-11-30", "word": "FAIL", "reason": "CCC holds ['CCC'] | booked"}
 
 
 # ------------------------------------------- NO-OP: the core and C4 unchanged since f1003a8 --

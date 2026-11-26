@@ -51,10 +51,18 @@ other two, naming it as left out. Once it has, the combined line sums all three 
 all of them share, so it restarts on the events account's first official session, and says so
 (team lead, 2026-11-25, "All three only"); the core and C4 record before that date is in each
 book's own section. Its section also carries the newest verdict its VERIFY printed: the last line
-of `<state>/events/logs/verify.out.log` shaped `<date> <WORD> events <reason>`, the word as
+of `/var/log/quantt/events/verify.out.log` shaped `<date> <WORD> events <reason>`, the word as
 written. PASS or FAIL today; WATCH once the runner reads a day whose buying-power fit sent under
 half its opening notional as WATCH (team lead, 2026-11-25: "so it shows on the morning page").
 WATCH is never shown as PASS. Only that one line leaves the VM (`grep | tail` there).
+
+THE LOG MOVED (the release of 2026-11-29; team lead 2026-11-26, "Yes, in Sunday's release").
+systemd opens a unit's log as root, so the units' logs left `<state>/<book>/logs`, a directory
+the trading user owns, for root's `/var/log/quantt/<book>`, root:quantt 0750
+(quantt/sleeves/deploy/install_events_vm.sh, THE LOGS ARE ROOT'S). This page reads the new file only. Until the events VERIFY has run once after the
+release that moved it, the file is absent and the verdict is UNMEASURED, naming the path: the old
+file is history and is never read in its place (CLAUDE.md, no silent fallbacks). `sudo test` and
+`sudo cat` read a 0750 directory as they read the 0700 state directories.
 
 WHAT "COMBINED" MEANS. The sum of the accounts' official equity on each common session, and
 its change. The accounts are separate paper accounts with separate limits; there is no
@@ -80,7 +88,9 @@ from ops import prod_state as ps
 
 BOOKS = ("cef", "c4")
 EOD_ONLY_BOOKS = ("events",)        # official history only; no risk report (docstring, THE EVENTS ACCOUNT)
-VERIFY_LOG = "logs/verify.out.log"  # the events VERIFY unit's stdout (install_events_vm.sh)
+# The units' logs, root's since the release of 2026-11-29 (= quantt/deploy/install_vm.py LOG_ROOT; a test pins it).
+LOG_ROOT = "/var/log/quantt"
+VERIFY_LOG = "verify.out.log"       # the events VERIFY unit's stdout, in LOG_ROOT/<book> (install_events_vm.sh)
 # A verdict line as the events VERIFY prints it: `<date> <WORD> <book> <reason>` (quantt/sleeves/run.py).
 VERDICT_LINE = re.compile(r"(\d{4}-\d{2}-\d{2}) (PASS|WATCH|FAIL) (\S+) (.*)")
 STATE_ROOT = "/home/quantt/quantt_state"
@@ -102,7 +112,7 @@ REMOTE_SCRIPT = "\n".join(
     # A BOOK THAT TRADES AT IBKR (module docstring): the sources file, only when it is there.
     + [f"if sudo test -r {STATE_ROOT}/{b}/{SOURCES_FILE}; then emit src_{b} {STATE_ROOT}/{b}/{SOURCES_FILE}; fi"
        for b in (*BOOKS, *EOD_ONLY_BOOKS)]
-    + [f"""if sudo test -r {STATE_ROOT}/{b}/{VERIFY_LOG}; then echo "{BEGIN}verify_{b}"; sudo cat {STATE_ROOT}/{b}/{VERIFY_LOG} | grep -E '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}} (PASS|WATCH|FAIL) {b} ' | tail -n 1; echo; echo "{END}verify_{b}"; else echo "{MISSING}verify_{b} {STATE_ROOT}/{b}/{VERIFY_LOG}"; fi""" for b in EOD_ONLY_BOOKS]
+    + [f"""if sudo test -r {LOG_ROOT}/{b}/{VERIFY_LOG}; then echo "{BEGIN}verify_{b}"; sudo cat {LOG_ROOT}/{b}/{VERIFY_LOG} | grep -E '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}} (PASS|WATCH|FAIL) {b} ' | tail -n 1; echo; echo "{END}verify_{b}"; else echo "{MISSING}verify_{b} {LOG_ROOT}/{b}/{VERIFY_LOG}"; fi""" for b in EOD_ONLY_BOOKS]
     + [f"""emit eod_{b} {STATE_ROOT}/{b}/eod_equity.csv
 r=$(sudo ls -1 {STATE_ROOT}/{b}/reports/risk 2>/dev/null | grep '\\.json$' | sort | tail -1)
 if [ -n "$r" ]; then emit risk_{b} {STATE_ROOT}/{b}/reports/risk/$r; else echo "{MISSING}risk_{b} {STATE_ROOT}/{b}/reports/risk/*.json"; fi"""
@@ -261,7 +271,7 @@ def verdict_reading(out: dict, got: dict, missing: dict) -> dict:
     line = got[key].strip()
     m = VERDICT_LINE.fullmatch(line)
     if not line:
-        out["unmeasured"].append(f"verify: no verdict line in {STATE_ROOT}/{book}/{VERIFY_LOG} yet")
+        out["unmeasured"].append(f"verify: no verdict line in {LOG_ROOT}/{book}/{VERIFY_LOG} yet")
     elif not m or m.group(3) != book:
         out["unmeasured"].append(f"verify: the newest verdict line is not `<date> <WORD> {book} ...`: {line[:120]!r}")
     else:

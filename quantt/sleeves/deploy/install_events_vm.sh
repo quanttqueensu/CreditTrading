@@ -11,6 +11,7 @@
 # WHAT IT MAKES (nothing of the core book's or C4's is read, written or restarted)
 #   <quantt home>/quantt_state/events     the state directory (0700, user quantt). It must be
 #                                         named "events": quantt/sleeves/run.py refuses any other.
+#   /var/log/quantt/events                the units' logs (root:quantt 0750). See THE LOGS ARE ROOT'S.
 #   an ACL for user quantt                read-only, on <shadow state>/<slug>/decisions/ for the
 #                                         slugs in the clone's ops/sleeves/events_sleeves.json,
 #                                         and search-only (--x) on the three directories above
@@ -99,7 +100,20 @@ PY="${RUN_HOME}/venv/bin/python"               # = Layout.venv_python
 STATE_ROOT="${RUN_HOME}/quantt_state"
 STATE="${STATE_ROOT}/events"
 TWIN_STATE="${STATE_ROOT}/twin"                 # = quantt/deploy/install_vm.py TWIN_STATE_DIR_NAME
-LOGS="${STATE}/logs"
+# THE LOGS ARE ROOT'S (N8 in results/ops/IBKR_PAPER_MOVE_2026-11-25.md; team lead 2026-11-26, "Yes, in
+# Sunday's release"). systemd opens each unit's StandardOutput=append: file itself, as root, following a
+# symlink [U: from systemd's exec code as recalled, as install_twin_vm.sh notes; not re-read]. Until the
+# release of 2026-11-29 the files were in ${STATE}/logs, which quantt owns, so a process running as quantt
+# could have root append a unit's output to any file. They are in root's /var/log/quantt/events now,
+# root:quantt 0750 at both levels, as quantt/deploy/install_vm.py makes /var/log/quantt/cef and /c4
+# (LOG_ROOT, LOG_DIR_MODE; a test pins the two): quantt reads, cannot create or replace an entry, and
+# quantt-shadow cannot enter. check_logs refuses, before anything is changed, a log directory that is a
+# symlink or not root:quantt 0750, and a /var/log that others or quantt's group can write; this script
+# never re-owns one. ${STATE}/logs is left exactly as it is: the units' output before this release,
+# history, and nothing copies it (a copy made as root through a path quantt controls is the hole).
+LOG_ROOT="/var/log/quantt"
+LOGS="${LOG_ROOT}/events"
+LOG_OWNER="root"                               # a setting only so the tests can run check_logs as themselves
 RUN_NAME="quantt-events"
 RUN_DIR="/run/${RUN_NAME}"
 ENV_FILE="${RUN_DIR}/alpaca.env"
@@ -358,11 +372,46 @@ verify_access() {
 make_state() {
   step "state directory ${STATE} (0700, ${RUN_USER})"
   install -d -o "${RUN_USER}" -g "${RUN_USER}" -m 700 "${STATE}"
-  install -d -o "${RUN_USER}" -g "${RUN_USER}" -m 700 "${LOGS}"
   if as_shadow test -r "${STATE}"; then die "${SHADOW_USER} can read ${STATE}"; fi
   if as_shadow test -x "${STATE}"; then die "${SHADOW_USER} can enter ${STATE}"; fi
   if as_shadow test -w "${STATE}"; then die "${SHADOW_USER} can write ${STATE}"; fi
   [ ! -e "${STATE}/AUTO_ARMED" ] || echo "   WARNING: ${STATE}/AUTO_ARMED exists (kept). The units below are DRY_RUN=1, so nothing is sent; remove the file if you did not mean it"
+}
+
+is_log_dir() {
+  # $1 is a real directory (find never follows the name it is given) owned ${LOG_OWNER}:${RUN_USER},
+  # mode exactly 0750. find and ls only, so the tests run it where stat has no -c.
+  [ -n "$(find "$1" -maxdepth 0 -type d -user "${LOG_OWNER}" -group "${RUN_USER}" -perm 750 -print 2>/dev/null)" ]
+}
+
+check_logs() {
+  # THE LOGS ARE ROOT'S (the settings above). Reads only, before anything is changed.
+  step "log directory ${LOGS} (root:${RUN_USER} 0750: systemd opens the units' logs as root)"
+  parent="$(dirname "${LOG_ROOT}")"
+  if [ -L "${parent}" ] || [ ! -d "${parent}" ]; then die "${parent} is not a real directory"; fi
+  # A find that fails (no group ${RUN_USER}) refuses here; it never reads as "nobody can write it".
+  w="$(find "${parent}" -maxdepth 0 \( -perm -0002 -o \( -group "${RUN_USER}" -perm -0020 \) \) -print)" \
+    || die "cannot read the mode of ${parent} (is there a group ${RUN_USER}?)"
+  [ -z "${w}" ] || die "${parent} can be written by others or by group ${RUN_USER} ($(ls -ld "${parent}")): ${RUN_USER} could plant ${LOG_ROOT}"
+  for d in "${LOG_ROOT}" "${LOGS}"; do
+    if [ -L "${d}" ]; then
+      die "${d} is a symlink: systemd opens the units' logs as root, so it is never followed. Find out who made it, remove it, and re-run"
+    fi
+    if [ -e "${d}" ] && ! is_log_dir "${d}"; then
+      die "${d} is not a ${LOG_OWNER}:${RUN_USER} 0750 directory ($(ls -ld "${d}")). This script never re-owns one: find out who changed it, fix or remove it by hand, and re-run"
+    fi
+  done
+}
+
+make_logs() {
+  # Each absent directory, parent first, inside a parent only root can write (check_logs, again
+  # here), so nothing can be swapped in between the check and the install; each read back after.
+  check_logs
+  for d in "${LOG_ROOT}" "${LOGS}"; do
+    [ -e "${d}" ] || install -d -o "${LOG_OWNER}" -g "${RUN_USER}" -m 750 "${d}" || die "could not make ${d}"
+    is_log_dir "${d}" || die "${d} is not a ${LOG_OWNER}:${RUN_USER} 0750 directory after it was made ($(ls -ld "${d}"))"
+  done
+  echo "   ${LOGS}; ${STATE}/logs, if it is there, is left as it is (the units' output before 2026-11-29)"
 }
 
 # --------------------------------------------------------------- install: units
@@ -677,8 +726,9 @@ uninstall() {
   cat <<DONE
 
 events book uninstalled: timers, services and the ACL are gone.
-LEFT ALONE, on purpose: ${STATE} (ledger, plans, scores, logs, HALT, AUTO_ARMED), the vault
-secrets, and any position in the events paper account. Nothing was sent or cancelled.
+LEFT ALONE, on purpose: ${STATE} (ledger, plans, scores, the logs before 2026-11-29, HALT,
+AUTO_ARMED), the logs in ${LOGS}, the vault secrets, and any position in the events paper
+account. Nothing was sent or cancelled.
 DONE
 }
 
@@ -699,9 +749,11 @@ main() {
   read_slugs
   check_broker
   check_state
+  check_logs
   grant_acl
   verify_access
   make_state
+  make_logs
   write_units
   enable_units
   summary

@@ -176,6 +176,9 @@ WHAT IT NEVER DOES
 * Imports quantt.session or any broker code.
 * Writes a unit not named quantt-*.
 * Writes AUTO_ARMED.
+* Points a unit's log at a directory quantt can write. systemd opens those files as root,
+  so every book and report unit logs to /var/log/quantt/<book>, root:quantt 0750, since the
+  release of 2026-11-29 (THE LOGS ARE ROOT'S, at LOG_ROOT below).
 """
 from __future__ import annotations
 
@@ -251,6 +254,33 @@ EXIT_JOB_DURING_INSTALL = 3
 # so a reboot clears it), taken before ANY planning and held until the process
 # exits; bootstrap.sh takes the same lock with `flock -n`.
 INSTALL_LOCK = Path("/run/lock/quantt-install.lock")
+
+# THE LOGS ARE ROOT'S (N8 in results/ops/IBKR_PAPER_MOVE_2026-11-25.md, found by the IBKR twin
+# build's audit; team lead 2026-11-26, "Yes, in Sunday's release"). systemd opens a unit's
+# StandardOutput=append: and StandardError=append: files itself, as root, before the job drops
+# to User=quantt, and the open follows a symlink [U: from systemd's exec code as recalled, the
+# same note as quantt/deploy/install_twin_vm.sh; not re-read]. Until the release of 2026-11-29
+# every book and report unit appended into <state>/<book>/logs, a directory quantt owns, so a
+# process running as quantt could replace a log file with a symlink and have root append that
+# unit's output to any file on the machine. The logs now go to LOG_ROOT/<book>
+# (/var/log/quantt/cef and /c4 from this installer; /var/log/quantt/events from the event
+# book's, quantt/sleeves/deploy/install_events_vm.sh), root:quantt 0750 at both levels, as the
+# IBKR twin's /var/log/quantt-twin is: quantt can read them and cannot create, rename or replace
+# an entry there, and quantt-shadow cannot enter. Readers run as the admin user with `sudo`
+# (docs/RUNBOOK.md 8.3, 8.11, 8.12; ops/daily_page.py), which a 0750 directory does not stop.
+#   made     through a descriptor that refuses a symlink (O_NOFOLLOW | O_DIRECTORY), then fchown
+#            and fchmod on it, inside a parent only root can write (`make_log_dirs`).
+#   refused  at PLANNING, before any step: a log directory that is a symlink, is not a directory,
+#            or has any owner, group or mode but root:quantt 0750, and a /var/log that is a
+#            symlink or that others or quantt's group can write. Nothing is re-owned: such a
+#            directory was not made by this code, and what happened to it must be found out
+#            before root writes there (`check_log_dirs`).
+#   history  <state>/<book>/logs is left exactly as it is, unread and unwritten by the installer:
+#            it holds every job's output up to the install of this release. Nothing copies it
+#            into the new directory: a copy made as root through a path quantt controls is the
+#            hole this closes.
+LOG_ROOT = Path("/var/log/quantt")
+LOG_DIR_MODE = 0o750
 
 
 def acquire_install_lock(path: Path) -> int:
@@ -776,7 +806,18 @@ class Layout:
         return self.state_root / self.book
 
     @property
+    def log_root(self) -> Path:
+        """LOG_ROOT under `sysroot` (THE LOGS ARE ROOT'S); the tests move it under tmp_path."""
+        return self.sysroot / LOG_ROOT.relative_to("/")
+
+    @property
     def log_dir(self) -> Path:
+        """This book's unit logs: root's directory, never one under the state dir."""
+        return self.log_root / self.book
+
+    @property
+    def old_log_dir(self) -> Path:
+        """Where the units logged until the release of 2026-11-29: history, left as it is."""
         return self.state_dir / "logs"
 
     @property
@@ -1492,6 +1533,99 @@ def _mkdir_owned(path: Path, uid: int, gid: int) -> None:
     os.chown(path, uid, gid)
 
 
+# -- the units' logs (THE LOGS ARE ROOT'S, at LOG_ROOT) -------------------------------
+
+def _log_dir_state(path: Path, *, root_uid: int, gid: int) -> bool:
+    """False if `path` is absent; True if it is a real directory owned root:quantt with mode
+    exactly 0750; otherwise REFUSE, naming what is there. `lstat`, so a symlink is seen as one
+    and never followed. An existing directory is never re-owned or re-moded here."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        raise InstallRefused(f"{path} is a symlink (to {os.readlink(path)!r}). systemd opens the units' "
+                             f"logs as root, so it is never followed: find out who made it, remove it, "
+                             f"and re-run")
+    if not stat.S_ISDIR(st.st_mode):
+        raise InstallRefused(f"{path} exists and is not a directory: find out what it is, remove it, "
+                             f"and re-run")
+    mode = stat.S_IMODE(st.st_mode)
+    if (st.st_uid, st.st_gid, mode) != (root_uid, gid, LOG_DIR_MODE):
+        raise InstallRefused(f"{path} is uid {st.st_uid} gid {st.st_gid} mode {mode:04o}, not root:"
+                             f"{SERVICE_USER} {LOG_DIR_MODE:04o} (uid {root_uid} gid {gid}). The installer "
+                             f"never re-owns an existing log directory: find out who changed it, fix or "
+                             f"remove it by hand, and re-run")
+    return True
+
+
+def _check_log_parent(path: Path, *, gid: int) -> None:
+    """LOG_ROOT's parent (/var/log) must be a real directory that neither others nor quantt's
+    group can write, so quantt cannot plant LOG_ROOT itself. Its owner and group are the
+    distribution's and are not checked (Ubuntu ships it group-writable by `syslog` [U: the
+    stock mode, not read on the VM])."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        raise InstallRefused(f"{path} does not exist; the units' logs go under it") from None
+    mode = stat.S_IMODE(st.st_mode)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise InstallRefused(f"{path} is not a real directory (a symlink, or not a directory)")
+    if mode & 0o002 or (mode & 0o020 and st.st_gid == gid):
+        raise InstallRefused(f"{path} is mode {mode:04o} gid {st.st_gid}: others or {SERVICE_USER}'s group "
+                             f"can write it, so {SERVICE_USER} could plant {LOG_ROOT.name} there")
+
+
+def check_log_dirs(layout: Layout, books, *, root_uid: int, gid: int) -> list:
+    """At PLANNING: refuse a bad /var/log, LOG_ROOT or <book> log directory (above). Returns
+    the directories still to make, parent first. Reads only."""
+    _check_log_parent(layout.log_root.parent, gid=gid)
+    return [p for p in (layout.log_root, *(layout.log_root / b for b in books))
+            if not _log_dir_state(p, root_uid=root_uid, gid=gid)]
+
+
+def make_log_dirs(layout: Layout, books, *, root_uid: int, gid: int) -> None:
+    """The step: every absent log directory, parent first, made 0700 and then owned root:quantt
+    and moded 0750 through a descriptor that refuses a symlink; each read back after. Its
+    parent is one only root can write (checked again here), so nothing can be swapped in
+    between the mkdir and the open. One made meanwhile by the event book's installer (it makes
+    LOG_ROOT too) is accepted only if it is exactly right."""
+    for p in check_log_dirs(layout, books, root_uid=root_uid, gid=gid):
+        try:
+            os.mkdir(p, 0o700)
+        except FileExistsError:
+            if _log_dir_state(p, root_uid=root_uid, gid=gid):
+                continue
+            raise InstallRefused(f"{p} appeared and vanished during the install; re-run") from None
+        fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fchown(fd, root_uid, gid)
+            os.fchmod(fd, LOG_DIR_MODE)
+        finally:
+            os.close(fd)
+        if not _log_dir_state(p, root_uid=root_uid, gid=gid):
+            raise InstallRefused(f"{p} is absent after it was made")
+
+
+def _log_step_text(log_dirs: str, old: str) -> str:
+    return (f"mkdir {log_dirs} (the units' logs), root:{SERVICE_USER} {LOG_DIR_MODE:04o}, through a "
+            f"descriptor that refuses a symlink; {old} is left as it is (the logs before this release)")
+
+
+def state_step_text(layout: Layout) -> str:
+    """A book install's one directory step, as printed. Before THE LOGS ARE ROOT'S it read
+    `mkdir <state>/logs (QUANTT_STATE_DIR=<state>), mode 700, owner quantt`."""
+    return (f"mkdir {layout.state_dir} (QUANTT_STATE_DIR), mode 700, owner {SERVICE_USER}; "
+            + _log_step_text(str(layout.log_dir), str(layout.old_log_dir)))
+
+
+def report_dirs_step_text(layout: Layout) -> str:
+    """The `--reports` install's one directory step, as printed. Before THE LOGS ARE ROOT'S it
+    read `mkdir <state root>/<book>/reports and logs for [...], mode 700, owner quantt`."""
+    return (f"mkdir {layout.state_root}/<book>/reports for {list(REPORT_BOOKS)}, mode 700, owner "
+            f"{SERVICE_USER}; " + _log_step_text(f"{layout.log_root}/<book>", f"{layout.state_root}/<book>/logs"))
+
+
 def _other_books_live(run_cmd: Callable, layout: Layout, book: VmBook) -> list:
     """For every OTHER book whose unit files are on disk: each of its timers that
     is enabled or running, and each of its jobs that is busy (job_states). A book
@@ -1676,6 +1810,7 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
         raise InstallRefused("run python with -B: as root it would otherwise write "
                              "root-owned __pycache__ into the quantt user's clone")
     uid, gid = user_ids(SERVICE_USER)
+    root_uid = user_ids("root")[0]               # the owner of the units' logs (THE LOGS ARE ROOT'S)
     zone = ip.system_timezone(localtime)
     if zone != REQUIRED_TZ:
         raise InstallRefused(f"system timezone is {zone}, not {REQUIRED_TZ}; the timers "
@@ -1718,6 +1853,7 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
     if missing:
         raise InstallRefused(f"tag {tag} lacks files the VM units need: {', '.join(missing)}")
     _refuse_if_venv_is_stale(git, commit, tag, layout)
+    check_log_dirs(layout, (vb.name,), root_uid=root_uid, gid=gid)     # THE LOGS ARE ROOT'S: refuse now
     # THE SWITCH TO IBKR (above): None for a book json without `broker`, and nothing below changes.
     twin_from = broker_from_at_tag(git("show", f"{commit}:{BOOK_JSON[vb.name]}"), BOOK_JSON[vb.name])
     twin_dir = layout.state_root / TWIN_STATE_DIR_NAME
@@ -1878,10 +2014,10 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
 
     # -- state
     def make_state():
-        for p in (layout.state_root, layout.state_dir, layout.log_dir):
+        for p in (layout.state_root, layout.state_dir):
             _mkdir_owned(p, uid, gid)
-    steps.append(Step(f"mkdir {layout.log_dir} (QUANTT_STATE_DIR={layout.state_dir}), "
-                      f"mode 700, owner {SERVICE_USER}", make_state))
+        make_log_dirs(layout, (vb.name,), root_uid=root_uid, gid=gid)
+    steps.append(Step(state_step_text(layout), make_state))
 
     # -- data: prod's panels are prod's own once seeded; only absent files are copied
     data_dir = prod / "data" / vb.data_dir
@@ -1982,7 +2118,7 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
                       vb.secret_unit)
             if st != "active":
                 raise InstallRefused(f"{vb.secret_unit} is {st} after its restart; the keys "
-                                     f"were not fetched (see its log, secret.err.log)")
+                                     f"were not fetched (see its log, {layout.log_dir}/secret.err.log)")
             _confirm_key_file(layout, uid, vb)
         steps.append(Step(f"systemctl restart {vb.secret_unit} (re-fetch the keys for the unit "
                           f"just loaded, while no job can run); confirm it is active and "
@@ -2042,7 +2178,7 @@ def expected_report_service(vj: VmJob, *, python: Path, layout: Layout, env: dic
     to dry-run), and take no panel lock; the pnl job's only credential is its own
     per-book env file (the P&L report kind) and it takes no lock either."""
     book, kind = vj.unit.split("-")[1], vj.unit.split("-")[2]
-    logs = layout.state_root / book / "logs"
+    logs = layout.log_root / book                # THE LOGS ARE ROOT'S
     if kind == "risk":
         unit = [("Wants", REPORT_SECRET_UNIT), ("After", REPORT_SECRET_UNIT)]
     elif kind == "pnl":
@@ -2093,6 +2229,7 @@ def build_report_plan(*, tag: str, vault: str, layout: Layout, python: Path, ena
         raise InstallRefused("run python with -B: as root it would otherwise write root-owned "
                              "__pycache__ into the quantt user's clone")
     uid, gid = user_ids(SERVICE_USER)
+    root_uid = user_ids("root")[0]               # the owner of the units' logs (THE LOGS ARE ROOT'S)
     zone = ip.system_timezone(localtime)
     if zone != REQUIRED_TZ:
         raise InstallRefused(f"system timezone is {zone}, not {REQUIRED_TZ}: the report timers are local "
@@ -2129,12 +2266,13 @@ def build_report_plan(*, tag: str, vault: str, layout: Layout, python: Path, ena
     if missing:
         raise InstallRefused(f"tag {tag} lacks files the report units need: {', '.join(missing)}")
     _refuse_if_venv_is_stale(git, commit, tag, layout)
+    check_log_dirs(layout, REPORT_BOOKS, root_uid=root_uid, gid=gid)   # THE LOGS ARE ROOT'S: refuse now
 
     env = ip.expected_env("1", layout, REPORT_ENV_FILE, python)     # PATH and the like; never a key file
     expected, rendered = {}, {}
     for vj in REPORT_JOBS:
         book, kind = vj.unit.split("-")[1], vj.unit.split("-")[2]
-        logs = layout.state_root / book / "logs"
+        logs = layout.log_root / book
         hour, minute = REPORT_SCHEDULE[(kind, book)]
         values = {"TAG": tag, "PYTHON": python, "PROD_DIR": prod, "STATE_DIR": layout.state_root / book,
                   "LOG_DIR": logs, "USER": SERVICE_USER, "PATH": env["PATH"], "BOOK": book, "KIND": kind,
@@ -2152,7 +2290,7 @@ def build_report_plan(*, tag: str, vault: str, layout: Layout, python: Path, ena
             check_unit(text, f, expected[f])
             rendered[f] = text
     sec_values = {"TAG": tag, "PYTHON": python, "PROD_DIR": prod, "USER": SERVICE_USER, "PATH": env["PATH"],
-                  "VAULT": vault, "ENV_FILE": REPORT_ENV_FILE, "LOG_DIR": layout.state_root / BOOK / "logs",
+                  "VAULT": vault, "ENV_FILE": REPORT_ENV_FILE, "LOG_DIR": layout.log_root / BOOK,
                   "RUNTIME_DIR": REPORT_RUNTIME_DIR}
     sec = expected_secret_service(python=python, layout=replace(layout, book=BOOK), env=env, vault=vault,
                                   book=REPORT_VM)
@@ -2165,7 +2303,7 @@ def build_report_plan(*, tag: str, vault: str, layout: Layout, python: Path, ena
     check_unit(rendered[REPORT_SECRET_UNIT], REPORT_SECRET_UNIT, expected[REPORT_SECRET_UNIT])
     # The pnl jobs' broker keys, one service and one tmpfs env file per book (module comment).
     for book, key_vm in REPORT_PNL_KEYS.items():
-        key_log = layout.state_root / book / "logs"
+        key_log = layout.log_root / book
         key_expected = expected_secret_service(python=python, layout=replace(layout, book=book), env=env, vault=vault,
                                                book=key_vm)
         key_expected["Service"] = [(k, v.replace("/secret.out.log", "/reports-pnl-keys.out.log")
@@ -2231,11 +2369,10 @@ def build_report_plan(*, tag: str, vault: str, layout: Layout, python: Path, ena
 
     def make_dirs():
         for b in REPORT_BOOKS:
-            for p in (layout.state_root, layout.state_root / b, layout.state_root / b / "logs",
-                      layout.state_root / b / "reports"):
+            for p in (layout.state_root, layout.state_root / b, layout.state_root / b / "reports"):
                 _mkdir_owned(p, uid, gid)
-    steps.append(Step(f"mkdir {layout.state_root}/<book>/reports and logs for {list(REPORT_BOOKS)}, "
-                      f"mode 700, owner {SERVICE_USER}", make_dirs))
+        make_log_dirs(layout, REPORT_BOOKS, root_uid=root_uid, gid=gid)
+    steps.append(Step(report_dirs_step_text(layout), make_dirs))
 
     def still_clean():
         dirty = git("status", "--porcelain").strip()

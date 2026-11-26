@@ -91,7 +91,7 @@ changes `plan_sha`, which voids an approval already given.
 Manual runs use `run_events.sh`, which always sets `DRY_RUN=1` and refuses a bare `send`.
 
 1. `sudo systemctl start quantt-events-secret.service`, then read
-   `<state>/logs/secret.out.log`: it names the two variables, never a value.
+   `/var/log/quantt/events/secret.out.log` with `sudo`: it names the two variables, never a value.
 2. Before 15:40: `sudo sh .../deploy/run_events.sh plan --preview`. Read the **sleeve table**
    (every sleeve has a decision or a stated reason for none) and the **order table** (count,
    sizes, the IWM short, any `WOULD REFUSE AT SEND` line).
@@ -113,7 +113,10 @@ Manual runs use `run_events.sh`, which always sets `DRY_RUN=1` and refuses a bar
 | 11 REFUSED | plan, send | A gate or check said no; the line names it. Nothing was sent. Read it unless it is one of the expected ones above. |
 | 20 FAIL | any | An error, with a traceback, or a send that ended part-way. Read the log at once. |
 
-Logs: `<state>/logs/{plan,send,verify,secret}.{out,err}.log`. `systemctl --failed` shows 11, 20
+Logs: `/var/log/quantt/events/{plan,send,verify,collect,secret}.{out,err}.log`, root:quantt 0750, read
+with `sudo` (since the release of 2026-11-29: systemd opens them as root, so they are not in a
+directory `quantt` can write; `install_events_vm.sh`, THE LOGS ARE ROOT'S). `<state>/logs/` holds
+the same files up to that release, left in place as history. `systemctl --failed` shows 11, 20
 and a VERIFY FAIL.
 
 ## Halting
@@ -126,7 +129,7 @@ disarm as well: set `DRY_RUN=1` back in the send unit, remove `AUTO_ARMED` and a
 The book stops: VERIFY writes no ledger for that session, and PLAN refuses until every earlier
 session is booked. In order:
 1. Write the HALT file.
-2. Read `<state>/<day>/verify.json` (`problems`, `fails`) and `logs/verify.out.log`.
+2. Read `<state>/<day>/verify.json` (`problems`, `fails`) and `/var/log/quantt/events/verify.out.log`.
 3. If the cause has passed (an order not yet final, a broker read that failed), run
    `run_events.sh verify --date <day>`.
 4. If the ledger really is wrong (a foreign order, a position the fills do not explain), it
