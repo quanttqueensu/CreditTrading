@@ -392,3 +392,14 @@ def test_the_hand_run_wrapper_offers_the_feed_with_its_own_directory_per_mode():
     assert "probe|epoch|approve|verify|compare|feed)" in c
     assert 'FEED="/srv/quantt-ibkr-feed"' in c and 'FEED="/srv/quantt-ibkr-feed-staging"' in c
     assert 'QUANTT_IBKR_FEED_DIR="${FEED}"' in c
+
+
+def test_the_gateway_comes_back_after_ibcs_clean_sunday_exit():
+    """2026-11-29: IBC's Sunday 03:00 restart ended the Gateway with status 0, and Restart=on-failure
+    left it down all Sunday (found at release-20261129-1's install; a Monday session would have been
+    missed). The Gateway unit restarts on ANY exit; a person's `systemctl stop` still stops it."""
+    t = INSTALL.read_text()
+    unit = t[t.index("Description=QUANTT IB Gateway (paper)"):]
+    unit = unit[:unit.index("UNIT\n")]
+    assert "\nRestart=always\n" in unit and "Restart=on-failure" not in unit.replace("# Restart=on-failure", "")
+    assert "\nRestartSec=300\n" in unit

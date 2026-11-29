@@ -224,7 +224,14 @@ def test_every_key_directory_on_the_vm_is_inaccessible_to_it():
     hidden = {p.lstrip("-") for p in s["InaccessiblePaths"].split()}
     known = {iv.CORE_VM.runtime_dir, iv.C4_VM.runtime_dir, iv.REPORT_RUNTIME_DIR, "quantt-events", "quantt-shadow",
              "quantt-site"} | {k.runtime_dir for k in iv.REPORT_PNL_KEYS.values()}
+    # the IBKR twin's (2026-11-29): its two secret folders, the Gateway's IBC folder (the rendered config
+    # carries the paper login) and the firewall status the probe writes
+    known |= {"quantt-ibgw", "quantt-ibgw-ibc", "quantt-ibgw-status", "quantt-twin"}
     assert hidden == {f"/run/{d}" for d in known}
+    twin = (REPO / "quantt/deploy/install_twin_vm.sh").read_text()
+    assert "RuntimeDirectory=quantt-ibgw-ibc" in twin
+    assert 'STATUS_DIR="/run/quantt-ibgw-status"' in (REPO / "quantt/deploy/vm/ibgw_check_firewall.sh").read_text()
+    assert "quantt-ibgw" in twin and "quantt-twin" in twin
     for sh, name in (("quantt/sleeves/deploy/install_events_vm.sh", 'RUN_NAME="quantt-events"'),
                      ("shadow/deploy/install_shadow_vm.sh", "RuntimeDirectory=quantt-shadow"),
                      ("dashboard/deploy/install_site_vm.sh", "RuntimeDirectory=quantt-site")):
@@ -270,3 +277,35 @@ def test_the_installer_never_touches_the_files_in_the_feed_as_root_and_refuses_a
     fn = fn[:fn.index("\n}\n")]
     assert '"${FEED}"/' not in fn and "chgrp" not in fn and "for f in" not in fn
     assert '[ -L "${d}" ]' in fn and 'for d in "${FEED_ROOT}" "${FEED}"' in fn
+
+
+def test_the_feed_unit_hides_every_runtime_folder_an_installer_can_make():
+    """2026-11-29: the exporter refused (correctly) on the VM because the twin's /run/quantt-ibgw and
+    /run/quantt-twin were reachable from its unit: KEY_DIRS predated the twin. The Gateway's
+    /run/quantt-ibgw-ibc holds its rendered config with the paper login, 0700 to quantt, the user the
+    feed runs as. Every /run/quantt* folder an installer names must be in KEY_DIRS."""
+    import re as _re
+    from pathlib import Path
+    repo = Path(__file__).resolve().parents[3]
+    body = (repo / "scripts/ops/deploy/install_c4_shadow_feed_vm.sh").read_text()
+    key_dirs = set(_re.search(r'^KEY_DIRS="([^"]+)"', body, _re.M).group(1).split())
+    named = set()
+    for f in [*repo.glob("quantt/**/*.sh"), *repo.glob("quantt/**/*.py"), *repo.glob("scripts/ops/deploy/*.sh"),
+              *repo.glob("shadow/deploy/*.sh"), *repo.glob("dashboard/deploy/*.sh"), *repo.glob("ops/*.py")]:
+        if "/tests/" in str(f):
+            continue
+        t = f.read_text(errors="replace")
+        named |= set(_re.findall(r"/run/(quantt(?:-[a-z0-9]+)*)\b(?![-{$])", t))
+        named |= set(_re.findall(r"^RuntimeDirectory=(quantt(?:-[a-z0-9]+)*)\s*$", t, _re.M))
+    missing = sorted(f"/run/{n}" for n in named if f"/run/{n}" not in key_dirs)
+    assert not missing, missing
+    assert {"/run/quantt-ibgw", "/run/quantt-ibgw-ibc", "/run/quantt-twin"} <= key_dirs
+
+
+def test_the_always_on_gateway_is_not_a_running_job_but_every_other_service_is():
+    """2026-11-29: the feed installer refused at the release because quantt-ibgw.service, the IBKR
+    Gateway, runs all the time by design. It is skipped by its exact name, and nothing else is."""
+    from pathlib import Path
+    body = (Path(__file__).resolve().parents[1] / "deploy" / "install_c4_shadow_feed_vm.sh").read_text()
+    line = next(ln for ln in body.splitlines() if ln.lstrip().startswith('active="$(printf'))
+    assert "'NF && $1 != \"quantt-ibgw.service\" {print $1}'" in line
