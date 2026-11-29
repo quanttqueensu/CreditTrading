@@ -16,6 +16,12 @@ events book". The books, their capital and every limit are in the release-tagged
 - **VERIFY** reconciles the orders and fills, books them into `ledger.json` (which sleeve owns
   which shares) and appends one score row per sleeve.
 
+Beside them, from the release after 2026-11-25 (docs/ROADMAP.md 7.3), **COLLECT** writes the
+account's P&L of record: Alpaca's end-of-day equity history into `<state>/eod_equity.csv`, by
+the collector's own `eod_equity` step (`python -m quantt.collect --book events`), exactly as for
+the core and C4. It reads the account and sends nothing (docs/RUNNER.md, "As built
+(2026-11-25)").
+
 It runs as user `quantt` from the **prod clone at its release tag**. The shadow clone supplies
 decision files only.
 
@@ -35,7 +41,16 @@ decision files only.
 ## Install
 
 Outside 12:30–13:00 and 15:30–16:00 New York, on the VM:
-`sudo sh /home/quantt/prod/quantt-alpaca/quantt/sleeves/deploy/install_events_vm.sh --vault <vault-name>`
+`sudo sh /home/quantt/prod/quantt-alpaca/quantt/sleeves/deploy/install_events_vm.sh --vault <vault-name> --eod-from 2026-11-20`
+(add `--keep-state` once the book has a ledger: the installer refuses without it and says so). `--eod-from` is required since
+2026-11-25: the start of the account's P&L of record, the team lead's to state. **For this account it is
+`2026-11-20`** (team lead, 2026-11-25): its first plan, on 2026-11-20, read $100,000 (E-2026-11-20-10), and
+nothing traded before it. Alpaca returns equity 0 for days before funding and the collector drops them, so a
+date on or before funding gives the same file; a later one cuts real rows.
+
+**Rolling back to a release before the collect unit**: stop and remove `quantt-events-collect.service` and
+`.timer` by hand first (docs/RUNBOOK.md 8.6, "Rolling back past that release"). The older installers neither
+know nor remove them, and `install_vm --book c4` or `--reports` at the old tag refuses on them.
 
 What it does, in order. It stops at the first check that fails and prints why.
 
@@ -48,8 +63,9 @@ What it does, in order. It stops at the first check that fails and prints why.
    pass-through only on the directories above. Then tests it as `quantt` (can read, cannot
    write, cannot list the shadow state) and as `quantt-shadow` (cannot reach the events state).
 5. Creates `/home/quantt/quantt_state/events` (0700).
-6. Writes `quantt-events-secret.service` and a service and timer each for plan, send and
-   verify, all with `DRY_RUN=1`, and enables the timers.
+6. Checks `--eod-from` with the collector's own parser at the tag, then writes
+   `quantt-events-secret.service` and a service and timer each for plan, send, verify and
+   collect, all with `DRY_RUN=1`, and enables the timers.
 7. Prints the timers and the next steps.
 
 Re-running is safe and **sets DRY_RUN back to 1**. It touches nothing of the core book's or
@@ -64,6 +80,7 @@ installer afterwards**: its `chmod 700` on the shadow state masks the ACL, and P
 | PLAN | 09:45, then every 30 minutes to 12:15, and 15:20 | A decision counts only if written before 09:30, so the first run is the plan; later runs retry a failure and may re-size it. |
 | SEND | 15:41, 15:46 (12:41, 12:46 on a 13:00 close) | A send needs 3 s an order plus 42 s before the window ends. |
 | VERIFY | 17:35 | |
+| COLLECT | :20 and :50 from 17:20 to 08:50, every day | Alpaca's end-of-day point for the session: stamped 17:00 after a 13:00 close and 20:00 after a 16:00 one, published about 03:10–03:40 on the nights measured. It exits 5 (a failed unit) on every slot until the point lands, as the core's collector does; then it idles. None of its slots is in the trading day. |
 
 The 12:41 and 12:46 sends on a normal day are before the window: they write nothing and exit
 5 IDLE. Expected REFUSED lines: the 15:46 send after the 15:41 one has started, and the 15:20
@@ -74,7 +91,7 @@ changes `plan_sha`, which voids an approval already given.
 Manual runs use `run_events.sh`, which always sets `DRY_RUN=1` and refuses a bare `send`.
 
 1. `sudo systemctl start quantt-events-secret.service`, then read
-   `<state>/logs/secret.out.log`: it names the two variables, never a value.
+   `/var/log/quantt/events/secret.out.log` with `sudo`: it names the two variables, never a value.
 2. Before 15:40: `sudo sh .../deploy/run_events.sh plan --preview`. Read the **sleeve table**
    (every sleeve has a decision or a stated reason for none) and the **order table** (count,
    sizes, the IWM short, any `WOULD REFUSE AT SEND` line).
@@ -87,7 +104,7 @@ Manual runs use `run_events.sh`, which always sets `DRY_RUN=1` and refuses a bar
 | code | phase | meaning for the operator |
 |---|---|---|
 | 0 SENT | send | Orders went. Read VERIFY at 17:35. |
-| 0 PASS / 1 FAIL | verify | See "When VERIFY FAILs". |
+| 0 PASS or WATCH / 1 FAIL | verify | WATCH (team lead 2026-11-25): the day was sent and booked, but the buying-power fit sent under half its opening notional; the line and `verify.json` `watch` say how much. Nothing stops; read it. FAIL: see "When VERIFY FAILs". |
 | 3 NOTHING_TO_SEND | send | The plan held no order. Normal. |
 | 4 PREVIEW | plan, send, approve | Printed only; nothing written or sent. |
 | 5 IDLE | plan, send | Not a trading day, or a send before the window. Nothing written. |
@@ -96,7 +113,10 @@ Manual runs use `run_events.sh`, which always sets `DRY_RUN=1` and refuses a bar
 | 11 REFUSED | plan, send | A gate or check said no; the line names it. Nothing was sent. Read it unless it is one of the expected ones above. |
 | 20 FAIL | any | An error, with a traceback, or a send that ended part-way. Read the log at once. |
 
-Logs: `<state>/logs/{plan,send,verify,secret}.{out,err}.log`. `systemctl --failed` shows 11, 20
+Logs: `/var/log/quantt/events/{plan,send,verify,collect,secret}.{out,err}.log`, root:quantt 0750, read
+with `sudo` (since the release of 2026-11-29: systemd opens them as root, so they are not in a
+directory `quantt` can write; `install_events_vm.sh`, THE LOGS ARE ROOT'S). `<state>/logs/` holds
+the same files up to that release, left in place as history. `systemctl --failed` shows 11, 20
 and a VERIFY FAIL.
 
 ## Halting
@@ -109,7 +129,7 @@ disarm as well: set `DRY_RUN=1` back in the send unit, remove `AUTO_ARMED` and a
 The book stops: VERIFY writes no ledger for that session, and PLAN refuses until every earlier
 session is booked. In order:
 1. Write the HALT file.
-2. Read `<state>/<day>/verify.json` (`problems`, `fails`) and `logs/verify.out.log`.
+2. Read `<state>/<day>/verify.json` (`problems`, `fails`) and `/var/log/quantt/events/verify.out.log`.
 3. If the cause has passed (an order not yet final, a broker read that failed), run
    `run_events.sh verify --date <day>`.
 4. If the ledger really is wrong (a foreign order, a position the fills do not explain), it

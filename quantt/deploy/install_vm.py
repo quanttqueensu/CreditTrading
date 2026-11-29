@@ -176,6 +176,9 @@ WHAT IT NEVER DOES
 * Imports quantt.session or any broker code.
 * Writes a unit not named quantt-*.
 * Writes AUTO_ARMED.
+* Points a unit's log at a directory quantt can write. systemd opens those files as root,
+  so every book and report unit logs to /var/log/quantt/<book>, root:quantt 0750, since the
+  release of 2026-11-29 (THE LOGS ARE ROOT'S, at LOG_ROOT below).
 """
 from __future__ import annotations
 
@@ -251,6 +254,33 @@ EXIT_JOB_DURING_INSTALL = 3
 # so a reboot clears it), taken before ANY planning and held until the process
 # exits; bootstrap.sh takes the same lock with `flock -n`.
 INSTALL_LOCK = Path("/run/lock/quantt-install.lock")
+
+# THE LOGS ARE ROOT'S (N8 in results/ops/IBKR_PAPER_MOVE_2026-11-25.md, found by the IBKR twin
+# build's audit; team lead 2026-11-26, "Yes, in Sunday's release"). systemd opens a unit's
+# StandardOutput=append: and StandardError=append: files itself, as root, before the job drops
+# to User=quantt, and the open follows a symlink [U: from systemd's exec code as recalled, the
+# same note as quantt/deploy/install_twin_vm.sh; not re-read]. Until the release of 2026-11-29
+# every book and report unit appended into <state>/<book>/logs, a directory quantt owns, so a
+# process running as quantt could replace a log file with a symlink and have root append that
+# unit's output to any file on the machine. The logs now go to LOG_ROOT/<book>
+# (/var/log/quantt/cef and /c4 from this installer; /var/log/quantt/events from the event
+# book's, quantt/sleeves/deploy/install_events_vm.sh), root:quantt 0750 at both levels, as the
+# IBKR twin's /var/log/quantt-twin is: quantt can read them and cannot create, rename or replace
+# an entry there, and quantt-shadow cannot enter. Readers run as the admin user with `sudo`
+# (docs/RUNBOOK.md 8.3, 8.11, 8.12; ops/daily_page.py), which a 0750 directory does not stop.
+#   made     through a descriptor that refuses a symlink (O_NOFOLLOW | O_DIRECTORY), then fchown
+#            and fchmod on it, inside a parent only root can write (`make_log_dirs`).
+#   refused  at PLANNING, before any step: a log directory that is a symlink, is not a directory,
+#            or has any owner, group or mode but root:quantt 0750, and a /var/log that is a
+#            symlink or that others or quantt's group can write. Nothing is re-owned: such a
+#            directory was not made by this code, and what happened to it must be found out
+#            before root writes there (`check_log_dirs`).
+#   history  <state>/<book>/logs is left exactly as it is, unread and unwritten by the installer:
+#            it holds every job's output up to the install of this release. Nothing copies it
+#            into the new directory: a copy made as root through a path quantt controls is the
+#            hole this closes.
+LOG_ROOT = Path("/var/log/quantt")
+LOG_DIR_MODE = 0o750
 
 
 def acquire_install_lock(path: Path) -> int:
@@ -464,6 +494,95 @@ C4_VM = VmBook(
 VM_BOOKS = {b.name: b for b in (CORE_VM, C4_VM)}
 EOD_FROM_ENV = "QUANTT_EOD_FROM"         # quantt/collect/collect.py EOD_FROM_ENV
 
+# -- THE SWITCH TO IBKR (contract B9; quantt/session/switch.py; docs/RUNBOOK.md 8.16)
+#
+# A book whose book json AT THE TAG carries `broker` trades at IBKR from its `from` session: its
+# decide sizes from the IBKR twin's ledger, its verify points at the twin's record and its
+# collector writes the twin's ledger value. All three read the twin's state directory from
+# QUANTT_TWIN_STATE_DIR, which has no default. So, ONLY for such a book, every job unit (session,
+# verify, collect) gets one more line, `Environment=QUANTT_TWIN_STATE_DIR=<state root>/twin`,
+# after its last Environment= line (Environment order is pinned). The templates are not changed:
+# the line is added to the rendered text, so with the key absent every unit file is the one this
+# installer wrote before, byte for byte (tests/test_install_vm_switch.py proves it against
+# 727b5c7's installer). The timers and the key service never get it. Drop-ins stay refused.
+#   checked   the tag's book json is read with `git show`, never from the working tree. `broker`
+#             must be an object with name "ibkr" and `from` an ISO date that is an NYSE trading
+#             session by ops/schedule/nyse_calendar.py, the repository's rule-based calendar,
+#             which the runner already cross-checks against Alpaca's (quantt/session/run.py
+#             asof_for); the installer holds no Alpaca calendar (no key, no network at
+#             planning). A `from` in the past is NOT refused (team lead's process: the switch is
+#             released after its date is chosen). Every other rule of the key is the runner's own
+#             parser's (switch.parse), which this module may not import (its AST test keeps
+#             quantt.session out); a key the runner refuses FAILs every run of the book, naming it.
+#   the dir   must exist: the twin's own installer makes it. Without it every run of a switched
+#             book would FAIL, so the install refuses first.
+#   exit 7    the session unit's Alpaca SEND stands down every session with AT_IBKR (7), so for
+#             a switched book only its SuccessExitStatus also lists 7 (appended to the rendered
+#             line, as the twin line is); a dormant book's unit is unchanged.
+TWIN_STATE_ENV = "QUANTT_TWIN_STATE_DIR"        # quantt/session/switch.py TWIN_STATE_ENV (pinned)
+AT_IBKR_EXIT = 7                                # quantt/session/run.py EXIT_AT_IBKR (pinned)
+TWIN_STATE_DIR_NAME = "twin"                    # quantt/session/switch.py TWIN_STATE_DIR_NAME (pinned)
+BROKER_KEY, BROKER_NAMES = "broker", ("ibkr",)  # quantt/session/switch.py KEY, NAMES (pinned)
+BOOK_JSON = {BOOK: "ops/books/cef_discount_book.json",      # quantt/session/run.py BOOKS (pinned)
+             C4_BOOK: "ops/books/c4_families_book.json"}
+
+
+def broker_from_at_tag(text: str, rel: str) -> dt.date | None:
+    """The `from` session of the book json's `broker` block (`text`, the file at the tag), or
+    None when the block is absent. Refuses, naming the file, a block that is not an object, a
+    name other than "ibkr", a `from` that is not an ISO date, or one that is not an NYSE trading
+    session (THE SWITCH TO IBKR, above). A file that does not name the key at all is not parsed,
+    exactly as before the switch."""
+    if f'"{BROKER_KEY}"' not in text:
+        return None
+    try:
+        doc = json.loads(text)
+    except ValueError as e:
+        raise InstallRefused(f"{rel} at the tag names {BROKER_KEY!r} and is not JSON ({e})") from None
+    if not isinstance(doc, dict) or BROKER_KEY not in doc:
+        return None
+    b = doc[BROKER_KEY]
+    if not isinstance(b, dict) or b.get("name") not in BROKER_NAMES:
+        raise InstallRefused(f"{rel}: {BROKER_KEY} is {b!r}; it must be an object whose name is one of "
+                             f"{list(BROKER_NAMES)} (absent = Alpaca: delete the key)")
+    raw = b.get("from")
+    try:
+        d = dt.date.fromisoformat(raw) if isinstance(raw, str) else None
+    except ValueError:
+        d = None
+    if d is None or d.isoformat() != raw:
+        raise InstallRefused(f"{rel}: {BROKER_KEY}.from is {raw!r}, not an ISO date YYYY-MM-DD")
+    from ops.schedule.nyse_calendar import is_trading_day
+    if not is_trading_day(d):
+        raise InstallRefused(f"{rel}: {BROKER_KEY}.from {d} is not an NYSE trading session "
+                             f"(ops/schedule/nyse_calendar.py): the first session at IBKR must be one")
+    return d
+
+
+def with_at_ibkr_exit(text: str, name: str, success_exit: tuple) -> str:
+    """`text` with AT_IBKR_EXIT appended to its one SuccessExitStatus= line, which must read
+    `success_exit` exactly (the template's; a different line is refused, never rewritten)."""
+    want = "SuccessExitStatus=" + " ".join(str(c) for c in success_exit)
+    lines = text.split("\n")
+    at = [i for i, ln in enumerate(lines) if ln.startswith("SuccessExitStatus=")]
+    if len(at) != 1 or lines[at[0]] != want:
+        raise InstallRefused(f"{name}: expected one line {want!r} to add exit {AT_IBKR_EXIT} to")
+    lines[at[0]] = f"{want} {AT_IBKR_EXIT}"
+    return "\n".join(lines)
+
+
+def with_twin_env(text: str, name: str, value: str) -> str:
+    """`text` with `Environment=QUANTT_TWIN_STATE_DIR=<value>` after its last Environment= line."""
+    if not SAFE_VALUE_RE.match(value):
+        raise InstallRefused(f"{name}: {TWIN_STATE_ENV} value {value!r} has characters a unit file "
+                             f"would misread")
+    lines = text.split("\n")
+    at = [i for i, ln in enumerate(lines) if ln.startswith("Environment=")]
+    if not at:
+        raise InstallRefused(f"{name}: no Environment= line to add {TWIN_STATE_ENV} after")
+    lines.insert(at[-1] + 1, f"Environment={TWIN_STATE_ENV}={value}")
+    return "\n".join(lines)
+
 
 # -- the report-only units (team lead 2026-11-08: the nightly check is owned by a VM timer)
 #
@@ -593,10 +712,12 @@ SHADOW_UNIT_FILES = ("quantt-shadow-secret.service", "quantt-shadow.service", "q
 # main, as the note above asks, so a C4 or `--reports` install does not refuse beside them.
 # THESE UNITS SEND ORDERS (the events paper account). Knowing their names changes nothing
 # about them: this installer never writes, starts, stops or arms them, and a drop-in or a
-# stray `quantt-events-*` file that is not one of these seven is still refused by name.
+# stray `quantt-events-*` file that is not one of these nine is still refused by name.
+# `collect` (2026-11-25, docs/ROADMAP.md 7.3) is the events account's P&L of record, the
+# collector's eod_equity step, written by that installer too.
 # Pinned to the shell installer by test_events_unit_names_are_the_ones_the_events_installer_writes.
 EVENTS_UNIT_FILES = ("quantt-events-secret.service",) + tuple(
-    f"quantt-events-{job}.{kind}" for job in ("plan", "send", "verify") for kind in ("service", "timer"))
+    f"quantt-events-{job}.{kind}" for job in ("plan", "send", "verify", "collect") for kind in ("service", "timer"))
 
 # The public site's nightly build (dashboard/deploy/install_site_vm.sh, team lead 2026-11-23):
 # one service and its timer, as user quantt, with no network and the state read-only. It sends
@@ -604,6 +725,12 @@ EVENTS_UNIT_FILES = ("quantt-events-secret.service",) + tuple(
 # SHADOW_UNIT_FILES asks, so a C4 or `--reports` install does not refuse beside it. Pinned to the
 # shell installer by test_site_unit_names_are_the_ones_the_site_installer_writes.
 SITE_UNIT_FILES = ("quantt-site.service", "quantt-site.timer")
+
+# The C4 plan feed for the C4 shadow books (scripts/ops/deploy/install_c4_shadow_feed_vm.sh, team lead
+# 2026-11-24): one service and its timer, as user quantt, read-only on C4's state, no network, no key. It sends
+# nothing. Registered as the note on SHADOW_UNIT_FILES asks. Pinned by
+# test_c4_feed_unit_names_are_the_ones_the_feed_installer_writes.
+C4_FEED_UNIT_FILES = ("quantt-c4-shadow-feed.service", "quantt-c4-shadow-feed.timer")
 
 # The IBKR twin (quantt/twin/, its installer quantt/deploy/install_twin_vm.sh, docs/RUNBOOK.md §9): the
 # Gateway and its VNC, two key services, and a service and timer for each of send, verify, probe and B10's
@@ -679,7 +806,18 @@ class Layout:
         return self.state_root / self.book
 
     @property
+    def log_root(self) -> Path:
+        """LOG_ROOT under `sysroot` (THE LOGS ARE ROOT'S); the tests move it under tmp_path."""
+        return self.sysroot / LOG_ROOT.relative_to("/")
+
+    @property
     def log_dir(self) -> Path:
+        """This book's unit logs: root's directory, never one under the state dir."""
+        return self.log_root / self.book
+
+    @property
+    def old_log_dir(self) -> Path:
+        """Where the units logged until the release of 2026-11-29: history, left as it is."""
         return self.state_dir / "logs"
 
     @property
@@ -1046,7 +1184,8 @@ def dormant_overrides(run_cmd: Callable, layout: "Layout", units=ALL_UNIT_FILES,
     # shadow/deploy/install_shadow_vm.sh (RUNBOOK 8.10), which runs its own daemon-reload.
     # They are ours too. See SHADOW_UNIT_FILES for what refusing them cost.
     known = (set(units) | set(REPORT_UNIT_FILES) | set(SHADOW_UNIT_FILES) | set(EVENTS_UNIT_FILES)
-             | set(SITE_UNIT_FILES) | set(TWIN_UNIT_FILES) | set(TWIN_BOOTSTRAP_UNIT_FILES))
+             | set(SITE_UNIT_FILES) | set(C4_FEED_UNIT_FILES) | set(TWIN_UNIT_FILES)
+             | set(TWIN_BOOTSTRAP_UNIT_FILES))
     for d in roots if unexpected_prefixes else ():
         for f in sorted(d.glob("*")) if d.is_dir() else ():
             if (f.name.startswith(unexpected_prefixes) and f.suffix in (".service", ".timer")
@@ -1388,10 +1527,209 @@ class Plan:
     state: dict          # run-time facts main() reports, e.g. timers this run left stopped
 
 
-def _mkdir_owned(path: Path, uid: int, gid: int) -> None:
-    path.mkdir(exist_ok=True)
-    os.chmod(path, 0o700)
-    os.chown(path, uid, gid)
+# -- ROOT NEVER FOLLOWS A LINK INTO A PATH quantt OWNS (team lead 2026-11-26, "Yes, in Sunday's
+# release"). The installer runs as root, and the state folders, the data folders and seed.log sit
+# inside directories quantt can write. `chown`, `chmod`, `open` and `shutil.copyfile` on such a path
+# follow a symlink planted at ANY component of it, so quantt could have root re-own or write any file
+# at the next install. Every root write below opens the path one component at a time from "/" with
+# O_NOFOLLOW (the same walk as quantt/deploy/vm/own_dir.py, the twin's helper), and owns, modes and
+# writes through the descriptors it opened: whatever is planted, root acts on what it opened or
+# refuses, naming the path.
+
+def _open_dir_nofollow(path: Path) -> int:
+    """A descriptor on directory `path`, opened one component at a time from "/" with O_NOFOLLOW."""
+    if not path.is_absolute():
+        raise InstallRefused(f"{path} is not an absolute path")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:]:
+            nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+    except OSError as e:
+        os.close(fd)
+        raise InstallRefused(f"{path}: {type(e).__name__} opening it without following a link ({e.strerror}); "
+                             f"a symlink at any part of this path is refused, never followed: find out who "
+                             f"made it, remove it, and re-run") from None
+    return fd
+
+
+def _mkdir_owned(path: Path, uid: int, gid: int, mode: int | None = 0o700, *, only_if_absent=False) -> None:
+    """Make `path` if absent (0700), then own and mode it through a descriptor, never through a link.
+    `only_if_absent`: an existing directory is left exactly as it is (the data folders, which the
+    installer has only ever made and owned when they were missing). `mode` None keeps mkdir's mode."""
+    pfd = _open_dir_nofollow(path.parent)
+    try:
+        made = True
+        try:
+            os.mkdir(path.name, 0o700 if mode is not None else 0o755, dir_fd=pfd)
+        except FileExistsError:
+            made = False
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)
+        except OSError as e:
+            raise InstallRefused(f"{path} is not a real directory ({e.strerror}): a symlink in its place is "
+                                 f"refused, never followed; find out who made it, remove it, and re-run") from None
+    finally:
+        os.close(pfd)
+    try:
+        if not made and only_if_absent:
+            return
+        os.fchown(fd, uid, gid)
+        if mode is not None:
+            os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
+def _append_owned(path: Path, text: str, uid: int, gid: int) -> None:
+    """Append `text` to file `path` through a descriptor that refuses a link at any component, and own it."""
+    pfd = _open_dir_nofollow(path.parent)
+    try:
+        try:
+            fd = os.open(path.name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=pfd)
+        except OSError as e:
+            raise InstallRefused(f"{path}: {e.strerror}; a symlink in its place is refused, never followed") from None
+    finally:
+        os.close(pfd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise InstallRefused(f"{path} is not a regular file")
+        os.write(fd, text.encode())
+        os.fchown(fd, uid, gid)
+    finally:
+        os.close(fd)
+
+
+def _seed_copy_owned(src: Path, dest: Path, digest: str, uid: int, gid: int) -> bool:
+    """Copy `src` to `dest` via a temp name created exclusively in dest's folder (opened without
+    following a link), check its bytes, own it through its descriptor, then rename into place inside
+    that same folder. False, with nothing written, if `dest` exists (it appeared since planning).
+    The whole-or-nothing rename is install_prod._copy_verified's; only the root-safety is new."""
+    pfd = _open_dir_nofollow(dest.parent)
+    tmp = dest.name + ".installing"
+    try:
+        try:
+            os.lstat(dest.name, dir_fd=pfd)
+            return False
+        except FileNotFoundError:
+            pass
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=pfd)
+        except OSError as e:
+            raise InstallRefused(f"{dest.parent / tmp}: {e.strerror}; refused (a leftover or a planted "
+                                 f"file there is never written through)") from None
+        h = hashlib.sha256()
+        try:
+            with open(src, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+                    os.write(fd, chunk)
+            os.fsync(fd)
+            os.fchown(fd, uid, gid)
+        finally:
+            os.close(fd)
+        if h.hexdigest() != digest:
+            os.unlink(tmp, dir_fd=pfd)
+            raise InstallRefused(f"copy of {src} -> {dest.parent / tmp} has sha256 {h.hexdigest()}, "
+                                 f"source had {digest}")
+        os.replace(tmp, dest.name, src_dir_fd=pfd, dst_dir_fd=pfd)
+        return True
+    finally:
+        os.close(pfd)
+
+
+# -- the units' logs (THE LOGS ARE ROOT'S, at LOG_ROOT) -------------------------------
+
+def _log_dir_state(path: Path, *, root_uid: int, gid: int) -> bool:
+    """False if `path` is absent; True if it is a real directory owned root:quantt with mode
+    exactly 0750; otherwise REFUSE, naming what is there. `lstat`, so a symlink is seen as one
+    and never followed. An existing directory is never re-owned or re-moded here."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        raise InstallRefused(f"{path} is a symlink (to {os.readlink(path)!r}). systemd opens the units' "
+                             f"logs as root, so it is never followed: find out who made it, remove it, "
+                             f"and re-run")
+    if not stat.S_ISDIR(st.st_mode):
+        raise InstallRefused(f"{path} exists and is not a directory: find out what it is, remove it, "
+                             f"and re-run")
+    mode = stat.S_IMODE(st.st_mode)
+    if (st.st_uid, st.st_gid, mode) != (root_uid, gid, LOG_DIR_MODE):
+        raise InstallRefused(f"{path} is uid {st.st_uid} gid {st.st_gid} mode {mode:04o}, not root:"
+                             f"{SERVICE_USER} {LOG_DIR_MODE:04o} (uid {root_uid} gid {gid}). The installer "
+                             f"never re-owns an existing log directory: find out who changed it, fix or "
+                             f"remove it by hand, and re-run")
+    return True
+
+
+def _check_log_parent(path: Path, *, gid: int) -> None:
+    """LOG_ROOT's parent (/var/log) must be a real directory that neither others nor quantt's
+    group can write, so quantt cannot plant LOG_ROOT itself. Its owner and group are the
+    distribution's and are not checked (Ubuntu ships it group-writable by `syslog` [U: the
+    stock mode, not read on the VM])."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        raise InstallRefused(f"{path} does not exist; the units' logs go under it") from None
+    mode = stat.S_IMODE(st.st_mode)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise InstallRefused(f"{path} is not a real directory (a symlink, or not a directory)")
+    if mode & 0o002 or (mode & 0o020 and st.st_gid == gid):
+        raise InstallRefused(f"{path} is mode {mode:04o} gid {st.st_gid}: others or {SERVICE_USER}'s group "
+                             f"can write it, so {SERVICE_USER} could plant {LOG_ROOT.name} there")
+
+
+def check_log_dirs(layout: Layout, books, *, root_uid: int, gid: int) -> list:
+    """At PLANNING: refuse a bad /var/log, LOG_ROOT or <book> log directory (above). Returns
+    the directories still to make, parent first. Reads only."""
+    _check_log_parent(layout.log_root.parent, gid=gid)
+    return [p for p in (layout.log_root, *(layout.log_root / b for b in books))
+            if not _log_dir_state(p, root_uid=root_uid, gid=gid)]
+
+
+def make_log_dirs(layout: Layout, books, *, root_uid: int, gid: int) -> None:
+    """The step: every absent log directory, parent first, made 0700 and then owned root:quantt
+    and moded 0750 through a descriptor that refuses a symlink; each read back after. Its
+    parent is one only root can write (checked again here), so nothing can be swapped in
+    between the mkdir and the open. One made meanwhile by the event book's installer (it makes
+    LOG_ROOT too) is accepted only if it is exactly right."""
+    for p in check_log_dirs(layout, books, root_uid=root_uid, gid=gid):
+        try:
+            os.mkdir(p, 0o700)
+        except FileExistsError:
+            if _log_dir_state(p, root_uid=root_uid, gid=gid):
+                continue
+            raise InstallRefused(f"{p} appeared and vanished during the install; re-run") from None
+        fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fchown(fd, root_uid, gid)
+            os.fchmod(fd, LOG_DIR_MODE)
+        finally:
+            os.close(fd)
+        if not _log_dir_state(p, root_uid=root_uid, gid=gid):
+            raise InstallRefused(f"{p} is absent after it was made")
+
+
+def _log_step_text(log_dirs: str, old: str) -> str:
+    return (f"mkdir {log_dirs} (the units' logs), root:{SERVICE_USER} {LOG_DIR_MODE:04o}, through a "
+            f"descriptor that refuses a symlink; {old} is left as it is (the logs before this release)")
+
+
+def state_step_text(layout: Layout) -> str:
+    """A book install's one directory step, as printed. Before THE LOGS ARE ROOT'S it read
+    `mkdir <state>/logs (QUANTT_STATE_DIR=<state>), mode 700, owner quantt`."""
+    return (f"mkdir {layout.state_dir} (QUANTT_STATE_DIR), mode 700, owner {SERVICE_USER}; "
+            + _log_step_text(str(layout.log_dir), str(layout.old_log_dir)))
+
+
+def report_dirs_step_text(layout: Layout) -> str:
+    """The `--reports` install's one directory step, as printed. Before THE LOGS ARE ROOT'S it
+    read `mkdir <state root>/<book>/reports and logs for [...], mode 700, owner quantt`."""
+    return (f"mkdir {layout.state_root}/<book>/reports for {list(REPORT_BOOKS)}, mode 700, owner "
+            f"{SERVICE_USER}; " + _log_step_text(f"{layout.log_root}/<book>", f"{layout.state_root}/<book>/logs"))
 
 
 def _other_books_live(run_cmd: Callable, layout: Layout, book: VmBook) -> list:
@@ -1532,19 +1870,14 @@ def _manifest_seed_steps(vb: VmBook, data_dir: Path, seed_from, git: "Git", comm
 
         def seed(src=src, dest=dest, digest=digest, size=size):
             for d in (data_dir.parent, data_dir):
-                if not d.exists():
-                    d.mkdir()
-                    os.chown(d, uid, gid)
-            if dest.exists():
+                _mkdir_owned(d, uid, gid, mode=None, only_if_absent=True)
+            if not _seed_copy_owned(src, dest, digest, uid, gid):
                 raise InstallRefused(f"{dest} appeared since planning; not completing a "
                                      f"half-seeded pair")
-            ip._copy_verified(src, dest, digest)
-            os.chown(dest, uid, gid)
-            with open(layout.seed_log, "a") as fh:
-                fh.write(f"{now_utc:%Y-%m-%dT%H:%M:%SZ} seeded {dest} from {src} "
-                         f"sha256={digest} bytes={size} release={tag} "
-                         f"manifest_sha256={man_sha} bar_rulings_sha256={ruling}\n")
-            os.chown(layout.seed_log, uid, gid)
+            _append_owned(layout.seed_log,
+                          f"{now_utc:%Y-%m-%dT%H:%M:%SZ} seeded {dest} from {src} "
+                          f"sha256={digest} bytes={size} release={tag} "
+                          f"manifest_sha256={man_sha} bar_rulings_sha256={ruling}\n", uid, gid)
         steps.append(Step(f"copy {src} -> {dest} ({size} bytes, sha256 {digest[:12]}..., as "
                           f"{vb.seed_manifest} records; built with {C4_SEED_RULINGS}), owner "
                           f"{SERVICE_USER}; record it in {layout.seed_log}", seed))
@@ -1578,6 +1911,7 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
         raise InstallRefused("run python with -B: as root it would otherwise write "
                              "root-owned __pycache__ into the quantt user's clone")
     uid, gid = user_ids(SERVICE_USER)
+    root_uid = user_ids("root")[0]               # the owner of the units' logs (THE LOGS ARE ROOT'S)
     zone = ip.system_timezone(localtime)
     if zone != REQUIRED_TZ:
         raise InstallRefused(f"system timezone is {zone}, not {REQUIRED_TZ}; the timers "
@@ -1620,6 +1954,17 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
     if missing:
         raise InstallRefused(f"tag {tag} lacks files the VM units need: {', '.join(missing)}")
     _refuse_if_venv_is_stale(git, commit, tag, layout)
+    check_log_dirs(layout, (vb.name,), root_uid=root_uid, gid=gid)     # THE LOGS ARE ROOT'S: refuse now
+    # THE SWITCH TO IBKR (above): None for a book json without `broker`, and nothing below changes.
+    twin_from = broker_from_at_tag(git("show", f"{commit}:{BOOK_JSON[vb.name]}"), BOOK_JSON[vb.name])
+    twin_dir = layout.state_root / TWIN_STATE_DIR_NAME
+    if twin_from is not None:
+        if not twin_dir.is_dir():
+            raise InstallRefused(f"{BOOK_JSON[vb.name]} at {tag} switches {vb.name} to IBKR from "
+                                 f"{twin_from}, and the twin's state directory {twin_dir} does not "
+                                 f"exist: install the twin first (docs/RUNBOOK.md 8.16)")
+        notes.append(f"{vb.name} trades at IBKR from {twin_from} ({BOOK_JSON[vb.name]} {BROKER_KEY}): "
+                     f"its session, verify and collect units get {TWIN_STATE_ENV}={twin_dir}")
 
     dry_run = "0" if armed else "1"
     env = ip.expected_env(dry_run, layout, vb.env_file, python)
@@ -1632,6 +1977,8 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
     for vj in vb.jobs:
         job_env[vj.service] = (dict(env, **{EOD_FROM_ENV: eod.isoformat()})
                                if eod is not None and vj.job.log_stem == "collect" else env)
+        if twin_from is not None:          # THE SWITCH TO IBKR: last, after QUANTT_EOD_FROM
+            job_env[vj.service] = dict(job_env[vj.service], **{TWIN_STATE_ENV: str(twin_dir)})
     if eod is not None:
         values["EOD_FROM"] = eod.isoformat()
         notes.append(f"{vb.name}'s paper account first funded {eod} (--eod-from, the team "
@@ -1639,7 +1986,10 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
     expected = {vb.secret_unit: expected_secret_service(python=python, layout=layout,
                                                         env=env, vault=vault, book=vb)}
     for vj in vb.jobs:
-        expected[vj.service] = expected_job_service(vj, python=python, layout=layout,
+        ej = vj
+        if twin_from is not None and vj.job.log_stem == "session":    # THE SWITCH: exit 7 is normal
+            ej = replace(vj, success_exit=vj.success_exit + (AT_IBKR_EXIT,))
+        expected[vj.service] = expected_job_service(ej, python=python, layout=layout,
                                                     env=job_env[vj.service],
                                                     secret_unit=vb.secret_unit)
         expected[vj.timer] = expected_timer(vj)
@@ -1648,6 +1998,10 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
         assert unit_file.startswith(UNIT_PREFIX), unit_file
         tmpl = git("show", f"{commit}:{template_path(unit_file)}")
         text = render(tmpl, values, unit_file)
+        if twin_from is not None and unit_file in job_env:   # THE SWITCH TO IBKR: job units only
+            text = with_twin_env(text, unit_file, str(twin_dir))
+            if unit_file == vb.jobs[0].service:                  # the session unit: exit 7 is normal
+                text = with_at_ibkr_exit(text, unit_file, vb.jobs[0].success_exit)
         check_unit(text, unit_file, expected[unit_file])
         rendered[unit_file] = text
     # systemd's own parser on every calendar expression: a line this module
@@ -1761,10 +2115,10 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
 
     # -- state
     def make_state():
-        for p in (layout.state_root, layout.state_dir, layout.log_dir):
+        for p in (layout.state_root, layout.state_dir):
             _mkdir_owned(p, uid, gid)
-    steps.append(Step(f"mkdir {layout.log_dir} (QUANTT_STATE_DIR={layout.state_dir}), "
-                      f"mode 700, owner {SERVICE_USER}", make_state))
+        make_log_dirs(layout, (vb.name,), root_uid=root_uid, gid=gid)
+    steps.append(Step(state_step_text(layout), make_state))
 
     # -- data: prod's panels are prod's own once seeded; only absent files are copied
     data_dir = prod / "data" / vb.data_dir
@@ -1789,19 +2143,14 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
 
         def seed(src=src, dest=dest, digest=digest, size=size):
             for d in (data_dir.parent, data_dir):
-                if not d.exists():
-                    d.mkdir()
-                    os.chown(d, uid, gid)
-            if dest.exists():
+                _mkdir_owned(d, uid, gid, mode=None, only_if_absent=True)
+            if not _seed_copy_owned(src, dest, digest, uid, gid):
                 print(f"  {dest} appeared since planning; left untouched")
                 return
-            ip._copy_verified(src, dest, digest)
-            os.chown(dest, uid, gid)
             # Provenance (RUNBOOK section 8): where prod's first panels came from.
-            with open(layout.seed_log, "a") as fh:
-                fh.write(f"{now_utc:%Y-%m-%dT%H:%M:%SZ} seeded {dest} from {src} "
-                         f"sha256={digest} bytes={size} release={tag}\n")
-            os.chown(layout.seed_log, uid, gid)
+            _append_owned(layout.seed_log,
+                          f"{now_utc:%Y-%m-%dT%H:%M:%SZ} seeded {dest} from {src} "
+                          f"sha256={digest} bytes={size} release={tag}\n", uid, gid)
         steps.append(Step(f"copy {src} -> {dest} ({size} bytes, sha256 {digest[:12]}...), "
                           f"owner {SERVICE_USER}; record it in {layout.seed_log}", seed))
 
@@ -1865,7 +2214,7 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
                       vb.secret_unit)
             if st != "active":
                 raise InstallRefused(f"{vb.secret_unit} is {st} after its restart; the keys "
-                                     f"were not fetched (see its log, secret.err.log)")
+                                     f"were not fetched (see its log, {layout.log_dir}/secret.err.log)")
             _confirm_key_file(layout, uid, vb)
         steps.append(Step(f"systemctl restart {vb.secret_unit} (re-fetch the keys for the unit "
                           f"just loaded, while no job can run); confirm it is active and "
@@ -1925,7 +2274,7 @@ def expected_report_service(vj: VmJob, *, python: Path, layout: Layout, env: dic
     to dry-run), and take no panel lock; the pnl job's only credential is its own
     per-book env file (the P&L report kind) and it takes no lock either."""
     book, kind = vj.unit.split("-")[1], vj.unit.split("-")[2]
-    logs = layout.state_root / book / "logs"
+    logs = layout.log_root / book                # THE LOGS ARE ROOT'S
     if kind == "risk":
         unit = [("Wants", REPORT_SECRET_UNIT), ("After", REPORT_SECRET_UNIT)]
     elif kind == "pnl":
@@ -1976,6 +2325,7 @@ def build_report_plan(*, tag: str, vault: str, layout: Layout, python: Path, ena
         raise InstallRefused("run python with -B: as root it would otherwise write root-owned "
                              "__pycache__ into the quantt user's clone")
     uid, gid = user_ids(SERVICE_USER)
+    root_uid = user_ids("root")[0]               # the owner of the units' logs (THE LOGS ARE ROOT'S)
     zone = ip.system_timezone(localtime)
     if zone != REQUIRED_TZ:
         raise InstallRefused(f"system timezone is {zone}, not {REQUIRED_TZ}: the report timers are local "
@@ -2012,12 +2362,13 @@ def build_report_plan(*, tag: str, vault: str, layout: Layout, python: Path, ena
     if missing:
         raise InstallRefused(f"tag {tag} lacks files the report units need: {', '.join(missing)}")
     _refuse_if_venv_is_stale(git, commit, tag, layout)
+    check_log_dirs(layout, REPORT_BOOKS, root_uid=root_uid, gid=gid)   # THE LOGS ARE ROOT'S: refuse now
 
     env = ip.expected_env("1", layout, REPORT_ENV_FILE, python)     # PATH and the like; never a key file
     expected, rendered = {}, {}
     for vj in REPORT_JOBS:
         book, kind = vj.unit.split("-")[1], vj.unit.split("-")[2]
-        logs = layout.state_root / book / "logs"
+        logs = layout.log_root / book
         hour, minute = REPORT_SCHEDULE[(kind, book)]
         values = {"TAG": tag, "PYTHON": python, "PROD_DIR": prod, "STATE_DIR": layout.state_root / book,
                   "LOG_DIR": logs, "USER": SERVICE_USER, "PATH": env["PATH"], "BOOK": book, "KIND": kind,
@@ -2035,7 +2386,7 @@ def build_report_plan(*, tag: str, vault: str, layout: Layout, python: Path, ena
             check_unit(text, f, expected[f])
             rendered[f] = text
     sec_values = {"TAG": tag, "PYTHON": python, "PROD_DIR": prod, "USER": SERVICE_USER, "PATH": env["PATH"],
-                  "VAULT": vault, "ENV_FILE": REPORT_ENV_FILE, "LOG_DIR": layout.state_root / BOOK / "logs",
+                  "VAULT": vault, "ENV_FILE": REPORT_ENV_FILE, "LOG_DIR": layout.log_root / BOOK,
                   "RUNTIME_DIR": REPORT_RUNTIME_DIR}
     sec = expected_secret_service(python=python, layout=replace(layout, book=BOOK), env=env, vault=vault,
                                   book=REPORT_VM)
@@ -2048,7 +2399,7 @@ def build_report_plan(*, tag: str, vault: str, layout: Layout, python: Path, ena
     check_unit(rendered[REPORT_SECRET_UNIT], REPORT_SECRET_UNIT, expected[REPORT_SECRET_UNIT])
     # The pnl jobs' broker keys, one service and one tmpfs env file per book (module comment).
     for book, key_vm in REPORT_PNL_KEYS.items():
-        key_log = layout.state_root / book / "logs"
+        key_log = layout.log_root / book
         key_expected = expected_secret_service(python=python, layout=replace(layout, book=book), env=env, vault=vault,
                                                book=key_vm)
         key_expected["Service"] = [(k, v.replace("/secret.out.log", "/reports-pnl-keys.out.log")
@@ -2114,11 +2465,10 @@ def build_report_plan(*, tag: str, vault: str, layout: Layout, python: Path, ena
 
     def make_dirs():
         for b in REPORT_BOOKS:
-            for p in (layout.state_root, layout.state_root / b, layout.state_root / b / "logs",
-                      layout.state_root / b / "reports"):
+            for p in (layout.state_root, layout.state_root / b, layout.state_root / b / "reports"):
                 _mkdir_owned(p, uid, gid)
-    steps.append(Step(f"mkdir {layout.state_root}/<book>/reports and logs for {list(REPORT_BOOKS)}, "
-                      f"mode 700, owner {SERVICE_USER}", make_dirs))
+        make_log_dirs(layout, REPORT_BOOKS, root_uid=root_uid, gid=gid)
+    steps.append(Step(report_dirs_step_text(layout), make_dirs))
 
     def still_clean():
         dirty = git("status", "--porcelain").strip()

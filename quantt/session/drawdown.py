@@ -25,8 +25,10 @@ STATUS RESTRICTS ON IT, and only while the core spec sets `below_min_names =
 (`_thin_k0_stop`) lets the sleeve build a reduced 4-5 name book only when the
 status is exactly OK, and on HALVE, KILL, UNMEASURED or anything else passes the
 stop that takes today's flatten instead. K0 reads its OWN record of this check,
-through the previous session's row (READ THROUGH, below; team lead's ruling
-2026-11-03), not the `drawdown` record above, which is unchanged. Its one action
+through the freshest row (READ THROUGH, below; team lead's rulings 2026-11-03 and
+2026-11-04), not the `drawdown` record above. That record reads the as-of's own row
+unless the book json asks for the freshest row too (THE FRESHEST ROW, below; team
+lead 2026-11-24); either way it is report only. Its one action
 is today's rule: it never sizes up and never unlocks a send (the owner's term,
 pinned by
 quantt/session/tests/test_trade_eligible_runner.py, "no drawdown status can
@@ -80,8 +82,24 @@ for D exists by the 22:00 ET evening decide was open when this was built; report
 mode measured it, and it does not: prod's 4 of 4 decides that carry the field
 (as-of 10-28, 10-29, 10-30, 11-02) read UNMEASURED because eod_equity.csv's
 newest row was D-1 (E-2026-11-03-41, the owner's finding, from prod's plan.json
-records [S: not in this repository]). This default reading is unchanged by that
-finding: what HALVE/KILL and any `on` mode read is the owning session's to rule.
+records [S: not in this repository]). The health check of 2026-11-24 found the
+same on every session (Alpaca's EOD row for D lands overnight, after the decide;
+results/ops/HEALTH_CHECK_2026-11-24.md §2 [S]). This default reading is still the
+check, byte for byte; what HALVE/KILL reads was the owning session's to rule, and
+the team lead ruled it on 2026-11-24 (THE FRESHEST ROW, next).
+
+THE FRESHEST ROW FOR HALVE/KILL TOO (team lead, 2026-11-24, by question prompt:
+"Previous close, labelled", still report-only on paper; `freshest`). The book
+json's `risk.drawdown_read = "freshest"` (READS; run.py `drawdown_read_for`) makes
+step 2b's own record use the rule K0 already used (READ THROUGH, below): the as-of's
+own row when it exists, else the NYSE session before the as-of, labelled one session
+stale. Absent, step 2b's record is the check above, byte for byte. Report mode stays
+the only mode: nothing that trades reads the record, and the orders, the plan_sha
+and plan.json apart from `drawdown` are a check-off session's
+(quantt/session/tests/test_drawdown_freshest.py). One reader, `freshest`, serves
+both: K0 (run.py `_thin_k0_drawdown`) and step 2b (`_drawdown`), so the two cannot
+drift apart; the nightly risk report reads it too (scripts/ops/risk_daily.py, under
+its own ruling of 2026-11-08).
 
 READ THROUGH AN EARLIER SESSION (`check(..., read_through=d)`; CEF trial 55's K0
 only, team lead's ruling 2026-11-03, E-2026-11-03-42). At 22:00 the EOD row for
@@ -98,8 +116,9 @@ sessions}, its staleness in NYSE sessions after its row up to the as-of
 is the session before the as-of), and the record names `read_through`. No
 lookahead: `read_through` after the as-of raises. Its cost, accepted by the
 ruling: a loss on D is seen only at the next evening's decide. `read_through`
-None (the default) is the reading above, byte for byte; only run.py's K0
-(`_thin_k0_drawdown`) passes it, and HALVE/KILL's own record is unchanged.
+None (the default) is the reading above, byte for byte. K0 passes it through
+`freshest`; since 2026-11-24 so does HALVE/KILL's own record, when the book json
+sets `risk.drawdown_read = "freshest"` (THE FRESHEST ROW, above).
 The record also gives the worst drawdown in the series and the first date each
 line was crossed. A STICKY `on` (below) would still be holding a line crossed
 earlier, even after the book recovered above it.
@@ -142,6 +161,17 @@ Failing open costs an unbounded drawdown, unseen. The trade-off accepted: a
 refused day cannot reduce risk either. The alternative for the ruling is a
 close-only day, which sends reductions only. That needs new order-path code, so
 it was not chosen as the default.
+WHICH ROW AN `on` WOULD READ (corrected 2026-11-24). As first written this held on
+the as-of reading, and on that reading UNMEASURED is not a rare fault: at the 22:00
+decide the as-of's EOD row is never there (THE MEASURE), so an acting mode built on
+it would refuse EVERY evening decide. That is why the team lead ruled the freshest
+row for HALVE/KILL (THE FRESHEST ROW): with `risk.drawdown_read = "freshest"`,
+UNMEASURED means that not even the session before the as-of has a readable row (the
+collector has not written it, or the file or the spec's levels are bad), which is
+the fault the argument above is about. The figure read is then up to one session
+old, and the record says so (`read_through`, `reading.stale`); a loss on the as-of
+date itself is seen at the next decide, the cost K0's ruling already accepted.
+An acting mode is still not built, and still needs its own ruling.
 In report mode UNMEASURED never blocks: that is the definition of report mode.
 
 NOT HANDLED, AND WHY IT MATTERS BEFORE `on` ON REAL MONEY
@@ -167,6 +197,11 @@ from pathlib import Path
 
 REPORT = "report"
 MODES = (REPORT,)                   # `on` is deliberately absent: not built (docstring)
+# The book json's `risk.drawdown_read` (run.py `drawdown_read_for`): which EOD row step
+# 2b's record reads. Absent = the as-of's own row only, the check as first built;
+# "freshest" = `freshest` (module docstring, THE FRESHEST ROW; team lead 2026-11-24).
+FRESHEST = "freshest"
+READS = (FRESHEST,)
 
 OFFICIAL_FILE = "eod_equity.csv"    # Alpaca EOD portfolio history, 1D: the official series
 SNAPSHOT_FILE = "equity.csv"        # the collector's after-hours account snapshots: shown, never used
@@ -278,6 +313,32 @@ def read_series(path: Path, asof: dt.date) -> list:
     return out
 
 
+def one_source(state_dir: Path, series: list) -> tuple | None:
+    """(the rows of `series` from the newest row's source, its segment record), or None when the
+    book has never switched broker (no `eod_equity_sources.json`: quantt/session/switch.py,
+    contract B9). A book that trades at IBKR records its EOD equity as capital plus ledger P&L
+    from the switch on, so the equity LEVEL changes where a source begins; a high-water mark
+    measured across that line would compare two different bases and report a drawdown, or hide
+    one, that never happened. So the mark is taken inside the newest row's segment only, and the
+    record says from which date (`source_segment`). The cost, accepted: just after a switch the
+    mark restarts, so a drawdown carried across it is not seen until the new segment has its own
+    history. Raises `Unmeasured` when the sources file cannot be read or the newest row is in no
+    segment. Absent file: None, and the reading is exactly what it always was."""
+    from quantt.session import switch as sw
+    try:
+        segs = sw.read_sources(state_dir)
+    except sw.SwitchError as e:
+        raise Unmeasured(str(e)) from None
+    if segs is None:
+        return None
+    seg = sw.segment_of(segs, series[-1][0])
+    if seg is None:
+        raise Unmeasured(f"the newest row {series[-1][0]} is in no segment of {sw.SOURCES_FILE}")
+    kept = [(d, e) for d, e in series if sw.segment_of(segs, d) is seg]
+    return kept, {"source": seg["source"], "label": seg["label"], "first": seg["first"],
+                  "last": seg["last"], "rows": len(kept), "rows_before_it": len(series) - len(kept)}
+
+
 def measure(series: list, lv: dict) -> dict:
     """The drawdown of the newest row from the high-water mark of `series`, the
     worst drawdown in it (on the running HWM), and the first date each line was
@@ -361,7 +422,11 @@ def check(state_dir: Path, spec: dict, asof: dt.date, mode: str,
     try:
         lv = levels(spec)
         rec["levels"] = lv
-        reading = measure(read_series(path, upto), lv)   # NO LOOKAHEAD: rows <= upto <= asof
+        series = read_series(path, upto)                 # NO LOOKAHEAD: rows <= upto <= asof
+        seg = one_source(state_dir, series)              # None: the book never switched broker
+        if seg is not None:
+            series, rec["source_segment"] = seg
+        reading = measure(series, lv)
         if read_through is not None:
             reading["stale"] = {"row_date": reading["last_date"],
                                 "sessions": sessions_after(reading["last_date"], asof)}
@@ -384,6 +449,38 @@ def check(state_dir: Path, spec: dict, asof: dt.date, mode: str,
     return rec
 
 
+def freshest(state_dir: Path, spec: dict, asof: dt.date, mode: str,
+             previous: dt.date) -> dict:
+    """The drawdown record from the FRESHEST EOD row the decide has, never an older one
+    (module docstring, THE FRESHEST ROW; the team lead's rulings of 2026-11-03 and
+    2026-11-04 for K0, and of 2026-11-24 for HALVE/KILL's own record).
+
+    1. Read through the as-of itself (`check(..., read_through=asof)`), labelled 0
+       sessions stale. If the as-of's row is there, whatever it reads stands, a bad row
+       included (UNMEASURED): the read never falls back past a row it has.
+    2. Only if the as-of's row has NOT landed (the newest row is older than the as-of:
+       the 22:00 decide, every time), read through `previous`, the NYSE session before
+       the as-of, labelled one session stale. A newest row older than `previous`, or no
+       file, reads UNMEASURED.
+    A fresher row can only make the reading stricter: at the morning backstop the
+    as-of's row exists, and reading D-1 there let a stale OK stand while D's row read
+    KILL (the verification of f3ad29f, 2026-11-04).
+
+    `previous` is the caller's: run.py passes `asof_for(asof, calendar)` (nyse_calendar
+    and Alpaca's calendar, which must agree), the risk report nyse_calendar's. It must be
+    before the as-of (no lookahead; `check` refuses a read-through after it). Moved here
+    from run.py's `_thin_k0_drawdown` on 2026-11-24 unchanged, so K0 and step 2b share
+    one definition. Errors are `check`'s: expected ones are UNMEASURED in the record,
+    anything else raises for the caller to record."""
+    if not previous < asof:
+        raise ValueError(f"the session before the as-of {asof} cannot be {previous}")
+    fresh = check(state_dir, spec, asof, mode, read_through=asof)
+    r = fresh.get("reading")
+    if fresh["status"] == UNMEASURED and r is not None and r["last_date"] < asof:
+        return check(state_dir, spec, asof, mode, read_through=previous)
+    return fresh
+
+
 def unmeasured_record(mode: str, asof: dt.date, why: str) -> dict:
     """The record when `check` itself failed (report mode; run.py `_drawdown`)."""
     return {"mode": mode, "asof": asof, "series": OFFICIAL_LABEL, "acted": False,
@@ -399,10 +496,30 @@ def _reading_text(r: dict) -> str:
             f"({r['hwm_date']}), at ${r['equity']:,.2f} ({r['last_date']})")
 
 
+def read_label(rec: dict) -> str:
+    """The freshest-row label of a record read through a date (THE FRESHEST ROW), or ""
+    for the as-of reading, which carries none: which row was read, and how many NYSE
+    sessions before the as-of it is. Shown on the log line and the risk report, so a
+    figure one session old never reads as the as-of's."""
+    rt = rec.get("read_through")
+    if rt is None:
+        return ""
+    stale = (rec.get("reading") or {}).get("stale")
+    if stale is None:
+        return f" [read through {rt}]"
+    n = stale["sessions"]
+    if n == 0:
+        return f" [the as-of's own row, {stale['row_date']}: 0 sessions stale]"
+    return (f" [read through {rt}: the newest row is {stale['row_date']}, {n} session"
+            f"{'' if n == 1 else 's'} before the as-of {rec['asof']}, labelled stale]")
+
+
 def lines(rec: dict) -> list[str]:
     """The session log's lines: the official reading (and what `on` would do),
-    then the snapshot, labelled. Report mode says so on every line it acts on."""
-    head = f"  DRAWDOWN ({rec['mode']})"
+    then the snapshot, labelled. Report mode says so on every line it acts on.
+    A record read through a date (`freshest`) carries its label (`read_label`);
+    the as-of reading's lines are as they always were."""
+    head = f"  DRAWDOWN ({rec['mode']}){read_label(rec)}"
     lv = rec.get("levels")
     lines_ = f"; lines halve {_pct(lv['halve'])} / kill {_pct(lv['kill'])}" if lv else ""
     st = rec["status"]

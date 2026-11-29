@@ -41,6 +41,10 @@ ASOF = dt.date(2026, 9, 25)                                  # Friday; the sessi
 SESSION = "2026-09-28"
 ET = rn.gt.ET
 EVE = dt.datetime(2026, 9, 25, 22, 0, tzinfo=ET)
+# The 14:30 slot on the session date (close - 90 min): the missing-NAV hold's final check. It is
+# after `wait`'s cutoff (06:00, the first morning slot; team lead 2026-11-24), so there the
+# released C4 book decides on the panel as it is.
+FINAL = dt.datetime(2026, 9, 28, 14, 30, 1, tzinfo=ET)
 SEND = dt.datetime(2026, 9, 28, 15, 52, 30, tzinfo=ET)
 N_DAYS = 480
 
@@ -86,9 +90,12 @@ def test_the_c4_book_json_validates_through_every_runner_reader():
     spec, book = _spec(), _book_json()
     assert rn.execution_for(_c4()) == {"mode": "late_market", "window_minutes_before_close": (8, 2),
                                     "bp_shortfall": "scale"}
-    assert rn.stale_nav_for(_c4()) is None and "stale_nav" not in book["data"]   # no CEFConnect
+    # The stale-NAV gate in `wait` (team lead 2026-11-24): it reads NO CEFConnect, which is
+    # disabled for C4 (test_default_deps_builds_c4..., below, pins the gate's reader to None).
+    assert rn.stale_nav_for(_c4()) == "wait" and book["data"]["stale_nav"] == "wait"
     assert rn.missing_nav_for(_c4()) == "hold" and rn.missing_nav_max_sessions_for(_c4()) == 2
     assert rn.drawdown_for(_c4()) == "report"
+    assert rn.drawdown_read_for(_c4()) == "freshest"      # team lead 2026-11-24, as the core
     assert rn.corporate_actions_for(_c4()) == "report"     # team lead 2026-11-02, as the core
     assert rn.halts_for(_c4()) == [] or all(h for h in rn.halts_for(_c4()))         # it reads, by book_id
     assert book["book_id"] == "c4_families_paper"
@@ -126,7 +133,10 @@ def test_default_deps_builds_c4_with_its_own_client_panel_and_refresh(monkeypatc
     spec = _spec()
     deps = rn.default_deps(_c4(), spec, {"QUANTT_ENV_FILE": "unused"})
     assert asked == ["c4"]                                   # ALPACA_C4_* keys, never the core's
-    assert deps.stale_nav is None and deps.nav_gate is None and deps.sleeves is None
+    # `wait` on C4's own NAV file, with no CEFConnect reader (team lead 2026-10-28 and 2026-11-24).
+    assert deps.stale_nav == "wait" and deps.sleeves is None
+    assert deps.nav_gate.nav_path == rn.REPO / "data/cef_c4/cef_nav.parquet"
+    assert deps.nav_gate.reader is None
     assert deps.missing_nav == "hold" and deps.missing_nav_max_sessions == 2
     assert deps.drawdown == "report" and deps.corp_actions == "report"
     assert deps.execution["mode"] == "late_market"
@@ -287,12 +297,33 @@ def _c4_session(root: Path, state: Path, now, monkeypatch, *, dry="1"):
 
 
 def test_a_c4_session_in_dry_decides_from_data_cef_c4_only(c4_world, monkeypatch, tmp_path):
+    """The released C4 book on the fixture panel. Since 2026-11-24 (team lead, "Wait on repeated
+    NAVs") the evening decide WAITS: the generated NAVs repeat to the cent on some funds' as-of
+    rows (a step under half a cent), and C4's stale-NAV gate, on data/cef_c4/ with no CEFConnect
+    reader, defers. A slot after the 06:00 cutoff then decides on the panel as it is (here the
+    14:30 slot, the missing-NAV hold's final check). Both runs read data/cef_c4
+    only, and CEFConnect is never called."""
+    from quantt.session import nav_gate as ng
+    monkeypatch.setattr(ng, "cefconnect_navs", lambda *a, **k: pytest.fail("CEFConnect read for C4"))
     root, P, reads = c4_world
     state = tmp_path / "quantt_state" / "c4"
     state.mkdir(parents=True)
     code, c = _c4_session(root, state, EVE, monkeypatch)
+    eve = json.loads((state / SESSION / "plan.json").read_text())
+    assert code == rn.EXIT_REFUSED and eve["status"] == "refused"
+    (r,) = eve["refusals"]
+    assert r["gate"] == "data" and r["detail"].startswith("stale-NAV gate (wait)")
+    g = eve["nav_gate"]
+    assert g["mode"] == "wait" and g["deferred"] and g["waiting"] and g["decided_as_is"] == []
+    assert {k["cc_status"] for k in g["checks"]} == {ng.NOT_READ}      # no CEFConnect for C4
+    assert not (state / SESSION / "DECIDED").exists()                   # the next slot is free
+    assert reads and all(p.parent == root / "data" / "cef_c4" for p in reads), sorted(set(reads))
+    assert (state / ng.CSV_NAME).exists()                               # recorded before it deferred
+    reads.clear()
+    code, c = _c4_session(root, state, FINAL, monkeypatch)
     plan = json.loads((state / SESSION / "plan.json").read_text())
     assert code == rn.EXIT_PLANNED, plan.get("refusals")
+    assert plan["nav_gate"]["decided_as_is"] == g["waiting"] and not plan["nav_gate"]["deferred"]
     assert plan["status"] == "decided" and plan["refusals"] == []
     universe = set(_spec()["frozen"]["universe"])
     assert set(plan["targets"]) <= universe and len(plan["orders"]) > 0
@@ -303,10 +334,11 @@ def test_a_c4_session_in_dry_decides_from_data_cef_c4_only(c4_world, monkeypatch
     c4_dir = root / "data" / "cef_c4"
     assert reads and all(p.parent == c4_dir for p in reads), sorted(set(reads))
     assert not (root / "data" / "cef").exists()
-    # What the record says: C4's spec, no stale-NAV gate, the missing-NAV hold
-    # on, the drawdown in report mode, the corporate-action gate clear.
+    # What the record says: C4's spec, the stale-NAV gate in `wait` (decided as is at the
+    # cutoff), the missing-NAV hold on, the drawdown in report mode, the corporate-action
+    # gate clear.
     assert plan["spec_id"] == _spec()["spec_id"] and plan["book"] == "c4"
-    assert "nav_gate" not in plan                                # no stale-NAV gate for _c4()
+    assert plan["nav_gate"]["mode"] == "wait" and plan["nav_gate"]["held"] == []
     mv = plan["missing_nav"]
     assert (mv["mode"], mv["action"], mv["missing"], mv["n_universe"], mv["max_held"]) == \
         ("hold", "none", {}, 74, 74 - 6)

@@ -109,6 +109,26 @@ def test_a_risk_report_older_than_the_official_row_is_noted():
     assert "the risk report is as-of 2026-01-06 and the newest official row is 2026-01-07" in text
 
 
+def _run_remote(tmp_path, with_all: bool) -> str:
+    """The remote script under sh, with `sudo` a no-op and the shadow state moved to tmp_path."""
+    shadow = tmp_path / "shadow_state"
+    shadow.mkdir(parents=True)
+    (shadow / "SCOREBOARD.md").write_text(SCORE)
+    if with_all:
+        (shadow / "SCOREBOARD_ALL.md").write_text(SCORE.replace("| bbb |", "| ccc_private |"))
+    script = (dp.REMOTE_SCRIPT.replace("/home/quantt-shadow/shadow_state", str(shadow))
+              .replace(dp.STATE_ROOT, str(tmp_path / "absent")).replace(dp.LOG_ROOT, str(tmp_path / "absent_logs")))
+    return subprocess.run(["sh", "-c", 'sudo() { "$@"; }\n' + script], capture_output=True, text=True, check=True).stdout
+
+
+def test_the_private_scoreboard_is_read_when_it_exists(tmp_path):
+    """Fails before 2026-11-25, when the page read SCOREBOARD.md, which leaves out the books kept off the site."""
+    got, _ = dp.sections(_run_remote(tmp_path / "a", with_all=True))
+    assert "ccc_private" in got["shadow"]
+    got, missing = dp.sections(_run_remote(tmp_path / "b", with_all=False))
+    assert "| bbb |" in got["shadow"] and "shadow" not in missing
+
+
 def test_a_scoreboard_without_its_table_is_unmeasured():
     page = dp.build(reply(full(shadow="# Shadow scoreboard — 2026-01-07\n\nno table\n")))
     assert "unmeasured" in page["shadow"] and "Shadow books (simulated)\n- UNMEASURED" in dp.render(page)

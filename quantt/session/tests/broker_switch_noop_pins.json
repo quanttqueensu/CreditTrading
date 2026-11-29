@@ -1,0 +1,169 @@
+{
+ "C4_PINNED": {
+  "None|eve": {
+   "exit": 6,
+   "files": {
+    "2026-09-28/plan.json": "9c83d5f4a0653c706d711b418f59a25a6151c68e3da09063e1847f8de4293626",
+    "2026-09-28/runs/20260926T020000Z-run.json": "b25d70119f7ed717d0e1c1ccda6b46924dd1b030df6dc2cb6c6890c3d15a8033"
+   }
+  },
+  "None|final+send": {
+   "exit": 6,
+   "files": {
+    "2026-09-28/STARTED": "bd4b3aa24e2ca269dd0b5bd89c84dedd2c70820009f7dc9fb5b88b29a22b07f0",
+    "2026-09-28/orders.jsonl": "4030ee224668c5154089dc8c8d809fd8acafd05ee65338f4cda7bc8d16b688db",
+    "2026-09-28/plan.json": "3376f63398be629b996795babee8309448834ba48f7819bd41bc16f73d965789",
+    "2026-09-28/runs/20260928T183001Z-run.json": "00e94851f54e4496e8633a7f809e290f56d61045ab6dc4ba28d6e09cef23afc4",
+    "2026-09-28/runs/20260928T195230Z-run.json": "017e285d446c223e6741f7ceb97a9cd78e2a9862ac7695cf843943b75a7ff610",
+    "2026-09-28/send.json": "c1901516a56f2cc1b81279f0fdae67e26091a5ec5791c99b8b47af4810612f7a"
+   },
+   "send_exit": 0,
+   "sent": "783f8b5f6d3e2f068d314522da9eeb0b169c8c6128fb0306536e3bb4376ed4e9"
+  },
+  "printed": "fd1966ead6eb77ea5120c304c0af864186d7240a505c7e35dc6cb7e6a0186605"
+ },
+ "CORE_PINNED": {
+  "None|eve": {
+   "exit": 6,
+   "files": {
+    "2026-09-28/plan.json": "11089f12e2398b6436e957e2f1eb4ce27f041e39ec32756771362d011e5b6a2b",
+    "2026-09-28/runs/20260926T020000Z-run.json": "91d66fdebd003ac8289d791b3a6b4fa186056c4ce43ab4b1ba681f6ae02565e8"
+   }
+  },
+  "None|final+send": {
+   "exit": 6,
+   "files": {
+    "2026-09-28/STARTED": "de4fa22f3441f28e62e7c2901f4ef4199d8b027f2238daadd402b5af73467a62",
+    "2026-09-28/orders.jsonl": "8a11b48c53c1d7c8adcfb8976fdf6ea01a4c54ce6892553f67d361e6d0cb2691",
+    "2026-09-28/plan.json": "bbd866052d63d397d511389c607181d4592c4b34ea7c44786052d5134402b3ec",
+    "2026-09-28/runs/20260928T183001Z-run.json": "178d249841f03be0a0fe0595b066c948b93d4f287388ead37694940821fe377f",
+    "2026-09-28/runs/20260928T195230Z-run.json": "0f38321edabe895b1ee3ef8399018ead9a65b0de7bd64d5e40c5fe7da35783ef",
+    "2026-09-28/send.json": "cdecca1c6f2a1686ad1404462bcbb3778f15e6420490f79ebe725e1eee4a3ed2"
+   },
+   "send_exit": 0,
+   "sent": "448fb1289f60e0683a3b4651891f7f49ae856a2d8d2c7f3fdca7f6c3db437323"
+  },
+  "panel": "172d57548229a8776518927875787e15e3c5476f9e57cd9df99e90c78738b277",
+  "printed": "6e4d243fa2cbd89fc10dd59a36a4ce0502070bd3f599a34184e36fa77479360c",
+  "report|eve": {
+   "exit": 6,
+   "files": {
+    "2026-09-28/plan.json": "cf267fbe1a7e3deac830a025cbcbcf517ff2aebe1e2ce3a9744e14b4f171e9b3",
+    "2026-09-28/runs/20260926T020000Z-run.json": "a36eb4ac72da164ef209494e72a895a01657b03e15ec0441cfbc8a15e15f65c6",
+    "nav_gate.csv": "74953cedbedc024772ce59a1f1cad6e378615552bcb03bb0921d16568a78dde2"
+   }
+  },
+  "report|final+send": {
+   "exit": 6,
+   "files": {
+    "2026-09-28/STARTED": "fe7c0d94107dd6c91612dcecdb5219b727cff776a457883c5a33b593cb2ea54a",
+    "2026-09-28/orders.jsonl": "8a11b48c53c1d7c8adcfb8976fdf6ea01a4c54ce6892553f67d361e6d0cb2691",
+    "2026-09-28/plan.json": "54d51e3714f52ba35b9d0bff03dbc71a883244b9e1e175864cd4036ee26fe4fb",
+    "2026-09-28/runs/20260928T183001Z-run.json": "a2afc4021002f95be70734dc29564a4f9a7a45e608f7365b01df9d009b5467c4",
+    "2026-09-28/runs/20260928T195230Z-run.json": "0f38321edabe895b1ee3ef8399018ead9a65b0de7bd64d5e40c5fe7da35783ef",
+    "2026-09-28/send.json": "cdecca1c6f2a1686ad1404462bcbb3778f15e6420490f79ebe725e1eee4a3ed2",
+    "nav_gate.csv": "4332e5032fd6bc171d97b2d7c66b198efad4cab4b854806fa0d1c586a0e0bfa5"
+   },
+   "send_exit": 0,
+   "sent": "448fb1289f60e0683a3b4651891f7f49ae856a2d8d2c7f3fdca7f6c3db437323"
+  }
+ },
+ "EVENTS_PINNED": {
+  "calls": "295f7f7c903a76c76fba332e867111f2b10b66393af8a7a60d716b01ad3df9cc",
+  "exits": [
+   6,
+   0,
+   0,
+   6,
+   0,
+   0
+  ],
+  "files": {
+   "2026-11-17/STARTED": "86e4af7e9d39b79e546d58cf867c1478f8e2a91de34f33a48b12d1c60b07eb81",
+   "2026-11-17/ledger_before.json": "32a8a3abe50e17af8a55aa0e4bed2fc5d9d802e8e57fc3fe584ad199a762c6d4",
+   "2026-11-17/orders.jsonl": "dd6666dd5365e2d63c5629a94d399856d6ae100ea3f8245e849eb889164a9dfa",
+   "2026-11-17/plan.json": "f75c595eb389dd8219d68a4df47464871b1918ac5d9138d2eb1fe7acdab44cc9",
+   "2026-11-17/runs/20261117T140000Z-plan.json": "2abfe818c2abb4de52e0aed1d3d11f823fd55e979491785ab9e2965d91abb6f1",
+   "2026-11-17/runs/20261117T155300Z-send.json": "2a6bef4cf4e6fa71df75c8ee534a6a5ebf18e001fa75125446205417efe1058f",
+   "2026-11-17/send.json": "9e7ebd605d47db81c797ad1e551505105723e0ac72a8ae703bafba10ea7f12f8",
+   "2026-11-17/verify.json": "a148159db4381a7530629c1e5e8f1130ba60a8b0d7e327ad16c1a63d7521f8ae",
+   "2026-11-18/STARTED": "2fb1d294a3b72ba7a70e9d63e6a9c76626d0bd156947b4d93d6bfd94470eb094",
+   "2026-11-18/ledger_before.json": "09d52e8feb0eda1b5fff3f24b8cfcf0544a3b87c250a550baf3fd3cea9abcfea",
+   "2026-11-18/orders.jsonl": "bfebf0c8a498606fa8b75d42acae8ba0d04e1049e9cc6d3268a7d2f8a8aaa23c",
+   "2026-11-18/plan.json": "e52bfd69918de8edbb703bc21ab50ff603e9cb646c2da0dd24dd19620f97b36c",
+   "2026-11-18/runs/20261118T140000Z-plan.json": "4b6db333b63e75602fe9e56dc9188ea053d0f0d5296ddd140695ac5ad4f8dd45",
+   "2026-11-18/runs/20261118T155300Z-send.json": "c54d7eb31237c6072b8a279320ca33874894a5c68963b88805ef4dccf8b37ff7",
+   "2026-11-18/send.json": "e6c129f28fd47587fe91fd501d49b4a2aba8b6a448cce41713273068618aae33",
+   "2026-11-18/verify.json": "029a2b81d46d35d593d47999b9b21b1e456b5b6d48598677f203b26211e47961",
+   "AUTO_ARMED": "6dc3b9dc934e74b11e18e988a6c5d93c6233fdac15e64375b1780eb35e5d955e",
+   "ledger.json": "b5582694e587aa4c9f1fbde8a9f66ef02db498a94a2fc99e939a09024f1290e9",
+   "sleeve_scores.csv": "b50ee882e5363919c952dc9fde93085e67206dc056582f2b23883e83bfdd5bf1"
+  },
+  "printed": "66609217503dc846cccabd4a6e8ba24862bf6048610feea385e9fe20be701468",
+  "submitted": "462a10dc5ff18da5305a19743d60f98d7c9f458581c858e070f160c535b6ed4c"
+ },
+ "VERIFY_PINNED": {
+  "holiday": {
+   "calls": "a28699c2442c6caf024fd223b69363e09405e51c53af3db08bfd93bc98b94fe0",
+   "exit": 0,
+   "files": {
+    "verify.log": "ee6fa9608f0dad33725891f0f118d51a4362f404d5d6e824171dad90bae66a1e"
+   },
+   "hooks": [
+    [
+     "shadow",
+     "2026-09-29"
+    ],
+    [
+     "dist",
+     "2026-09-29"
+    ]
+   ],
+   "printed": "ee6fa9608f0dad33725891f0f118d51a4362f404d5d6e824171dad90bae66a1e"
+  },
+  "refused": {
+   "calls": "af5043e71065803ee26913106eb7aa7f0edf7e49804c5b16e886b152a7573313",
+   "exit": 0,
+   "files": {
+    "2026-09-29/plan.json": "13b438484c1ce3ce51d3262368ccb963dca6423d3e0b110e7fdebaac6492a6fb",
+    "2026-09-29/reconcile.json": "57ed4bb03d18da3df9991e4f270d2d3d6e0f32d151adaf38f6ef17f1d9556de0",
+    "scores.csv": "051e5050947e52aa759b98598ab6a641a5efeaf13a475703250883891239e4d2",
+    "verify.log": "dea5395525bc45c0e68694a80ed748e5557ba111925629ba809046d3e1ba5182"
+   },
+   "hooks": [
+    [
+     "shadow",
+     "2026-09-29"
+    ],
+    [
+     "dist",
+     "2026-09-29"
+    ]
+   ],
+   "printed": "dea5395525bc45c0e68694a80ed748e5557ba111925629ba809046d3e1ba5182"
+  },
+  "traded": {
+   "calls": "f6547ea9fad60b3e3ec2a6715163dab9cda451b5a064ddd910daa175b23de79c",
+   "exit": 0,
+   "files": {
+    "2026-09-29/STARTED": "10aad34fb7938679a35aa785d36d2eaa0546c667a6d8e71c83232d01259cd899",
+    "2026-09-29/orders.jsonl": "ffef6c7cda6e136d5da72e530446913d131535aa06d2d2d47f22f9b415536fc1",
+    "2026-09-29/reconcile.json": "8b390651c9cf2da3ee904d0f4df7275f57b62833b2fc3d1a83661ed9e4df762d",
+    "scores.csv": "167524c6ac61c2c31d46028804c0b20da447d41624a8eef877f37773e06aa8dc",
+    "tca.csv": "66e71822318a8f67b2bcce08ba02255ad2c220790485b778ff47734e0b9ea7d3",
+    "verify.log": "1f4eca2c8dccd7fcb665fc3d5c0932f1a79856f9ebdba2e06feeaa8e306a0016"
+   },
+   "hooks": [
+    [
+     "shadow",
+     "2026-09-29"
+    ],
+    [
+     "dist",
+     "2026-09-29"
+    ]
+   ],
+   "printed": "1f4eca2c8dccd7fcb665fc3d5c0932f1a79856f9ebdba2e06feeaa8e306a0016"
+  }
+ }
+}

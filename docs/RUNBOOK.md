@@ -484,13 +484,27 @@ appear below only as `<placeholders>`. The vault name is an installer argument.
 | Python | `/home/quantt/venv`: Python 3.13.5 from uv, with `requirements.txt` installed | bootstrap |
 | price/NAV panels | `<code>/data/cef/`, copied once from the laptop **prod** panels (`--seed-from`), and prod's own after that. Provenance goes in `<state>/seed.log` | `install_vm`, then the collector |
 | state (`QUANTT_STATE_DIR`) | `/home/quantt/quantt_state/cef/` | `install_vm`, the runner |
-| job logs | `<state>/logs/{session,verify,collect,secret}.{out,err}.log` | systemd (`StandardOutput=append:`) |
+| job logs | `/var/log/quantt/<book>/{session,verify,collect,secret}.{out,err}.log`, in a directory root:quantt 0750 (since the release of 2026-11-29; see below). Read them with `sudo`. `<state>/logs/` holds the same files up to that release: history, left in place | systemd (`StandardOutput=append:`); the directory by `install_vm` |
 | schedule | `/etc/systemd/system/quantt-cef-{session,verify,collect}.{service,timer}`, rendered from `quantt/deploy/templates/systemd/` **at the tag**. Same commands, environment and times as the launchd jobs (a test expands both over a week) | `install_vm` |
 | Alpaca keys | Key Vault secrets `alpaca-cef-key-id` and `alpaca-cef-secret-key` (vault in RBAC mode). At boot `quantt-secret.service` writes `/run/quantt/alpaca.env` (tmpfs, dir 0700, file 0600), which becomes `QUANTT_ENV_FILE`. That is once per boot when the fetch succeeds; a failed fetch is retried at every job start (see 8.3 d). Our code never writes the keys to disk, only to tmpfs. But the kernel can page process memory (tmpfs included) to the unencrypted `/swapfile` that bootstrap creates; Azure managed disks are encrypted at rest by default [S: Azure docs, not re-read] | TL puts the values in the vault; `quantt.deploy.boot_secrets` writes the file |
 
 Everything specific to Azure is in `quantt/deploy/azure_keyvault.py`, the
 provider module behind `boot_secrets --provider azure-keyvault`. The units, the
 bootstrap and the installer are plain Ubuntu/systemd.
+
+**The units' logs are root's (team lead 2026-11-26, "Yes, in Sunday's release"; N8 in
+`results/ops/IBKR_PAPER_MOVE_2026-11-25.md`).** systemd opens a unit's `StandardOutput=append:`
+file as root, following a symlink. Until the release of 2026-11-29 every book and report unit
+appended into `<state>/<book>/logs`, which `quantt` owns, so a process running as `quantt`
+could have had root append to any file. The logs are now in `/var/log/quantt/<book>`
+(`cef`, `c4`, `events`), root:quantt 0750 at both levels, as the IBKR twin's
+`/var/log/quantt-twin` is: `quantt` can read them and cannot plant anything there. The
+installers (`install_vm`, `install_events_vm.sh`) make the directories and **refuse** one that
+is a symlink or has another owner, group or mode; they never re-own it, so find out what
+changed it before fixing it by hand. **The old `<state>/<book>/logs` is history**: its files
+stop growing at that release's install, nothing reads or copies them, and they stay where
+they are. To read a day's output from before the release, read the old file; from after it,
+the new one.
 
 **A known gap, accepted (review 2026-10-07):** the installer runs as root, but
 it executes code from the venv and the clone, and both are writable by
@@ -660,10 +674,10 @@ qi --tag <tag> --vault <vault-name> --apply --enable
 systemctl list-timers 'quantt-*'                 # next firings, shown in EDT/EST
 systemctl status quantt-secret.service           # "active (exited)"
 sudo ls -l /run/quantt/                          # alpaca.env -rw------- quantt; never cat it
-sudo tail -n 20 /home/quantt/quantt_state/cef/logs/secret.err.log
+sudo tail -n 20 /var/log/quantt/cef/secret.err.log
 sudo systemctl start quantt-cef-session.service  # one DRY session now; it idles outside a slot.
                                                  # Only while DRY_RUN=1, and never inside 15:40-16:00 / 12:40-13:00 ET
-sudo tail -n 50 /home/quantt/quantt_state/cef/logs/session.out.log /home/quantt/quantt_state/cef/logs/session.err.log
+sudo tail -n 50 /var/log/quantt/cef/session.out.log /var/log/quantt/cef/session.err.log
 ```
 
 **If the key fetch fails**, `quantt-secret.service` is left inactive, and
@@ -902,7 +916,11 @@ for, and below them the shadow scoreboard's table (SIMULATED). A file it cannot 
 UNMEASURED for that book only; an account a session behind is named and the combined line
 stops there. It holds no limit of its own and there is no combined risk budget (team lead,
 2026-11-18), so the combined drawdown is for information. Added 2026-11-19 (team lead: "P&L
-and risk by book, one page").
+and risk by book, one page"). From the release after 2026-11-25 the events account is the
+third account: its official history only (no risk report is built for it, ROADMAP 7.4), the
+combined line over the sessions all the accounts have, and the events account named as left
+out of it until its collector has written `eod_equity.csv` (docs/RUNNER.md "As built
+(2026-11-25)").
 
 **Tonight's plan:** `python3 -m ops.orient` PROD prints the VM's `newest plan`:
 its date, status, order count, whether it was sent, and its evening pre-flight.
@@ -926,7 +944,11 @@ idempotent: a pull it has already ingested adds nothing. **Aggregates go to the 
 rows to the gitignored `results/report/_cache_live/`** (team lead, 2026-11-03: "Aggregates in
 repo, rows private"); it refuses to write a row file where git can see it. `vmpnl.sh` copies
 `eod_equity.csv` (since 2026-11-03), so the official EOD line is built from the pull. The
-cache's R2 backup is the team lead's step (`results/report/README.md`).
+cache's R2 backup is the team lead's step (`results/report/README.md`). **From the release of
+2026-11-29 the verify logs are in `/var/log/quantt/<book>/`**, not `<state>/logs/` (8, the
+units' logs are root's): `vmpnl.sh` must read them there, still writing them into the pull as
+`logs/verify.{out,err}.log`, the names `snapshot_live` reads. Until it does, it copies the old
+files, which stop at that release.
 
 **Halting**, the VM equivalents of section 4, fastest first. None of them
 cancels an order already at Alpaca.
@@ -1050,6 +1072,42 @@ partial send.
 
 **Rolling back** is the same procedure with the previous tag.
 
+**The events book at a release** (`quantt/sleeves/deploy/README.md`). Its units are written by
+its own installer, not by `qi`, so a release that changes them re-runs it after the core's
+install has moved the clone, and after the shadow installer if that runs too (its `chmod 700`
+masks the events ACL). The installer rewrites every events unit with `DRY_RUN=1`, which disarms
+the send; the team lead re-arms on a go, after the order list is shown, with the `sed` it prints.
+From the release after 2026-11-25 (the events P&L of record, docs/RUNNER.md "As built
+(2026-11-25)") it needs `--eod-from`:
+
+```bash
+sudo sh /home/quantt/prod/quantt-alpaca/quantt/sleeves/deploy/install_events_vm.sh \
+    --vault <vault-name> --eod-from 2026-11-20 --keep-state
+```
+
+`2026-11-20` is the team lead's (2026-11-25): the events account's first plan, on 2026-11-20,
+read $100,000 (E-2026-11-20-10), and nothing traded before it. The first collect slot is 17:20
+New York; `sudo systemctl start quantt-events-collect.service` reads it at once (GETs only),
+then `python3 -m ops.orient` PNL shows the events record.
+
+**Rolling back past that release** (release check of 573a1a4). A tag before it does not know
+`quantt-events-collect.service` and `.timer`: `qi --book c4` and `qi --reports` at the old tag
+refuse on them as units no book installs, and the old events installer neither stops nor removes
+them. Before installing the old tag, stop and remove them by hand (they only read the account):
+
+```bash
+sudo systemctl disable --now quantt-events-collect.timer
+sudo systemctl stop quantt-events-collect.service
+sudo rm -f /etc/systemd/system/quantt-events-collect.service /etc/systemd/system/quantt-events-collect.timer
+sudo systemctl daemon-reload
+```
+
+`<events state>/eod_equity.csv` stays where it is and stops advancing. The public site's
+exporter, at whatever tag the site clone holds, still reads it as the Event Book's official
+record, so the book stops at the file's last session and the site names the newer reading as
+one that "does not follow its last official close" (`dashboard/build.py` `pending_reading`).
+Move the file aside, as `quantt`, if the book should go back to its after-close readings.
+
 **Re-running `bootstrap.sh` is not an update path.** It refuses while any quantt
 timer runs or a quantt job runs or is queued, because it reinstalls packages
 into the venv. It refuses while an install holds the lock, and on an existing
@@ -1172,7 +1230,7 @@ follows the branch `shadow`, so a new book is a commit to that branch.
 | state | `quantt_state/<book>` | `/home/quantt-shadow/shadow_state` |
 | key file | `/run/quantt/alpaca.env` | `/run/quantt-shadow/alpaca.env`: a copy of the core account's key, for reading prices |
 | units | `quantt-cef-*`, `quantt-c4-*` | `quantt-shadow-secret.service`, `quantt-shadow.service`, `quantt-shadow.timer` |
-| schedule (New York) | section 8.3 | 18:50 and 20:50 Monday to Friday, 07:20 Tuesday to Saturday |
+| schedule (New York) | section 8.3 | 18:50 and 20:50 Monday to Friday, 07:20 Monday to Saturday (Tuesday to Saturday until 2026-11-25; the Monday run reads a plan C4 decides at 06:00, section 8.15) |
 
 **Install (the team lead, once; it needs sudo).** Outside prod's windows (not 15:45–16:00,
 17:25–17:40 or 22:00–01:00, and not at :10 or :40 past an hour); the script refuses while a
@@ -1189,12 +1247,20 @@ sudo bash install_shadow_vm.sh --vault <vault-name> --enable
 
 ```bash
 sudo systemctl start quantt-shadow-secret.service && sudo systemctl start quantt-shadow.service
-sudo tail -n 20 /home/quantt-shadow/logs/nightly.out.log /home/quantt-shadow/logs/nightly.err.log
+sudo tail -n 20 /var/log/quantt-shadow/nightly.out.log /var/log/quantt-shadow/nightly.err.log
 systemctl list-timers 'quantt-shadow*'
 ```
 
 With no book file on the branch the run prints "no enabled book" and exits 0. The page for
-every book is `/home/quantt-shadow/shadow_state/SCOREBOARD.md`.
+every book is `/home/quantt-shadow/shadow_state/SCOREBOARD_ALL.md`. `SCOREBOARD.md` beside it,
+which the public site copies (8.13), leaves out every book whose file says `"public": false`
+(team lead, 2026-11-25: "Keep them off the site"); `ops/daily_page.py` reads
+`SCOREBOARD_ALL.md` when it exists.
+
+**The timer changed on 2026-11-25** (Monday added to the 07:20 run). Re-running this installer
+from the branch rewrites it. Re-running it also resets the events runner's ACL mask on the
+shadow state (`quantt/sleeves/deploy/install_events_vm.sh`, ONE TRAP), so re-run that installer
+straight after.
 
 **Stop it:** `sudo systemctl disable --now quantt-shadow.timer`. Nothing else depends on it.
 
@@ -1252,7 +1318,7 @@ It touches no session, verify, collect or key unit. A book install's existing ch
 refuse only at planning while a report job is running; it never re-asks that after it
 has stopped the timers, and it never stops or starts a report timer.
 
-**Reading.** `sudo tail -n 60 /home/quantt/quantt_state/cef/logs/{dataqa,risk}.out.log`
+**Reading.** `sudo tail -n 60 /var/log/quantt/cef/{dataqa,risk}.out.log`
 and the dated reports under `<state>/reports/`. A report that cannot measure a block
 says UNMEASURED and names what is missing (on the VM today: `stops.py`'s fit series;
 the attribution and factor blocks read the daily P&L job's report (8.12) and are
@@ -1362,7 +1428,7 @@ the day's EOD point exists (after 20:00 ET on a trading day), and read what it w
 ```bash
 sudo systemctl start quantt-reports-cef-pnl-keys.service
 sudo systemctl start quantt-cef-pnl.service
-sudo tail -n 60 /home/quantt/quantt_state/cef/logs/pnl.out.log /home/quantt/quantt_state/cef/logs/pnl.err.log
+sudo tail -n 60 /var/log/quantt/cef/pnl.out.log /var/log/quantt/cef/pnl.err.log
 sudo sed -n 1,40p /home/quantt/quantt_state/cef/reports/pnl/<date>.md
 systemctl show quantt-cef-pnl -p MemoryPeak    # MemoryMax=900M is a guess, not a measurement
 ```
@@ -1572,6 +1638,143 @@ safe; every step checks before it acts). `shadow/deploy/install_shadow_vm.sh`, o
 `gh api -X DELETE repos/quanttqueensu/CreditTrading/keys/<id>`. While the repository is
 public, `git remote set-url origin https://github.com/quanttqueensu/CreditTrading.git` in
 each clone restores the old path.
+
+### 8.15 The C4 plan feed for the C4 shadow books (2026-11-24)
+
+Team lead, 2026-11-24: shadow C4 with a SPY hedge, in the shadow runner. The books
+`c4_mirror` and `c4_spy_hedge` (8.10) need C4's decided plan, which sits in C4's state
+(0700, `quantt`). `scripts/ops/c4_shadow_feed.py`, run as `quantt` by
+`quantt-c4-shadow-feed.timer`, copies only the session date, as-of, `plan_sha`, equity and
+each symbol's target shares and close of every decided plan into
+`/srv/quantt-shadow-feed/c4/<session>.json` (`quantt:quantt-shadow`, 2750; files 0640). The
+unit has no network, sees only C4's state and the script under `/home`, both read-only, and no
+book's key directory; the script refuses to run outside that sandbox. Times: 22:15 to 01:15
+every 30 minutes, then 06:15, 06:45 and 07:15; the shadow runner reads the feed at 07:20.
+
+**Install, and again at every release**, after the core's install has moved the prod clone to
+the tag (the script refuses a clone that is not at a release tag holding it):
+
+```bash
+sudo sh /home/quantt/prod/quantt-alpaca/scripts/ops/deploy/install_c4_shadow_feed_vm.sh --dry-run
+sudo sh /home/quantt/prod/quantt-alpaca/scripts/ops/deploy/install_c4_shadow_feed_vm.sh
+sudo ls -l /srv/quantt-shadow-feed/c4
+journalctl -u quantt-c4-shadow-feed.service -n 20 --no-pager
+```
+
+It refuses in the weekday send windows, while a `quantt-` job runs, and with a drop-in or a
+changed unit file on disk; it runs the export once and checks the access both ways before it
+enables the timer. The unit names are registered in `quantt/deploy/install_vm.py`
+`C4_FEED_UNIT_FILES`.
+
+**Rollback below this release: uninstall the feed first.** An older `install_vm.py` does not
+know the feed's two units and refuses a C4 install beside them (8.10, "Beside a C4 or
+`--reports` install"). `sudo sh .../install_c4_shadow_feed_vm.sh uninstall` removes the units
+and leaves `/srv/quantt-shadow-feed/c4`.
+
+### 8.16 Switching a book to IBKR, and switching it back (contract B9; dormant)
+
+The runner side of the cut-over (results/ops/IBKR_PAPER_MOVE_2026-11-25.md §7 step 11, on branch
+`ibkr-paper-plan-20261125`; docs/RUNNER.md "The switch to IBKR"). It ships with no book switched.
+**Each switch, and each revert, is the team lead's ruling**, lands as a release (the settings
+files are tracked and prod runs at a tag), and every order it implies at Alpaca goes only on the
+team lead's go after the order list is shown (CLAUDE.md order-path rule 1).
+
+**Before any switch** (each is a stop, not a warning):
+
+1. The twin build is released and armed, and the book has had at least one clean side-by-side
+   session on which the team lead has ruled (§2 of that note).
+2. The twin's state directory exists: `/home/quantt/quantt_state/twin`, made by the twin's own
+   installer. The book's installer refuses a switched book without it (step 3 below).
+3. The twin's verify writes `slug_pnl` on every session, traded or not (docs/RUNNER.md, "Required
+   of the twin build"); otherwise a session the twin did not trade is a gap in the P&L of record.
+
+**Switch a book:**
+
+1. Choose `from`, the first session at IBKR: a session after the newest row in the book's
+   `eod_equity.csv` (the collector refuses a `from` on or before a row Alpaca has already
+   written). A Monday, with the release at the weekend, keeps every decide, send and EOD row of
+   one session on one broker.
+2. Commit the key in the book's settings file, through `/spec-change` (a new key; its absence is
+   proved a no-op by `quantt/session/tests/test_broker_switch_noop.py`), with its evidence entry:
+   ```json
+   "broker": {"name": "ibkr", "from": "YYYY-MM-DD",
+              "_note": "Team lead YYYY-MM-DD: ... REVERT: delete this key (RUNBOOK 8.16)."}
+   ```
+   `from` must be an NYSE trading session (`ops/schedule/nyse_calendar.py`); the runner and both
+   installers refuse any other date. For `ops/sleeves/events_sleeves.json` add `"capital_usd"`, the
+   figure the team lead states (no default; the core's and C4's come from their frozen spec, and
+   the key refuses one there).
+3. Release check, then the release (merge, tag) and the install from that tag, on the team lead's
+   go (CLAUDE.md order-path rule 1). The core and C4: `quantt/deploy/install_vm.py` as §8.3 and
+   §8.9 (the core first, then `--book c4` at the same tag). The events book:
+   `quantt/sleeves/deploy/install_events_vm.sh`. Each installer reads the book's settings file AT
+   THE TAG and, only for a book that sets `broker`, writes
+   `Environment=QUANTT_TWIN_STATE_DIR=/home/quantt/quantt_state/twin` into that book's decide
+   (core and C4 `session`; events `plan`), `verify` and `collect` units, after their last
+   Environment= line; the events send, the timers and the key services never get it, and every
+   other book's units stay byte for byte as they were. The send unit (core and C4 `session`,
+   events `send`) also lists exit 7, `AT_IBKR`, in its `SuccessExitStatus`: its Alpaca send stands
+   down every session. The dry run's notes say so ("<book> trades at IBKR from <from>"); check
+   them before `--apply`. Drop-ins stay refused. Units are installed `DRY_RUN=1`; arming is a
+   separate go, and it is the same as before: the twin sends the book's set only while the book's
+   own send unit has `DRY_RUN=0` and its state directory holds `AUTO_ARMED` (or the day's
+   `APPROVED`), and no halt names it. Read back
+   `systemctl show -p Environment quantt-<book>-session.service` (events: `-plan`).
+4. After the first switched decide, read `<state>/<from>/plan.json`: `broker` names the book's
+   slug(s), the capital, the ledger P&L, and `ledger_booked_through` the twin's record for the
+   as-of; `targets[*].current` are the ledger's shares. The twin then sends the book's targets.
+5. At the Alpaca send window, `<state>/<from>/send.json` reads `REFUSED` with gate `broker` and no
+   STARTED exists; at 17:30 (core, C4) or 17:35 (events) verify's line reads
+   `<from> PASS <book> AT IBKR: ...` with the twin's record's path.
+6. After the twin's 17:45 verify, the collector's next slot writes the `<from>` row of
+   `eod_equity.csv` (capital plus ledger P&L at the official close), writes
+   `eod_equity_sources.json` and logs `DATA SOURCE_CHANGE` in data.log. orient names `<from>` as a
+   change_usd/equity disagreement: the equity level changes there, the daily P&L does not.
+7. Do NOT disarm the book's send unit to stop the Alpaca send: it stands down by itself, and its
+   `DRY_RUN` and `AUTO_ARMED` are what arm the book at IBKR (the twin reads them). Disarming or
+   halting the book is done exactly as before and stops it at IBKR. Flatten the book's Alpaca
+   account on the team lead's go, with the order list shown first, by the procedure the team lead
+   approves for that account. Not before `from`: until then the Alpaca account is still the
+   record.
+
+**Switch it back (the revert):**
+
+1. Stop the twin trading the book first and flatten its slugs at IBKR (the twin's own
+   procedure), or the book trades at both brokers from the first session back.
+2. Choose the last IBKR session and the first session back on Alpaca; land the release before
+   the first one's decide and after the last IBKR session's row is in `eod_equity.csv` (a weekend
+   is simplest).
+3. THE REVERT RECORD, the team lead's (the final check, 2026-11-26). Nothing goes back to Alpaca
+   without it: while the book's state shows an open IBKR segment in `eod_equity_sources.json`,
+   every Alpaca send refuses (gate `broker`), whatever key the code carries, and a collector run
+   without the key FAILS naming the missing record and writes nothing. Write it with the
+   human-run helper, which reads the twin's files and sends nothing:
+   ```bash
+   python3 -m quantt.session.switch revert --book <book> --state <the book's state dir> \
+       --twin <the twin's state dir> --last <the last IBKR session> --reason "<why>"
+   ```
+   It writes `<state>/REVERT_FROM_IBKR.json`, once, and refuses while the twin's ledger still
+   holds a share of the book's slugs, while the twin has a STARTED for a session after `--last`,
+   when `--last` is not a trading session or is before the switch, and with no reason. From the
+   session after `--last` the Alpaca sends are allowed again; the collector closes the ledger
+   segment at `--last` on its next data day.
+4. Delete the `broker` key, release, and re-install the book from that tag on the team lead's go:
+   its units are then written without `QUANTT_TWIN_STATE_DIR`, as before the switch. A plan.json
+   decided for IBKR is never sent from Alpaca (the send refuses it with gate `broker`), so a
+   release that lands between a switched decide and its send costs that session at Alpaca, never
+   a double. A release that drops the key WITHOUT step 3 (a mistake) trades nothing at Alpaca, and
+   its collector fails every slot until a person looks.
+5. The core and C4 decide on the Alpaca account as it is: flat after step 7 above, so the first
+   session back trades from flat at the band edge (a flat book is never an opening session).
+   The events runner's own `ledger.json` is booked only to the session before `from`, and the
+   switched sessions' plans are not booked in it, so its PLAN refuses ("VERIFY has not booked ...")
+   until a person writes a ledger that matches the Alpaca account and is booked to the last IBKR
+   session (for a flat account: `{"version": 1, "session": "<last IBKR session>", "sleeves": {}}`),
+   after checking the account is flat.
+6. The collector closes the ledger segment of `eod_equity_sources.json` at the record's last IBKR
+   session (it refuses if a ledger row is dated after it), opens an Alpaca segment the session
+   after it (data.log `SOURCE_CHANGE`), and never replaces a ledger row with Alpaca's. Its first Alpaca row's change is against Alpaca's own point for the session
+   before, never the ledger row.
 
 ## 9. The IBKR twin and its Gateway on the VM (DRAFT, 2026-11-25)
 

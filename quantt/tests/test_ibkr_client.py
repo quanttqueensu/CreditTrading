@@ -152,6 +152,47 @@ def test_a_rejection_and_a_silence_are_told_apart():
     assert c.place_moc("MHD", 1, "buy", "b")["accepted"] is None
 
 
+
+def test_a_silent_order_the_gateway_lists_as_open_is_live_and_one_it_does_not_is_ambiguous():
+    """2026-11-27: the first order stayed PendingSubmit (permId 0, no message, no warning) for the whole wait and
+    the batch stopped, though the Gateway listed it as open and it filled at the close. The team
+    lead ruled 2026-11-29 to ask the Gateway's open orders at the deadline: listed, it is live."""
+    w = F.World()
+    w.silent_open, w.silent = {"PDI"}, {"MHD"}
+    t = [0.0]
+
+    def mono():
+        t[0] += 1.0
+        return t[0]
+    c = I.IBKRClient(cfg(), mode="trade", ib_module=F.stub_module(w), sleep=lambda s: None, monotonic=mono)
+    c.connect()
+    c.qualify(["PDI", "MHD"])
+    r = c.place_moc("PDI", 7, "sell", "twin-20261127-PDI-1")
+    assert r["accepted"] is True and r["found_open"] is True and r["status"] == "PendingSubmit"
+    assert r["requeries"] == 1 and r["perm_id"] == 0
+    assert any("found among the Gateway's open orders" in m for m in r["messages"])
+    r = c.place_moc("MHD", 1, "buy", "b")                      # silent and NOT at the Gateway
+    assert r["accepted"] is None and r["found_open"] is False and r["requeries"] == 1
+    assert [s for _, s, _ in w.placed] == ["PDI", "MHD"]       # one placeOrder each, never a retry
+
+
+def test_a_failed_deadline_look_stays_ambiguous():
+    w = F.World()
+    w.silent_open = {"PDI"}
+    w.requery_error = ConnectionError("gateway went away")
+    t = [0.0]
+
+    def mono():
+        t[0] += 1.0
+        return t[0]
+    c = I.IBKRClient(cfg(), mode="trade", ib_module=F.stub_module(w), sleep=lambda s: None, monotonic=mono)
+    c.connect()
+    c.qualify(["PDI"])
+    r = c.place_moc("PDI", 7, "sell", "x")
+    assert r["accepted"] is None and r["found_open"] is False
+    assert any("open-order query failed" in m for m in r["messages"])
+
+
 # -- reads ----------------------------------------------------------------------
 
 def test_open_orders_union_both_calls_across_client_ids():

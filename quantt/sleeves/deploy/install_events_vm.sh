@@ -1,7 +1,7 @@
 #!/bin/sh
 # Root install of the event sleeves' PAPER runner ("the events book") on the prod VM.
 #
-#   sudo sh install_events_vm.sh --vault <vault-name> [--keep-state]
+#   sudo sh install_events_vm.sh --vault <vault-name> --eod-from YYYY-MM-DD [--keep-state]
 #   sudo sh install_events_vm.sh uninstall
 #
 # The team lead runs it (it needs sudo). Run the copy inside the prod clone, so the script
@@ -11,6 +11,7 @@
 # WHAT IT MAKES (nothing of the core book's or C4's is read, written or restarted)
 #   <quantt home>/quantt_state/events     the state directory (0700, user quantt). It must be
 #                                         named "events": quantt/sleeves/run.py refuses any other.
+#   /var/log/quantt/events                the units' logs (root:quantt 0750). See THE LOGS ARE ROOT'S.
 #   an ACL for user quantt                read-only, on <shadow state>/<slug>/decisions/ for the
 #                                         slugs in the clone's ops/sleeves/events_sleeves.json,
 #                                         and search-only (--x) on the three directories above
@@ -21,6 +22,9 @@
 #   quantt-events-plan.service/.timer     python -m quantt.sleeves plan
 #   quantt-events-send.service/.timer     python -m quantt.sleeves send
 #   quantt-events-verify.service/.timer   python -m quantt.sleeves verify
+#   quantt-events-collect.service/.timer  python -m quantt.collect --book events: Alpaca's
+#                                         end-of-day equity history into <state>/eod_equity.csv,
+#                                         the account's P&L of record. See THE P&L OF RECORD.
 #
 # THE CODE IT RUNS is the PROD CLONE at its installed release tag, as user quantt. Never the
 # shadow clone: that one follows an unreleased branch, and what may send an order is decided
@@ -53,6 +57,35 @@
 #           says so, writes nothing and exits 5 IDLE (a success here). A second send after
 #           STARTED is REFUSED, which is the point of STARTED.
 #   VERIFY  17:35, after the core's 17:30 and before the 17:40 collector.
+#   COLLECT :20 and :50 from 17:20 to 08:50, every day. See THE P&L OF RECORD.
+#
+# THE P&L OF RECORD (docs/ROADMAP.md 7.3; team lead 2026-11-25, "Build now, ship Saturday").
+# Alpaca's end-of-day portfolio history is every paper account's official daily P&L (team lead,
+# 2026-10-19). The core and C4 record it through the collector's `eod_equity` step; this unit
+# runs that same step, and only it, for the events account (quantt/collect/collect.py, THE
+# EVENTS BOOK): the same file, the same freshest-row and half-day stamp rules, read-only at
+# Alpaca. It lives HERE, not in quantt/deploy/install_vm.py, because this installer owns
+# everything of the events book's: its key file (/run/quantt-events, written by the key service
+# above, which the collector reads as QUANTT_ENV_FILE), its 0700 state directory and its unit
+# names. Split across two installers, one book's units would be rendered, disarmed and removed
+# by two scripts. It is not a step in VERIFY because VERIFY runs at 17:35 and a full day's point
+# is stamped 20:00 New York and was published at about 03:10-03:40 on the nights measured
+# (install_vm.py, REPORT_SCHEDULE); the collector retries every slot until it lands.
+#   * The hours: 17:20 is the first slot after a half day's 17:00 stamp, and 08:50 the last
+#     before the events PLAN at 09:45. No slot falls in the trading day, so this unit never
+#     spends the events account's request budget beside a PLAN's asset reads or a SEND (the
+#     2026-11-23 send was cut short by Alpaca's rate limit). :20 and :50 are clear of prod's
+#     :00/:30 sessions, :10/:40 collectors and this book's :15/:45 plans and 17:35 verify.
+#   * --eod-from, REQUIRED: the date the events account was first funded, the team lead's to
+#     state, as for C4 (install_vm --book c4 --eod-from). It is checked by the collector's own
+#     parser at the tag and written as QUANTT_EOD_FROM. Alpaca returns equity 0 for days before
+#     funding and the client drops them by name, so any date on or before funding gives the same
+#     file; a later date would cut real rows, so none is ever guessed.
+#   * DRY_RUN=1, like every unit here: the collector never transmits (it calls only GETs, and a
+#     test fails if quantt/collect names the client's transmit method). Arming edits the send
+#     unit only; this one is never edited.
+#   * Exit 5 (INCOMPLETE) until the night's point lands shows as a failed unit, as the core's
+#     collector does, on purpose: an INCOMPLETE that never clears is worth seeing.
 #
 # RE-RUNNING is safe and DISARMS: it rewrites the units with DRY_RUN=1 (AUTO_ARMED in the
 # state directory is not touched; remove it yourself if you mean to disarm fully). It
@@ -66,7 +99,21 @@ PROD="${RUN_HOME}/prod/quantt-alpaca"          # = quantt/deploy/install_vm.py L
 PY="${RUN_HOME}/venv/bin/python"               # = Layout.venv_python
 STATE_ROOT="${RUN_HOME}/quantt_state"
 STATE="${STATE_ROOT}/events"
-LOGS="${STATE}/logs"
+TWIN_STATE="${STATE_ROOT}/twin"                 # = quantt/deploy/install_vm.py TWIN_STATE_DIR_NAME
+# THE LOGS ARE ROOT'S (N8 in results/ops/IBKR_PAPER_MOVE_2026-11-25.md; team lead 2026-11-26, "Yes, in
+# Sunday's release"). systemd opens each unit's StandardOutput=append: file itself, as root, following a
+# symlink [U: from systemd's exec code as recalled, as install_twin_vm.sh notes; not re-read]. Until the
+# release of 2026-11-29 the files were in ${STATE}/logs, which quantt owns, so a process running as quantt
+# could have root append a unit's output to any file. They are in root's /var/log/quantt/events now,
+# root:quantt 0750 at both levels, as quantt/deploy/install_vm.py makes /var/log/quantt/cef and /c4
+# (LOG_ROOT, LOG_DIR_MODE; a test pins the two): quantt reads, cannot create or replace an entry, and
+# quantt-shadow cannot enter. check_logs refuses, before anything is changed, a log directory that is a
+# symlink or not root:quantt 0750, and a /var/log that others or quantt's group can write; this script
+# never re-owns one. ${STATE}/logs is left exactly as it is: the units' output before this release,
+# history, and nothing copies it (a copy made as root through a path quantt controls is the hole).
+LOG_ROOT="/var/log/quantt"
+LOGS="${LOG_ROOT}/events"
+LOG_OWNER="root"                               # a setting only so the tests can run check_logs as themselves
 RUN_NAME="quantt-events"
 RUN_DIR="/run/${RUN_NAME}"
 ENV_FILE="${RUN_DIR}/alpaca.env"
@@ -75,17 +122,21 @@ SHADOW_HOME="/home/${SHADOW_USER}"
 SHADOW_STATE="${SHADOW_HOME}/shadow_state"
 BOOK_FILE="ops/sleeves/events_sleeves.json"
 RUNNER_FILE="quantt/sleeves/run.py"
+COLLECT_FILE="quantt/collect/collect.py"
 TZ_NAME="America/New_York"
 UNIT_DIR="/etc/systemd/system"
 UNIT_PATH_ENV="${RUN_HOME}/venv/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-TIMERS="quantt-events-plan.timer quantt-events-send.timer quantt-events-verify.timer"
-SERVICES="quantt-events-plan.service quantt-events-send.service quantt-events-verify.service quantt-events-secret.service"
+TIMERS="quantt-events-plan.timer quantt-events-send.timer quantt-events-verify.timer quantt-events-collect.timer"
+SERVICES="quantt-events-plan.service quantt-events-send.service quantt-events-verify.service quantt-events-collect.service quantt-events-secret.service"
 
 MODE="install"
 VAULT=""
+EOD_FROM=""
 KEEP_STATE=0
 TAG=""
 SLUGS=""
+TWIN_LINE=""
+AT_IBKR_EXIT=""
 
 die() { echo "REFUSED: $*" >&2; exit 2; }
 step() { echo "== $*"; }
@@ -93,7 +144,24 @@ as_quantt() { runuser -u "${RUN_USER}" -- env HOME="${RUN_HOME}" "$@"; }
 as_shadow() { runuser -u "${SHADOW_USER}" -- env HOME="${SHADOW_HOME}" "$@"; }
 
 usage() {
-  die "usage: sudo sh $0 --vault <vault-name> [--keep-state]   |   sudo sh $0 uninstall"
+  die "usage: sudo sh $0 --vault <vault-name> --eod-from YYYY-MM-DD [--keep-state]   |   sudo sh $0 uninstall"
+}
+
+check_eod_from_shape() {
+  # The shape only, without Python (the clone is not checked yet): YYYY-MM-DD, a month 01-12,
+  # a day 01-31, not after today. check_eod_from parses it with the collector's own parser later.
+  case "${EOD_FROM}" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+    *) die "--eod-from '${EOD_FROM}' is not a date YYYY-MM-DD (the date the events paper account was first funded; the team lead's to state)" ;;
+  esac
+  m="$(echo "${EOD_FROM}" | cut -c6-7)"
+  d="$(echo "${EOD_FROM}" | cut -c9-10)"
+  if [ "${m}" -lt 1 ] || [ "${m}" -gt 12 ] || [ "${d}" -lt 1 ] || [ "${d}" -gt 31 ]; then
+    die "--eod-from '${EOD_FROM}' is not a calendar date"
+  fi
+  if [ "$(echo "${EOD_FROM}" | tr -d '-')" -gt "$(date +%Y%m%d)" ]; then
+    die "--eod-from ${EOD_FROM} is after today: the account cannot have been funded in the future"
+  fi
 }
 
 parse() {
@@ -102,6 +170,7 @@ parse() {
       install) MODE="install"; shift ;;
       uninstall) MODE="uninstall"; shift ;;
       --vault) [ $# -ge 2 ] || die "--vault needs a name"; VAULT="$2"; shift 2 ;;
+      --eod-from) [ $# -ge 2 ] || die "--eod-from needs a date YYYY-MM-DD"; EOD_FROM="$2"; shift 2 ;;
       --keep-state) KEEP_STATE=1; shift ;;
       *) die "unknown argument '$1'" ;;
     esac
@@ -112,6 +181,8 @@ parse() {
     case "${VAULT}" in
       *[!A-Za-z0-9-]*|-*) die "vault '${VAULT}' is not a plain vault name" ;;
     esac
+    [ -n "${EOD_FROM}" ] || die "--eod-from YYYY-MM-DD is required: the date the events paper account was first funded (the team lead's to state; the collector dates the official end-of-day P&L from it, THE P&L OF RECORD above)"
+    check_eod_from_shape
   fi
 }
 
@@ -171,7 +242,7 @@ check_release() {
     esac
   done
   [ -n "${TAG}" ] || die "${PROD} HEAD is not at a release-* tag (tags at HEAD: '${tags}')"
-  for f in "${RUNNER_FILE}" "${BOOK_FILE}" quantt/deploy/boot_secrets.py; do
+  for f in "${RUNNER_FILE}" "${BOOK_FILE}" "${COLLECT_FILE}" quantt/deploy/boot_secrets.py; do
     as_quantt git -C "${PROD}" cat-file -e "HEAD:${f}" \
       || die "release ${TAG} does not contain ${f}; release a tag that does, install prod at it, then re-run"
     [ -f "${PROD}/${f}" ] || die "${PROD}/${f} is missing from the working tree"
@@ -200,6 +271,54 @@ print("\n".join(c.slugs))
   done
 }
 
+check_eod_from() {
+  step "the account's start for the P&L of record, read by the collector's own parser at ${TAG}"
+  # The parser the collect unit will run (quantt/collect/collect.py eod_from_from_env), so a value
+  # it would refuse at 17:20 is refused here instead.
+  got="$(cd "${PROD}" && as_quantt "${PY}" -B -c '
+import sys
+from quantt.collect.collect import EOD_FROM_ENV, eod_from_from_env
+print(eod_from_from_env("events", {EOD_FROM_ENV: sys.argv[1]}))
+' "${EOD_FROM}")" || die "the collector at ${TAG} refuses --eod-from ${EOD_FROM}"
+  [ "${got}" = "${EOD_FROM}" ] || die "the collector read --eod-from ${EOD_FROM} as '${got}'"
+  echo "   ${EOD_FROM} (QUANTT_EOD_FROM in quantt-events-collect.service)"
+}
+
+check_broker() {
+  # THE SWITCH TO IBKR (contract B9; quantt/session/switch.py; docs/RUNBOOK.md 8.16). A book file
+  # at the tag that carries `broker` trades at IBKR from its `from` session, and its plan, verify
+  # and collect read the twin's state directory from QUANTT_TWIN_STATE_DIR, which has no default.
+  # ONLY then do those three units get the line, after their last Environment= line; the send,
+  # the timers and the key service never do. The send unit's SuccessExitStatus then also lists 7,
+  # AT_IBKR (quantt/session/run.py EXIT_AT_IBKR): its Alpaca send stands down every session, and
+  # is not a failed unit for it. With the key absent every unit is written exactly
+  # as before. The key is checked by the runner's own parser at the tag, which also refuses a
+  # `from` that is not an NYSE trading session (ops/schedule/nyse_calendar.py); a tag older than
+  # the parser cannot carry the key (read_slugs refuses an unknown key there).
+  step "the book's broker at ${TAG}"
+  from="$(cd "${PROD}" && as_quantt "${PY}" -B -c '
+import json, sys
+from pathlib import Path
+doc = json.loads(Path(sys.argv[1]).read_text())
+if "broker" not in doc:
+    print("")
+    raise SystemExit(0)
+from quantt.session import switch as sw
+print(sw.parse(doc, book="events", where=sys.argv[1]).start.isoformat())
+' "${BOOK_FILE}")" || die "the runner at ${TAG} refuses the broker block in ${BOOK_FILE}"
+  if [ -z "${from}" ]; then
+    TWIN_LINE=""
+    AT_IBKR_EXIT=""
+    echo "   none: the book trades at Alpaca"
+    return 0
+  fi
+  [ -d "${TWIN_STATE}" ] || die "${BOOK_FILE} at ${TAG} switches the book to IBKR from ${from}, and the twin's state directory ${TWIN_STATE} does not exist: install the twin first (docs/RUNBOOK.md 8.16)"
+  TWIN_LINE="
+Environment=QUANTT_TWIN_STATE_DIR=${TWIN_STATE}"
+  AT_IBKR_EXIT=" 7"
+  echo "   IBKR from ${from}: the plan, verify and collect units get QUANTT_TWIN_STATE_DIR=${TWIN_STATE}; the send unit takes exit 7 AT_IBKR as normal"
+}
+
 check_state() {
   step "events state directory"
   if [ -e "${STATE}/ledger.json" ] && [ "${KEEP_STATE}" -ne 1 ]; then
@@ -209,6 +328,15 @@ check_state() {
 
 # ---------------------------------------------------------------- install: ACL
 
+no_link() {
+  # Root never sets an ACL through a symlink (2026-11-26): the shadow user owns these directories,
+  # so a link planted in place of one would hand ${RUN_USER} read access to whatever it points to.
+  # Checked here, and `setfacl -P` (physical: "skips symbolic link arguments") at the call too.
+  for p in "$@"; do
+    [ ! -L "${p}" ] || die "${p} is a symlink: root never sets an ACL through a link; find out who made it, remove it, and re-run"
+  done
+}
+
 grant_acl() {
   step "read-only ACL for ${RUN_USER} on the listed decisions directories"
   missing=""
@@ -216,14 +344,17 @@ grant_acl() {
     [ -d "${SHADOW_STATE}/${s}/decisions" ] || missing="${missing} ${s}"
   done
   [ -z "${missing}" ] || die "no decisions directory under ${SHADOW_STATE} for:${missing}. Let the shadow runner run those books once, then re-run"
-  setfacl -m "u:${RUN_USER}:--x" "${SHADOW_HOME}" "${SHADOW_STATE}"
+  no_link "${SHADOW_HOME}" "${SHADOW_STATE}"
+  setfacl -P -m "u:${RUN_USER}:--x" "${SHADOW_HOME}" "${SHADOW_STATE}"
   for s in ${SLUGS}; do
     dec="${SHADOW_STATE}/${s}/decisions"
-    setfacl -m "u:${RUN_USER}:--x" "${SHADOW_STATE}/${s}"
-    setfacl -m "u:${RUN_USER}:r-x" "${dec}"
+    no_link "${SHADOW_STATE}/${s}" "${dec}"
+    setfacl -P -m "u:${RUN_USER}:--x" "${SHADOW_STATE}/${s}"
+    setfacl -P -m "u:${RUN_USER}:r-x" "${dec}"
     # New decision files inherit r-- for quantt (they are created 0666 & the default ACL).
-    setfacl -d -m "u:${RUN_USER}:r--" "${dec}"
-    find "${dec}" -maxdepth 1 -type f -exec setfacl -m "u:${RUN_USER}:r--" {} +
+    setfacl -P -d -m "u:${RUN_USER}:r--" "${dec}"
+    # -type f is regular files only (find does not follow a link it meets), and -P again.
+    find "${dec}" -maxdepth 1 -type f -exec setfacl -P -m "u:${RUN_USER}:r--" {} +
     echo "   ${dec}"
   done
 }
@@ -252,12 +383,55 @@ verify_access() {
 
 make_state() {
   step "state directory ${STATE} (0700, ${RUN_USER})"
-  install -d -o "${RUN_USER}" -g "${RUN_USER}" -m 700 "${STATE}"
-  install -d -o "${RUN_USER}" -g "${RUN_USER}" -m 700 "${LOGS}"
+  # ROOT NEVER FOLLOWS A LINK INTO A PATH quantt OWNS (team lead 2026-11-26, "Yes, in Sunday's
+  # release"): `install -d` follows a symlink planted at ${STATE}, or at its parent, which quantt
+  # owns, so root would re-own and re-mode whatever it points to. own_dir.py opens the path one
+  # component at a time from "/" without following a link and owns and modes it through that
+  # descriptor; a link anywhere on the path is refused, named.
+  own="${PROD}/quantt/deploy/vm/own_dir.py"
+  [ -f "${own}" ] || die "${own} is missing; it ships in the same release as this installer"
+  python3 -I -B "${own}" "${STATE}" "${RUN_USER}" "${RUN_USER}" 700 >/dev/null \
+    || die "could not make ${STATE} without following a link (see the line above)"
   if as_shadow test -r "${STATE}"; then die "${SHADOW_USER} can read ${STATE}"; fi
   if as_shadow test -x "${STATE}"; then die "${SHADOW_USER} can enter ${STATE}"; fi
   if as_shadow test -w "${STATE}"; then die "${SHADOW_USER} can write ${STATE}"; fi
   [ ! -e "${STATE}/AUTO_ARMED" ] || echo "   WARNING: ${STATE}/AUTO_ARMED exists (kept). The units below are DRY_RUN=1, so nothing is sent; remove the file if you did not mean it"
+}
+
+is_log_dir() {
+  # $1 is a real directory (find never follows the name it is given) owned ${LOG_OWNER}:${RUN_USER},
+  # mode exactly 0750. find and ls only, so the tests run it where stat has no -c.
+  [ -n "$(find "$1" -maxdepth 0 -type d -user "${LOG_OWNER}" -group "${RUN_USER}" -perm 750 -print 2>/dev/null)" ]
+}
+
+check_logs() {
+  # THE LOGS ARE ROOT'S (the settings above). Reads only, before anything is changed.
+  step "log directory ${LOGS} (root:${RUN_USER} 0750: systemd opens the units' logs as root)"
+  parent="$(dirname "${LOG_ROOT}")"
+  if [ -L "${parent}" ] || [ ! -d "${parent}" ]; then die "${parent} is not a real directory"; fi
+  # A find that fails (no group ${RUN_USER}) refuses here; it never reads as "nobody can write it".
+  w="$(find "${parent}" -maxdepth 0 \( -perm -0002 -o \( -group "${RUN_USER}" -perm -0020 \) \) -print)" \
+    || die "cannot read the mode of ${parent} (is there a group ${RUN_USER}?)"
+  [ -z "${w}" ] || die "${parent} can be written by others or by group ${RUN_USER} ($(ls -ld "${parent}")): ${RUN_USER} could plant ${LOG_ROOT}"
+  for d in "${LOG_ROOT}" "${LOGS}"; do
+    if [ -L "${d}" ]; then
+      die "${d} is a symlink: systemd opens the units' logs as root, so it is never followed. Find out who made it, remove it, and re-run"
+    fi
+    if [ -e "${d}" ] && ! is_log_dir "${d}"; then
+      die "${d} is not a ${LOG_OWNER}:${RUN_USER} 0750 directory ($(ls -ld "${d}")). This script never re-owns one: find out who changed it, fix or remove it by hand, and re-run"
+    fi
+  done
+}
+
+make_logs() {
+  # Each absent directory, parent first, inside a parent only root can write (check_logs, again
+  # here), so nothing can be swapped in between the check and the install; each read back after.
+  check_logs
+  for d in "${LOG_ROOT}" "${LOGS}"; do
+    [ -e "${d}" ] || install -d -o "${LOG_OWNER}" -g "${RUN_USER}" -m 750 "${d}" || die "could not make ${d}"
+    is_log_dir "${d}" || die "${d} is not a ${LOG_OWNER}:${RUN_USER} 0750 directory after it was made ($(ls -ld "${d}"))"
+  done
+  echo "   ${LOGS}; ${STATE}/logs, if it is there, is left as it is (the units' output before 2026-11-29)"
 }
 
 # --------------------------------------------------------------- install: units
@@ -275,6 +449,9 @@ unit_file() {
 
 job_service() {
   # $1 = phase (plan|send|verify), $2 = exit codes that are a normal outcome
+  # QUANTT_TWIN_STATE_DIR for the plan and verify of a switched book only (check_broker).
+  tw=""
+  case "$1" in plan|verify) tw="${TWIN_LINE:-}" ;; esac
   unit_file "quantt-events-$1.service" <<UNIT
 # quantt-events-$1.service : the events book's $1 phase (PAPER ONLY), release ${TAG}.
 # WRITTEN by quantt/sleeves/deploy/install_events_vm.sh; re-run it rather than hand-editing
@@ -297,12 +474,61 @@ Environment=QUANTT_STATE_DIR=${STATE}
 Environment=QUANTT_ENV_FILE=${ENV_FILE}
 Environment=QUANTT_SLEEVES_DECISIONS_DIR=${SHADOW_STATE}
 Environment=PATH=${UNIT_PATH_ENV}
-Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONUNBUFFERED=1${tw}
 ExecStart=${PY} -B -m quantt.sleeves $1
 ReadOnlyPaths=${PROD}
 $2
 StandardOutput=append:${LOGS}/$1.out.log
 StandardError=append:${LOGS}/$1.err.log
+UNIT
+}
+
+collect_units() {
+  # THE P&L OF RECORD (header). The collector's `eod_equity` step for the events account only.
+  unit_file quantt-events-collect.service <<UNIT
+# quantt-events-collect.service : the events account's P&L of record, Alpaca's end-of-day equity
+# history, into ${STATE}/eod_equity.csv (quantt/collect/collect.py, THE EVENTS BOOK). Release ${TAG}.
+# WRITTEN by quantt/sleeves/deploy/install_events_vm.sh; re-run it rather than hand-editing.
+# Read-only at Alpaca (GETs only). DRY_RUN=1 always: it sends nothing, and arming never edits it.
+# Exit 5 (INCOMPLETE) until the night's point lands shows as failed, as the core's collector does.
+[Unit]
+Description=QUANTT events book end-of-day equity, the P&L of record (release ${TAG})
+Wants=quantt-events-secret.service
+After=quantt-events-secret.service
+
+[Service]
+Type=oneshot
+User=${RUN_USER}
+Group=${RUN_USER}
+WorkingDirectory=${PROD}
+Environment=DRY_RUN=1
+Environment=QUANTT_STATE_DIR=${STATE}
+Environment=QUANTT_ENV_FILE=${ENV_FILE}
+Environment=QUANTT_EOD_FROM=${EOD_FROM}
+Environment=PATH=${UNIT_PATH_ENV}
+Environment=PYTHONUNBUFFERED=1${TWIN_LINE:-}
+ExecStart=${PY} -B -m quantt.collect --book events
+ReadOnlyPaths=${PROD}
+StandardOutput=append:${LOGS}/collect.out.log
+StandardError=append:${LOGS}/collect.err.log
+UNIT
+  unit_file quantt-events-collect.timer <<UNIT
+# quantt-events-collect.timer : :20 and :50 from 17:20 to 08:50 New York, every day (the header of
+# install_events_vm.sh, THE P&L OF RECORD, says why these hours). Persistent=false, AccuracySec=1s.
+[Unit]
+Description=QUANTT events book end-of-day equity schedule
+
+[Timer]
+OnCalendar=*-*-* 17..23:20:00
+OnCalendar=*-*-* 17..23:50:00
+OnCalendar=*-*-* 00..08:20:00
+OnCalendar=*-*-* 00..08:50:00
+AccuracySec=1s
+Persistent=false
+Unit=quantt-events-collect.service
+
+[Install]
+WantedBy=timers.target
 UNIT
 }
 
@@ -340,7 +566,7 @@ UNIT
   # Normal outcomes (quantt.session.run.EXIT_NAMES): plan 5 IDLE, 6 PLANNED; send 0 SENT,
   # 3 NOTHING_TO_SEND, 10 DRY. REFUSED (11) and FAIL (20) show as failed, on purpose.
   job_service plan "SuccessExitStatus=5 6"
-  job_service send "SuccessExitStatus=3 5 10"
+  job_service send "SuccessExitStatus=3 5 10${AT_IBKR_EXIT:-}"
   job_service verify "# verify exits 0 PASS or 1 FAIL; a FAIL shows as a failed unit"
   unit_file quantt-events-plan.timer <<UNIT
 # quantt-events-plan.timer : New York wall-clock time. The 09:45 run is the plan; the rest
@@ -397,6 +623,7 @@ Unit=quantt-events-verify.service
 [Install]
 WantedBy=timers.target
 UNIT
+  collect_units
   for u in ${SERVICES}; do
     if [ "${u}" = "quantt-events-secret.service" ]; then continue; fi
     n="$(grep -c '^Environment=DRY_RUN=1$' "${UNIT_DIR}/${u}")" || true
@@ -422,6 +649,8 @@ summary() {
 
 events book installed from release ${TAG}. NOT ARMED: every unit has DRY_RUN=1 and this
 script created no AUTO_ARMED. Nothing will be sent until the team lead arms it.
+The P&L of record: quantt-events-collect reads Alpaca's end-of-day history from ${EOD_FROM}
+into ${STATE}/eod_equity.csv, from 17:20 New York (python3 -m ops.orient PNL shows it).
 
 DONE
   systemctl list-timers 'quantt-events-*' --no-pager || true
@@ -462,12 +691,13 @@ has_acl() {
 
 strip_acl() {
   [ -e "$1" ] || return 0
-  if has_acl "$1" ""; then setfacl -x "u:${RUN_USER}" "$1"; fi
-  if [ -d "$1" ] && has_acl "$1" "default:"; then setfacl -d -x "u:${RUN_USER}" "$1"; fi
+  no_link "$1"
+  if has_acl "$1" ""; then setfacl -P -x "u:${RUN_USER}" "$1"; fi
+  if [ -d "$1" ] && has_acl "$1" "default:"; then setfacl -P -d -x "u:${RUN_USER}" "$1"; fi
   # With no named entry left, drop the mask and the bare default entries too, so the path
   # is back to plain mode bits.
   if ! getfacl -cpE "$1" 2>/dev/null | grep -Eq '^(default:)?(user|group):[^:]+:'; then
-    setfacl -b "$1"
+    setfacl -P -b "$1"
   fi
 }
 
@@ -517,8 +747,9 @@ uninstall() {
   cat <<DONE
 
 events book uninstalled: timers, services and the ACL are gone.
-LEFT ALONE, on purpose: ${STATE} (ledger, plans, scores, logs, HALT, AUTO_ARMED), the vault
-secrets, and any position in the events paper account. Nothing was sent or cancelled.
+LEFT ALONE, on purpose: ${STATE} (ledger, plans, scores, the logs before 2026-11-29, HALT,
+AUTO_ARMED), the logs in ${LOGS}, the vault secrets, and any position in the events paper
+account. Nothing was sent or cancelled.
 DONE
 }
 
@@ -535,11 +766,15 @@ main() {
   check_no_events_job_running
   check_layout
   check_release
+  check_eod_from
   read_slugs
+  check_broker
   check_state
+  check_logs
   grant_acl
   verify_access
   make_state
+  make_logs
   write_units
   enable_units
   summary

@@ -6,7 +6,9 @@ every other (clean clone, templates at the tag, drop-in scan, nothing busy, load
 written); they carry no broker key file and no panel lock; an install of them touches
 no book's unit; and with report units on the machine, a book install neither refuses nor
 disarms because of them. The core's and C4's plans are compared against origin/main's
-installer (a5b94c8), read from git, byte for byte: every rendered unit and step.
+installer (a5b94c8), read from git, byte for byte: every rendered unit and step, but for the
+log lines and the directory step THE LOGS ARE ROOT'S moved (install_vm, 2026-11-26;
+test_install_vm `moved_logs`).
 
 Hermetic: test_install_vm's fake VM. Fails on origin/main: no `--reports`.
 """
@@ -19,7 +21,7 @@ import sys
 import pytest
 
 from quantt.deploy import install_vm as iv
-from quantt.deploy.tests.test_install_vm import REAL_REPO, git
+from quantt.deploy.tests.test_install_vm import REAL_REPO, assert_only_logs_moved, git, moved_logs
 from quantt.deploy.tests.test_install_vm_books import C4World, EOD, _run_with, _unit_bytes
 
 BASE = "a5b94c8"          # origin/main when this mode was added: the book installs must equal it
@@ -104,7 +106,8 @@ def test_reports_apply_writes_units_as_contracted(rw, capsys):
         assert f"--book {book}" in body
         assert ("EnvironmentFile=-/run/quantt-reports/alert.env" in body) == job.unit.endswith("risk")
     for p in ("cef", "c4"):
-        assert (rw.layout.state_root / p / "reports").is_dir() and (rw.layout.state_root / p / "logs").is_dir()
+        assert (rw.layout.state_root / p / "reports").is_dir() and (rw.layout.log_root / p).is_dir()
+        assert not (rw.layout.state_root / p / "logs").exists()        # THE LOGS ARE ROOT'S
     timer = rw.layout.unit_path("quantt-cef-dataqa.timer").read_text()
     assert "OnCalendar=Mon,Tue,Wed,Thu,Fri *-*-* 21:45:00" in timer
 
@@ -254,20 +257,22 @@ def test_the_books_rendered_units_are_byte_identical_to_origin_mains(tmp_path, m
     core_argv = ["--tag", "v1", "--vault", "example-vault-x1", "--seed-from", str(w.seed)]
     rc_b, out_b = _run_with(base, w, core_argv, capsys)
     rc_n, out_n = _run_with(iv, w, core_argv, capsys)
-    assert rc_b == rc_n == 0 and out_b == out_n
+    assert rc_b == rc_n == 0
+    assert_only_logs_moved(out_b, out_n, w.layout)          # install_vm THE LOGS ARE ROOT'S
     assert _run_with(base, w, core_argv + ["--apply"], capsys)[0] == 0
     core_b = _unit_bytes(w, iv.ALL_UNIT_FILES)
     assert _run_with(iv, w, core_argv + ["--apply"], capsys)[0] == 0
-    assert _unit_bytes(w, iv.ALL_UNIT_FILES) == core_b
+    assert _unit_bytes(w, iv.ALL_UNIT_FILES) == {n: moved_logs(b.decode(), w.layout).encode() for n, b in core_b.items()}
     c4_argv = ["--tag", "v1", "--vault", "example-vault-x1", "--book", "c4", "--eod-from", EOD,
                "--seed-from", str(w.c4_seed)]
     rc_b, out_b = _run_with(base, w, c4_argv, capsys)
     rc_n, out_n = _run_with(iv, w, c4_argv, capsys)
-    assert rc_b == rc_n == 0 and out_b == out_n
+    assert rc_b == rc_n == 0
+    assert_only_logs_moved(out_b, out_n, w.layout)
     assert _run_with(base, w, c4_argv + ["--apply"], capsys)[0] == 0
     c4_b = _unit_bytes(w, iv.C4_VM.unit_files)
     assert _run_with(iv, w, c4_argv + ["--apply"], capsys)[0] == 0
-    assert _unit_bytes(w, iv.C4_VM.unit_files) == c4_b
+    assert _unit_bytes(w, iv.C4_VM.unit_files) == {n: moved_logs(b.decode(), w.layout).encode() for n, b in c4_b.items()}
 
 
 # ------------------------------------------------------------------ the pnl report kind (team lead, 2026-11-09)

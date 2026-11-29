@@ -29,7 +29,12 @@ RUNNER.md "The session, in order"; the reasons for the order are the incidents:
                shares, out of the cross-section (team lead 2026-10-13;
                `nav_gate.py`, "DEFERRAL AND THE ORDER PATH" below). After the
                sleeve has read the panel, `still_holds` checks it was the panel
-               the gate certified, or the session FAILs.
+               the gate certified, or the session FAILs. `wait` (team lead
+               2026-11-24; nav_gate.py, WAIT): a repeated NAV DEFERS the decide
+               the same way through the evening slots, and from the first morning
+               slot (MORNING_FROM, 06:00 ET on the session date) the decide goes
+               ahead on the panel as it is: no replacement, no hold, and no
+               CEFConnect read on any book, so trigger 2 is off.
   2. read      Alpaca clock, calendar, account, positions, closed orders, assets.
                Gate 6's order lists are read at step 4, not here.
   2b. drawdown only when the book json sets `risk.drawdown` (absent = off;
@@ -39,7 +44,11 @@ RUNNER.md "The session, in order"; the reasons for the order are the incidents:
                frozen spec's risk.halve_drawdown / risk.kill_drawdown and
                recorded in plan.json and the log, with what an `on` mode would
                do. Report mode acts on nothing (`drawdown.py`; team lead
-               2026-10-19). ONE READER RESTRICTS ON IT: under the core spec's
+               2026-10-19). With `risk.drawdown_read = "freshest"` (team lead
+               2026-11-24, "Previous close, labelled") the record reads the
+               as-of's own row when it exists, else the session before, labelled
+               one session stale (`drawdown.freshest`), because at the 22:00
+               decide the as-of's row never exists. ONE READER RESTRICTS ON IT: under the core spec's
                `below_min_names = "trade_eligible"` (CEF trial 55, paper only),
                K0 builds a reduced book only when the status is exactly OK, and
                otherwise takes today's flatten (CEF TRIAL 55 block below). With
@@ -127,6 +136,17 @@ the session date; an evening run is never final) is REFUSED with a gate-5
     send before the cls cutoff.
   * verify: a day still deferred at the send reads, from plan.json's refusal,
     `MISSED: ... [data] stale-NAV gate: ... deferred`: a FAIL, never a PASS.
+The same holds, unchanged, for `wait`'s deferral (team lead 2026-11-24). Only its
+end differs: from its cutoff, the first morning-backstop slot (MORNING_FROM on the
+session date: "At the first morning slot, 06:00"), nothing is held and the decide
+goes ahead on the panel as it is. The scheduler fires this runner every 30 minutes
+(quantt/deploy/install_prod.py JOBS; the VM's units derive from it), so a `wait`
+evening defers at most the six evening slots, 22:00-00:30; nothing runs from 01:00
+to 06:00 (`scheduled_slot`; on a Monday session from Saturday 01:00 to Monday
+06:00); the 06:00 slot decides, and every morning slot after it, the final check
+and the 15:00 retry included, is left to retry a decide that failed. Each deferred
+slot runs the refresh again (step 1), which always refetches every deployed fund;
+it is never skipped for a panel that is already current.
 
 MULTI-SLEEVE BOOKS (quantt/session/combine.py; DARK, team lead 2026-10-28).
 `Deps.sleeves` is None for the released book json, and every step above runs
@@ -185,6 +205,13 @@ fund's NAV cost all 13 the day. With "hold" (`gate.missing_nav_hold`):
 `missing_nav` in plan.json and the run record says what was missing, the
 action, and what was held.
 
+THE SWITCH TO IBKR (book json `broker`; quantt/session/switch.py, contract B9; DORMANT, no book
+json sets it). From the key's `from` session on, step 2 reads the book's holdings and equity from
+the IBKR twin's ledger instead of Alpaca, the gates that judge the Alpaca account are not run, the
+late-market SEND refuses with gate `broker`, and plan.json gains `broker` (the block THE SWITCH TO
+IBKR, by `_at_ibkr_read`). Absent, the session is 727b5c7's byte for byte
+(tests/test_broker_switch_noop.py).
+
 OPENING SESSION. True only when Alpaca shows no positions AND no order in the
 account's history has ever filled. The sleeve is told explicitly (it never
 infers it from a flat book: a failed day or a manual flatten also looks flat),
@@ -224,14 +251,20 @@ from quantt.session import drawdown as ddm
 from quantt.session import gate as gt
 from quantt.session import nav_gate as ng
 from quantt.session import records as rec
+from quantt.session import switch as sw
 
 REPO = Path(__file__).resolve().parents[2]
 
 EXIT_SENT, EXIT_NOTHING, EXIT_PREVIEW, EXIT_IDLE, EXIT_PLANNED = 0, 3, 4, 5, 6
 EXIT_DRY, EXIT_REFUSED, EXIT_FAIL = 10, 11, 20
+# THE SWITCH TO IBKR (contract B9): the Alpaca SEND of a book that trades at IBKR stands down with
+# this code, which the installers add to that book's send unit's SuccessExitStatus only when its
+# settings file sets `broker` (install_vm.py, install_events_vm.sh), so the unit is not marked
+# failed every session; every other unit is written as before. Never returned without the key.
+EXIT_AT_IBKR = 7
 EXIT_NAMES = {EXIT_SENT: "SENT", EXIT_NOTHING: "NOTHING_TO_SEND", EXIT_PREVIEW: "PREVIEW",
               EXIT_IDLE: "IDLE", EXIT_PLANNED: "PLANNED", EXIT_DRY: "DRY",
-              EXIT_REFUSED: "REFUSED", EXIT_FAIL: "FAIL"}
+              EXIT_REFUSED: "REFUSED", EXIT_FAIL: "FAIL", EXIT_AT_IBKR: "AT_IBKR"}
 
 # A hung fetcher must not hold the job past the next scheduled attempt: launchd
 # never starts a second instance of a running job, so a refresh that hangs
@@ -912,9 +945,22 @@ def stale_nav_panel(panels: BookPanels, mode: str) -> Path:
     fetch_daily's CORE lock and fallback log when it acts, which are not
     another panel's. A per-panel gate, like a per-sleeve stale-NAV mode
     (combine.py, NOT BUILT), is new code; until it exists a book json that sets
-    data.stale_nav on another panel is refused before any client is built."""
+    data.stale_nav on another panel is refused before any client is built.
+
+    `wait` (team lead 2026-11-24; nav_gate.py, WAIT) needs neither: it never
+    writes the panel, so it takes no lock and logs no fallback, and run.py builds
+    it with no CEFConnect reader on every book ("Stop reading it", `default_deps`).
+    So under `wait` the file is the one NAV file the book's sleeves read, whichever
+    panel it is (C4's `data/cef_c4/`). A book whose sleeves read two NAV files is
+    still refused: one gate certifies one file."""
     navs = tuple(dict.fromkeys(p.nav for p in panels.panels()))
     core = core_panel().nav
+    if mode == ng.WAIT:
+        if len(navs) != 1:
+            raise SessionError(f"data.stale_nav={mode!r}, but the book's sleeves read {len(navs)} "
+                               f"NAV files {[str(n) for n in navs]}; one gate certifies one file, "
+                               f"and a gate per panel is not built")
+        return navs[0]
     if navs != (core,):
         other = [label for label, p, _ in panels.entries if p.nav != core]
         raise SessionError(f"data.stale_nav={mode!r}, but {other} read NAV file(s) "
@@ -922,8 +968,18 @@ def stale_nav_panel(panels: BookPanels, mode: str) -> Path:
                            f"The stale-NAV gate reads CEFConnect (disabled for C4, team lead "
                            f"2026-10-28) and locks and logs as the core's fetch_daily; it is "
                            f"not built for another panel. Delete data.stale_nav from this "
-                           f"book json")
+                           f"book json, or set it to {ng.WAIT!r}, which reads no CEFConnect")
     return core
+
+
+def stale_nav_reads_cefconnect(mode: str) -> bool:
+    """Whether the stale-NAV gate in `mode` reads CEFConnect: `report` and `on`, which
+    are built on it and run only on the core's panel (`stale_nav_panel`), yes; `wait`,
+    on any book, no (team lead 2026-11-24, "Stop reading it": CEFConnect has answered
+    JSONDecodeError for every fund since about 2026-10-21, it is disabled for C4, and
+    its terms forbid repeated automated access, docs/REFERENCES.md §12y). So trigger 2
+    (`cc_prev`) is off while a book is in `wait` (nav_gate.py, WAIT)."""
+    return mode != ng.WAIT
 
 
 def sleeve_targets(spec: dict, capital: float, asof: dt.date, holdings: dict,
@@ -1009,6 +1065,12 @@ def is_opening_session(positions: dict, closed_orders: list, *, fills: str = OPE
         if f > 0 and (own is None or str(o.get("client_order_id") or "").startswith(own)):
             return False
     return True
+
+
+def broker_for(book: Book):
+    """The book json's `broker` setting (quantt/session/switch.py), or None (ABSENT: Alpaca, the
+    session exactly as before). Present, `switch.parse` checks every key and raises naming it."""
+    return sw.parse(json.loads(book.book_path.read_text()), book=book.name, where=book.book_path)
 
 
 def opening_session_fills_for(book: Book) -> str | None:
@@ -1210,7 +1272,9 @@ def stale_nav_for(book: Book) -> str | None:
     Present, it must be one of `nav_gate.MODES`; anything else raises. Why the
     gate is a runner setting and not a frozen-spec key: `nav_gate` docstring.
     Since 2026-10-29 the `data` block may set `missing_nav` without it
-    (`missing_nav_for`); a block that sets neither still raises."""
+    (`missing_nav_for`); a block that sets neither still raises. Since
+    2026-11-24 the modes include `wait` (nav_gate.py, WAIT); `report` and `on`
+    read exactly as before."""
     data = _data_block(book)
     if data is None or "stale_nav" not in data:
         return None
@@ -1378,6 +1442,30 @@ def drawdown_for(book: Book) -> str | None:
     return mode
 
 
+def drawdown_read_for(book: Book) -> str | None:
+    """The book json's `risk.drawdown_read`: which EOD row step 2b's record reads, or None.
+
+    ABSENT means the as-of's own row only, the check as first built: at the 22:00
+    decide that row is never there, so the record reads UNMEASURED every evening
+    (drawdown.py, THE MEASURE). "freshest" is the team lead's ruling of 2026-11-24
+    ("Previous close, labelled"): `drawdown.freshest`, the as-of's own row when it
+    exists, else the session before, labelled one session stale; the rule te4's K0
+    already reads by. Anything else raises, and so does the key without
+    `risk.drawdown` (a read rule for a check that is off is a setting nothing reads).
+    Report only either way: nothing that trades reads step 2b's record."""
+    risk = json.loads(book.book_path.read_text()).get("risk")
+    if not isinstance(risk, dict) or "drawdown_read" not in risk:
+        return None
+    v = risk["drawdown_read"]
+    if "drawdown" not in risk:
+        raise SessionError(f"{book.book_path}: risk.drawdown_read {v!r} is set without "
+                           f"risk.drawdown")
+    if v not in ddm.READS:
+        raise SessionError(f"{book.book_path}: risk.drawdown_read {v!r} is not one of "
+                           f"{ddm.READS} (absent: the as-of's own row only)")
+    return v
+
+
 def corporate_actions_for(book: Book) -> str | None:
     """The book json's `corporate_actions.mode`: the corporate-action gate's mode, or None.
 
@@ -1508,16 +1596,26 @@ def _plan_targets(targets: dict, combine: dict | None = None) -> list:
     return sorted(out)
 
 
-def _drawdown(deps, state: Path, spec: dict, asof: dt.date) -> tuple[dict, list]:
+def _drawdown(deps, state: Path, spec: dict, asof: dt.date,
+              cal: list | None = None) -> tuple[dict, list]:
     """Step 2b, the drawdown check (quantt/session/drawdown.py): (record, log
     lines). Report mode changes nothing that trades, so an unexpected error,
     in the check or in its log lines, is recorded as UNMEASURED with its type
     and the session goes on, like the stale-NAV gate's report mode and the
     pre-flight. Only report mode exists; an acting mode would have to stop the
     session instead (drawdown.py, WHY UNMEASURED SHOULD BLOCK UNDER `on`), hence
-    the re-raise."""
+    the re-raise.
+
+    `deps.drawdown_read` (`drawdown_read_for`): None reads the as-of's own row,
+    `drawdown.check` as always; "freshest" (team lead 2026-11-24) reads
+    `drawdown.freshest` through the session before the as-of when that row has
+    not landed, the date from `asof_for` on Alpaca's calendar `cal` (both
+    calendars must agree, as for K0), labelled in the record and the log line."""
     try:
-        res = ddm.check(state, spec, asof, deps.drawdown)
+        if deps.drawdown_read is None:
+            res = ddm.check(state, spec, asof, deps.drawdown)
+        else:
+            res = ddm.freshest(state, spec, asof, deps.drawdown, asof_for(asof, cal))
         return res, ddm.lines(res)
     except Exception as e:  # report mode: recorded in plan.json and printed, never swallowed
         if deps.drawdown != ddm.REPORT:
@@ -1667,11 +1765,9 @@ def _thin_k0_drawdown(deps, state: Path, spec: dict, asof: dt.date, cal: list) -
     read fails closed. HALVE/KILL's own record (step 2b) is not this, and unchanged."""
     try:
         prev = asof_for(asof, cal)
-        fresh = ddm.check(state, spec, asof, deps.drawdown, read_through=asof)
-        r = fresh.get("reading")
-        if fresh["status"] == ddm.UNMEASURED and r is not None and r["last_date"] < asof:
-            return ddm.check(state, spec, asof, deps.drawdown, read_through=prev)
-        return fresh
+        # The rule itself lives in drawdown.py since 2026-11-24, unchanged, because
+        # step 2b reads by it too when the book json asks (`drawdown_read_for`).
+        return ddm.freshest(state, spec, asof, deps.drawdown, prev)
     except Exception as e:  # recorded in thin_session.k0, and K0 stops on it: fails closed
         return ddm.unmeasured_record(deps.drawdown, asof, f"{type(e).__name__}: {e}")
 
@@ -1909,16 +2005,21 @@ def _thin_stops(thin: dict | None, spec: dict, state: Path, asof: dt.date,
         print(line, file=out)
 
 
-def _nav_gate(deps, asof: dt.date, universe, refresh_exit, final: bool, record_csv):
+def _nav_gate(deps, asof: dt.date, universe, refresh_exit, final: bool, record_csv, *,
+              wait_until: dt.datetime | None = None):
     """Step 1b, the stale-NAV gate (quantt/session/nav_gate.py). Returns
     (record dict, GateResult or None).
 
     It runs only on a refresh that passed (or was skipped): a failed refresh is
-    gate 5's refusal and nothing is decided, so there is no NAV to certify. In
-    act mode an error is the session's error (FAIL, the next slot retries):
+    gate 5's refusal and nothing is decided, so there is no NAV to certify. When
+    the gate can act (`nav_gate.acts`: `on`, and `wait` before its cutoff) an
+    error is the session's error (FAIL, the next slot retries):
     deciding without knowing which NAVs are stale is what the gate exists to
-    stop. In report mode it changes nothing that trades, so an error is
-    recorded as UNMEASURED and the session goes on, like the pre-flight.
+    stop. In report mode, and under `wait` at or after its cutoff, whose decide
+    is the gate-off decide by construction (reviewer of dcb447f, 2026-11-25), it
+    changes nothing that trades, so an error is recorded as UNMEASURED and the
+    session goes on, like the pre-flight. `wait_until` is `wait`'s cutoff, for
+    its record.
     `record_csv(result)` is the gate's record; in act mode the gate writes it
     BEFORE it writes the panel (nav_gate.PanelGate.run, RECORD FIRST).
 
@@ -1950,13 +2051,17 @@ def _nav_gate(deps, asof: dt.date, universe, refresh_exit, final: bool, record_c
     if deps.nav_gate is None:
         raise SessionError(f"the book sets data.stale_nav={mode!r} but this session has no "
                            f"NAV gate wired in its deps")
+    acting = ng.acts(mode, final)
     try:
         res = deps.nav_gate.run(asof, universe, mode, deps.utcnow(), final,
-                                record=record_csv if mode == ng.ON else None)
-    except Exception as e:  # report mode only: recorded, never swallowed (docstring)
-        if mode != ng.REPORT:
+                                record=record_csv if acting else None,
+                                **({"wait_until": wait_until} if mode == ng.WAIT else {}))
+    except Exception as e:  # not acting: recorded, never swallowed (docstring)
+        if acting:
             raise
         out = {"mode": mode, "unmeasured": f"{type(e).__name__}: {e}"}
+        if mode == ng.WAIT:
+            out.update(final_check=final, wait_until=wait_until)
         if on_incomplete:
             out["refresh_exit"] = _incomplete_note(deps)
         return out, None
@@ -1998,13 +2103,16 @@ class Deps:
     # means not wired; the pre-flight then records itself UNMEASURED, never ok.
     history: Callable[[dt.date, tuple, int], object] | None = None
     # The stale-NAV gate (step 1b): its mode from the book json (None = off,
-    # today's behaviour; `stale_nav_for`) and the gate itself, a
-    # `nav_gate.PanelGate` or a fake with its `run` and `still_holds`.
+    # today's behaviour; `stale_nav_for`: report, on or wait) and the gate itself,
+    # a `nav_gate.PanelGate` or a fake with its `run` and `still_holds`.
     stale_nav: str | None = None
     nav_gate: object | None = None
     # The drawdown check (step 2b): its mode from the book json (None = off,
     # today's behaviour; `drawdown_for`).
     drawdown: str | None = None
+    # ... and which EOD row its record reads (`drawdown_read_for`): None = the as-of's
+    # own row, today's check; "freshest" = drawdown.freshest (team lead 2026-11-24).
+    drawdown_read: str | None = None
     # The multi-sleeve combiner (combine.py; dark): the book's enabled sleeves as
     # `combine.load_sleeves` read them, or None = the single-spec book above,
     # today's behaviour, which never reads this field.
@@ -2023,6 +2131,12 @@ class Deps:
     # `execution.opening_session_fills` (`opening_session_fills_for`): None = "any",
     # today's opening-session rule; "own_prefix" counts only this book's own fills.
     opening_session_fills: str | None = None
+    # THE SWITCH TO IBKR (book json `broker`; quantt/session/switch.py, contract B9). None, the
+    # default and the released book json, is today's session, which never reads either field.
+    # Set: a `switch.Setting`; from its `from` session on, the decide sizes from the twin's
+    # ledger in `twin_state` (QUANTT_TWIN_STATE_DIR) and the Alpaca send refuses (THE SWITCH).
+    broker: object | None = None
+    twin_state: Path | None = None
 
 
 def _sleeve_target_fn(sleeve_spec: dict):
@@ -2042,6 +2156,7 @@ def default_deps(book: Book, spec: dict, env) -> Deps:
     if not env.get("QUANTT_ENV_FILE"):
         raise SessionError("QUANTT_ENV_FILE is not set: it must name the key file")
     p = spec_params(spec)
+    broker = broker_for(book)
     # None for the released book json (combine.load_sleeves, OFF BY DEFAULT).
     sleeves = cmb.load_sleeves(book.book_path, book.spec_path, REPO, _sleeve_target_fn,
                                panel_of=spec_panel)
@@ -2052,8 +2167,12 @@ def default_deps(book: Book, spec: dict, env) -> Deps:
         # The sleeves' own NAV file, which must be the core's (`stale_nav_panel`):
         # the gate certifies the file the sleeve reads. The fallback log and the
         # panel lock are fetch_daily's, resolved only when the gate writes, so no
-        # run imports scripts/ here (`nav_gate.PanelGate`).
-        gate = ng.PanelGate(nav_path=stale_nav_panel(panels, stale_nav))
+        # run imports scripts/ here (`nav_gate.PanelGate`). Under `wait` the file
+        # may be another panel's (C4's), and no `wait` gate gets a CEFConnect reader,
+        # the core's included (`stale_nav_reads_cefconnect`; nav_gate.py, WAIT).
+        nav_path = stale_nav_panel(panels, stale_nav)
+        gate = (ng.PanelGate(nav_path=nav_path) if stale_nav_reads_cefconnect(stale_nav)
+                else ng.PanelGate(nav_path=nav_path, reader=None))
     return Deps(
         client=AlpacaClient.from_environment(book.name),
         env=dict(env),
@@ -2068,12 +2187,17 @@ def default_deps(book: Book, spec: dict, env) -> Deps:
         stale_nav=stale_nav,
         nav_gate=gate,
         drawdown=drawdown_for(book),
+        drawdown_read=drawdown_read_for(book),
         sleeves=sleeves,
         # None for the released book json (missing_nav_for; dark, 2026-10-29).
         missing_nav=missing_nav_for(book),
         missing_nav_max_sessions=missing_nav_max_sessions_for(book),
         corp_actions=corporate_actions_for(book),
         opening_session_fills=opening_session_fills_for(book),
+        # None for the released book json (broker_for; the switch ships dormant). The twin's
+        # state directory is resolved by run_session only for a session at or after the key's
+        # `from` (no default), so every session before it runs exactly as without the key.
+        broker=broker,
     )
 
 
@@ -2151,6 +2275,14 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
         session_date = session_for(clock["timestamp"], cal, cutoff_of)
         asof = asof_for(session_date, cal)
         record["execution"] = deps.execution["mode"]
+        # THE SWITCH (quantt/session/switch.py; contract B9). False for the released book json,
+        # and for every session before the key's `from`: nothing below reads it then.
+        at_ibkr = sw.active(deps.broker, session_date)
+        if at_ibkr:
+            _at_ibkr_buildable(deps, late, thin)
+            if deps.twin_state is None:    # resolved here, never before `from` (no default)
+                deps.twin_state = sw.twin_state_dir(deps.env)
+            record["broker"] = sw.record(deps.broker, session_date)
         win, in_send = None, False
         if late:
             rows = [r for r in cal if r["date"] == session_date]
@@ -2174,6 +2306,10 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
         day = rec.day_dir(state, session_date)
         if late and in_send:
             record["phase"] = "send"
+            if at_ibkr:     # THE SWITCH: the Alpaca send stands down, naming why
+                return _send_at_ibkr(book, deps, record, day=day, stamp=stamp, mode=mode,
+                                     session_date=session_date, preview=preview,
+                                     scheduled=scheduled)
             return _send_planned(book, spec, deps, record, state=state, day=day, stamp=stamp,
                                  mode=mode, session_date=session_date, clock=clock, cal=cal,
                                  win=win, approve=approve, preview=preview, scheduled=scheduled)
@@ -2210,8 +2346,18 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
         # record, the panel's stale copies and the names the sleeve drops.
         gate_res = None
         if deps.stale_nav is not None:
-            final = len(cal_today) == 1 and clock["timestamp"] >= ng.final_check_at(
-                session_date, cal_today[0]["close"])
+            wait_until = None
+            if deps.stale_nav == ng.WAIT:
+                # `wait`'s cutoff is the first morning-backstop slot, MORNING_FROM on the
+                # session date (team lead 2026-11-24, "At the first morning slot, 06:00"),
+                # not the 14:30 final check, which stays `on`'s and gate 5's.
+                wait_until = ng.wait_cutoff_at(session_date, MORNING_FROM)
+                final = clock["timestamp"] >= wait_until
+            else:
+                final = len(cal_today) == 1 and clock["timestamp"] >= ng.final_check_at(
+                    session_date, cal_today[0]["close"])
+            acting = ng.acts(deps.stale_nav, final)
+
             def record_csv(res):
                 """`on`: the gate's record, written by the gate BEFORE it touches
                 the panel; a failure stops the session with the panel unwritten."""
@@ -2224,23 +2370,25 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
                                        f"record, and the panel was not written") from e
 
             record["nav_gate"], gate_res = _nav_gate(deps, asof, p["universe"], refresh_exit,
-                                                     final, record_csv)
+                                                     final, record_csv, wait_until=wait_until)
             if gate_res is not None:
                 # The gate's own record (release-check 2026-10-13). In report mode
                 # nothing that trades depends on it, so its failure -- a bad
                 # nav_gate.csv (moved aside by append_csv), or anything else -- is
                 # recorded as UNMEASURED and the session goes on, as the book
-                # json promises. Under `on` the gate acts, and acting without its
-                # record breaks H14: the gate already wrote it, before the panel
-                # (record_csv), and a failure here stops the session.
+                # json promises; so for `wait` at or after its cutoff, whose decide
+                # is the gate-off decide (nav_gate.acts). Under `on`, and `wait`
+                # before its cutoff, the gate acts, and acting without its record
+                # breaks H14: the gate already wrote it, before the panel or the
+                # deferral (record_csv), and a failure here stops the session.
                 try:
-                    if deps.stale_nav == ng.REPORT:
+                    if not acting:
                         ng.append_csv(state / ng.CSV_NAME, gate_res, run=f"{stamp}-{mode}",
                                       session_date=session_date, written_utc=deps.utcnow())
                     lines = gate_res.lines()
-                except Exception as e:  # report: recorded below, never swallowed; on: raised
+                except Exception as e:  # not acting: recorded below, never swallowed; acting: raised
                     why = f"recording failed: {type(e).__name__}: {e}"
-                    if deps.stale_nav != ng.REPORT:
+                    if acting:
                         raise SessionError(f"stale-NAV gate ({deps.stale_nav}): {why}; "
                                            f"not deciding without its record") from e
                     record["nav_gate"]["unmeasured"] = why
@@ -2306,8 +2454,16 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
                 data_final)
 
         # 2. read
-        acct = c.account()
-        pos = c.positions().qty
+        if at_ibkr:
+            # THE SWITCH: holdings and equity from the twin's ledger (`_at_ibkr_read`); this
+            # book's Alpaca account, positions and order history are not read (switch.py).
+            acct, closed = None, None
+            ibkr = _at_ibkr_read(deps, book, p, asof, closes)
+            pos, equity, opening = ibkr["positions"], ibkr["equity"], False
+            record["broker"].update(ibkr["record"])
+        else:
+            acct = c.account()
+            pos = c.positions().qty
         # From midnight before the as-of date: an evening run's set (sent on the
         # as-of date, possibly a Friday for a Monday auction) must be in view.
         # Gate 6's own lists (status=all after it, and open) are NOT read here:
@@ -2316,30 +2472,35 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
         # decide needs it (is_opening_session) and step 3b dates held names on it.
         midnight = dt.datetime.combine(asof - dt.timedelta(days=1), dt.time(0),
                                        tzinfo=gt.ET)
-        closed = c.orders(status="closed")
-        # The book's opening-session rule (`opening_session_fills_for`; None = "any", the
-        # core's and today's): the prefix is the runner's own, `book.cid_prefix`.
-        opening = is_opening_session(pos, closed,
-                                     fills=deps.opening_session_fills or OPENING_FILLS_ANY,
-                                     cid_prefix=book.cid_prefix)
+        if not at_ibkr:
+            closed = c.orders(status="closed")
+            # The book's opening-session rule (`opening_session_fills_for`; None = "any", the
+            # core's and today's): the prefix is the runner's own, `book.cid_prefix`.
+            opening = is_opening_session(pos, closed,
+                                         fills=deps.opening_session_fills or OPENING_FILLS_ANY,
+                                         cid_prefix=book.cid_prefix)
         assets = {s: c.asset(s) for s in p["universe"]}
         shortable = {s: a["shortable"] for s, a in assets.items()}
         record.update(
-            account={k: v for k, v in acct.items() if k != "raw"},
+            account=({k: v for k, v in acct.items() if k != "raw"} if not at_ibkr else
+                     {"not_read": f"{sw.REFUSAL}: equity and holdings are the twin ledger's "
+                                  f"(record `broker`)"}),
             positions=pos, opening_session=opening,
             assets={s: {k: a.get(k) for k in ("tradable", "shortable", "borrow_status",
                                               "easy_to_borrow", "marginable")}
                     for s, a in assets.items()})
-        equity = acct["equity"]
+        if not at_ibkr:
+            equity = acct["equity"]
 
         # 2b. the drawdown check (quantt/session/drawdown.py). Off unless the
         # book json sets risk.drawdown; in `report` mode it is recorded and
-        # printed, and nothing below reads it. Under CEF trial 55's key K0 makes
+        # printed, and nothing below reads it. risk.drawdown_read (2026-11-24)
+        # says which EOD row it reads (`_drawdown`). Under CEF trial 55's key K0 makes
         # its OWN reading of the same check, through the previous session's EOD
         # row (`_thin_k0_drawdown`; team lead's ruling 2026-11-03), and can only
         # stop a reduced build (`_thin_k0`).
         if deps.drawdown is not None:
-            record["drawdown"], dd_lines = _drawdown(deps, state, spec, asof)
+            record["drawdown"], dd_lines = _drawdown(deps, state, spec, asof, cal)
             for line in dd_lines:
                 print(line, file=out)
         if thin is not None:                 # CEF trial 55 (te4): K0 reads through D-1
@@ -2386,6 +2547,15 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
                 if changed:
                     raise SessionError(f"the NAV panel changed between the stale-NAV gate and "
                                        f"the sleeve's read: {changed}; not deciding on it")
+                if deps.stale_nav == ng.WAIT and final:        # `final`: step 1b's, the cutoff
+                    # At or after `wait`'s cutoff the decide is the panel as it is, so
+                    # nothing is certified; the record says which NAVs the sleeve read
+                    # that differ from the gate's (nav_gate.PanelGate.changed_since;
+                    # reviewer of dcb447f, item 4). Report only: an error is recorded.
+                    try:
+                        record["nav_gate"]["after_gate"] = deps.nav_gate.changed_since(gate_res)
+                    except Exception as e:  # recorded, never swallowed: nothing trades on it
+                        record["nav_gate"]["after_gate"] = f"UNMEASURED: {type(e).__name__}: {e}"
             _thin_after_targets(thin, record, None if deps.sleeves is not None else targets)
             if missing_held:
                 # THE HOLD SHORT OF min_names (release-check of 6d42f4f; the
@@ -2427,7 +2597,7 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
                     retarget=lambda stop: deps.targets(asof, pos, equity, opening,
                                                        **_thin_target_kw(thin, record, stop)),
                     recheck=lambda: _thin_recheck(deps, gate_res))
-        if decision.orders and deps.execution.get("bp_shortfall") == "scale":
+        if decision.orders and deps.execution.get("bp_shortfall") == "scale" and not at_ibkr:
             scaled, factor, binding = fit_to_buying_power(
                 decision.orders, pos, closes, equity, acct["buying_power"], _gross_now(acct),
                 acct["maintenance_margin"], max_gross_stress=p["max_gross_stress"],
@@ -2459,7 +2629,8 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
         ca_refusal = None
         if deps.corp_actions is not None:
             record["corporate_actions"], ca_refusal, ca_lines = _corporate_actions(
-                deps, lambda: closed, pos,
+                deps, ((lambda: sw.closed_orders(deps.twin_state, book.name)) if at_ibkr
+                       else (lambda: closed)), pos,
                 _plan_targets(decision.targets, record.get("combine")), asof, session_date,
                 universe=p["universe"], state=state, book_name=book.name)
             for line in ca_lines:
@@ -2470,13 +2641,18 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
         # they were as old as the asset GETs, the sleeve and the corporate-action
         # pages, and a second runner's set placed meanwhile went unseen. A failed
         # read is a gate-6 refusal; nothing else stands in for it.
-        orders_recent, orders_open, orders_unread = _gate6_orders(c, midnight)
-        if orders_unread is None:
+        if at_ibkr:
+            # THE SWITCH: gate 6's Alpaca lists and the first-session gate judge the Alpaca
+            # account, which is not this book's; the twin's rule-2 guard runs at IBKR.
+            orders_recent = orders_open = orders_unread = None
+        else:
+            orders_recent, orders_open, orders_unread = _gate6_orders(c, midnight)
+        if orders_unread is None and not at_ibkr:
             record.update(orders_recent=[_order_summary(o) for o in orders_recent],
                           orders_open=[_order_summary(o) for o in orders_open])
         # THE FIRST-SESSION GATE (OPENING_REQUIRED_BOOKS; None for the core), on the same
         # closed-order history and on gate 6's open orders.
-        first_rec, first_refusal, first_lines = first_session_gate(
+        first_rec, first_refusal, first_lines = (None, None, []) if at_ibkr else first_session_gate(
             book, first_session_check(book, pos, closed,
                                       orders_open if orders_unread is None else None,
                                       deps.opening_session_fills, orders_unread),
@@ -2492,7 +2668,18 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
         # queued into tomorrow's auction [V].
         clock_gate = c.clock()
         record["clock_at_gate"] = clock_gate["timestamp"]
-        facts = gt.GateFacts(
+        if at_ibkr:
+            refusals = _at_ibkr_gates(
+                deps, approve=approve, state=state, day=day, decision=decision,
+                clock_ts=clock_gate["timestamp"], session_date=session_date,
+                cal_today=cal_today, asof=asof, refresh_exit=refresh_exit,
+                close_dates=close_dates, nav_dates=nav_dates, pos=pos, shortable=shortable,
+                closes=closes, equity=equity, p=p, cid_prefix=book.cid_prefix,
+                missing_nav=(dict(min_names=min_names, data_final=data_final,
+                                  held_before=held_before)
+                             if deps.missing_nav is not None and short_refusal is None
+                             else None))
+        facts = None if at_ibkr else gt.GateFacts(
             env_dry_run=deps.env.get("DRY_RUN"), approve_sha=approve,
             auto_armed=(state / "AUTO_ARMED").exists(), plan_sha=decision.plan_sha,
             halts=deps.halts(), clock_ts=clock_gate["timestamp"], session_date=session_date,
@@ -2512,7 +2699,9 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
             max_gross_stress=p["max_gross_stress"], universe=p["universe"],
             account_flags={k: acct[k] for k in ("trading_blocked", "account_blocked",
                                                 "trade_suspended_by_user")})
-        if deps.sleeves is not None:     # gate 5 per sleeve, as decided above
+        if at_ibkr:
+            pass                         # the switched book's gates, above (`_at_ibkr_gates`)
+        elif deps.sleeves is not None:     # gate 5 per sleeve, as decided above
             facts = replace(facts, sleeve_universes=cmb.universes(deps.sleeves),
                             data_final=data_final)
         elif deps.missing_nav is not None and short_refusal is None:   # the hold, as above
@@ -2520,7 +2709,8 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
                             data_final=data_final,
                             missing_nav_max_sessions=deps.missing_nav_max_sessions,
                             missing_nav_held_before=held_before)
-        refusals = gt.evaluate(facts)
+        if not at_ibkr:
+            refusals = gt.evaluate(facts)
         if gate_res is not None and gate_res.deferred:
             # The stale-NAV gate's deferral (module docstring, DEFERRAL AND THE ORDER PATH).
             refusals.append(gt.Refusal("data", gate_res.deferral_text()))
@@ -2535,6 +2725,15 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
             # THE FIRST-SESSION GATE, armed: its own gate (a MISSED day in verify, not a
             # human's choice). Shown at a late-market DECIDE too: it judges the account.
             refusals.append(gt.Refusal("first_session", first_refusal))
+        if not late and not at_ibkr:
+            # THE REVERT BARRIER on the `cls` path too (release check of 2ad5fa9): this path
+            # transmits from here, so it must refuse as the late-market send does (`_send_late`,
+            # switch.revert_barrier) while the book's own record shows it trading at IBKR. The
+            # late-market DECIDE is left alone (its send refuses), and a switched book's gates are
+            # `_at_ibkr_gates`. No file for every book that never switched: nothing changes.
+            barrier = sw.revert_barrier(state, session_date)
+            if barrier is not None:
+                refusals.append(gt.Refusal("broker", barrier))
         record["refusals"] = [{"gate": r.gate, "detail": r.detail} for r in refusals]
 
         plan = {"book": book.name, "spec_id": p["spec_id"], "session_date": session_date,
@@ -2559,6 +2758,8 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
             plan["thin_session"] = record["thin_session"]
         if "thin_stops" in record:           # the same: the K0-K3 report lines
             plan["thin_stops"] = record["thin_stops"]
+        if "broker" in record:               # only a book switched to IBKR (switch.py)
+            plan["broker"] = record["broker"]
         shown = refusals
         if late:
             # DECIDE phase: dry-run, arming and the clock belong to the SEND phase.
@@ -2566,7 +2767,7 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
             plan.update(execution="late_market", send_window=list(win), closes=closes,
                         status="refused" if shown else "decided",
                         refusals=[{"gate": r.gate, "detail": r.detail} for r in shown])
-            if not shown and decision.orders:
+            if not shown and decision.orders and not at_ibkr:
                 plan["preflight"] = _preflight(deps, decision.orders, pos, closes, acct, p,
                                                asof, sized_equity=equity)
         # Late-market (review 2026-09-29): a DECIDED plan is what gets sent at
@@ -2585,6 +2786,13 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
 
         print(f"{book.name} session {session_date} (as-of {asof}), equity ${equity:,.2f}, "
               f"opening_session={opening}", file=out)
+        if at_ibkr:
+            b = record["broker"]
+            print(f"  AT IBKR from {deps.broker.start}: holdings and equity from the twin ledger "
+                  f"(slugs {b['slugs']}, capital ${b['capital_usd']:,.2f} + ledger P&L "
+                  f"${b['ledger_pnl_usd']:,.2f} at the as-of closes; booked through "
+                  f"{b['ledger_booked_through']['asof']}); the twin sends this plan as MOC",
+                  file=out)
         if "combine" in record:
             for line in cmb.lines(record["combine"]):
                 print(line, file=out)
@@ -2817,6 +3025,20 @@ def _send_planned(book: Book, spec: dict, deps: Deps, record: dict, *, state: Pa
         refusals.append(gt.Refusal("data", ca_refusal))
     if first_refusal is not None:
         refusals.append(gt.Refusal("first_session", first_refusal))
+    if "broker" in plan:
+        # A plan the decide sized on the twin's ledger (THE SWITCH) is never sent from Alpaca,
+        # even when the key has since been deleted (a revert): its `current` are the ledger's.
+        # Absent for every plan decided on Alpaca, so this adds nothing to their sends.
+        refusals.append(gt.Refusal("broker", f"the plan for {session_date} was decided for IBKR "
+                                             f"({plan['broker'].get('note')}); it is not sent from "
+                                             f"Alpaca"))
+    barrier = sw.revert_barrier(state, session_date)
+    if barrier is not None:
+        # THE REVERT BARRIER (independent review, 2026-11-26; switch.revert_barrier): the book's
+        # own record says it trades at IBKR, whatever key the running code carries. A release
+        # without the key reaching a switched book would otherwise send this set beside the
+        # twin's. No file for every book that never switched, so this adds nothing to its sends.
+        refusals.append(gt.Refusal("broker", barrier))
     record["refusals"] = [{"gate": r.gate, "detail": r.detail} for r in refusals]
     print(f"{book.name} SEND {session_date} (plan decided on as-of {plan['asof']}), equity "
           f"${acct['equity']:,.2f}, window {win[0]:%H:%M}-{win[1]:%H:%M} ET", file=out)
@@ -2876,6 +3098,138 @@ def _send_planned(book: Book, spec: dict, deps: Deps, record: dict, *, state: Pa
                      window_text=f"late-market window {win[0]:%Y-%m-%d %H:%M}-{win[1]:%H:%M} ET",
                      poll_until=poll_until)
     return outcome(code)
+
+
+# ------------------------------------------------------- THE SWITCH TO IBKR
+
+# THE SWITCH (contract B9; quantt/session/switch.py has the why, the setting and the twin's
+# records). With the book json's `broker` set and the session on or after its `from`:
+#   DECIDE  holdings are the twin ledger's shares for the book's slug and equity is the frozen
+#           spec's capital_usd plus the slug's ledger P&L at the as-of closes the sleeve sizes
+#           on (`_at_ibkr_read`). Nothing of this book's Alpaca account is read: not the
+#           account, not its positions, not its order history, not gate 6's lists. Every gate
+#           about the book itself still runs (`_at_ibkr_gates`): dry run, arming, halt, clock,
+#           data (gate 5, with the missing-NAV hold), STARTED, the per-symbol short rule, the
+#           spec's gross ceiling, the stress cap and Reg T on the ledger equity, and gate 9 on
+#           the ledger's holdings; and, unchanged, the stale-NAV gate, the drawdown record and
+#           the corporate-action gate (on the twin's own booking history). Not run, because
+#           each judges the Alpaca account: Alpaca's buying power and maintenance, the account
+#           flags and shorting flag, gate 6's Alpaca order lists, the first-session gate, the
+#           buying-power fit (`fit_to_buying_power`) and its pre-flight. The twin applies IBKR's
+#           buying power and its rule-2 guard on the netted set at its own send (contract
+#           §4.1, §4.4). The opening session is False: a book switches only after the twin has
+#           booked it, so it has traded; the Alpaca account's history is not this book's.
+#           plan.json gains `broker`, the record of all of the above.
+#   SEND    refuses with gate `broker`, naming why, and writes no STARTED (`_send_at_ibkr`).
+#           DRY_RUN is unchanged: it is still recorded as the refusal it is.
+# A switched book must be a single-sleeve, late-market book without CEF trial 55's key
+# (`_at_ibkr_buildable`): the twin copies a DECIDED plan, which only the late-market decide
+# writes, and the combined book and te4's K0-K3 read the Alpaca runner's own records.
+
+def _at_ibkr_buildable(deps, late: bool, thin) -> None:
+    """Raise unless this switched session is one the switch is built for (above). `thin` is
+    run_session's `thin_rule_for(spec, deps)`: CEF trial 55's key, as the runner itself reads it."""
+    if not late:
+        raise SessionError(f"book json {sw.KEY} is set and execution.mode is not late_market: the "
+                           "twin trades a DECIDED plan, which only the late-market decide writes")
+    if deps.sleeves is not None:
+        raise SessionError(f"book json {sw.KEY} is set on a combined book (risk_budget sleeves): "
+                           "the switch is built for the single-sleeve book only")
+    if thin is not None:
+        raise SessionError(f"book json {sw.KEY} is set with CEF trial 55's below_min_names = "
+                           "trade_eligible: its K0-K3 read the Alpaca runner's own fills; not built")
+
+
+def _at_ibkr_read(deps, book: Book, p: dict, asof: dt.date, closes: dict) -> dict:
+    """Step 2 for a switched book: {"positions", "equity", "record"} from the twin's ledger.
+
+    ALIGNMENT (no lookahead): the ledger must be booked through the as-of session D, the
+    close the decide sizes on (`switch.booked_through`, the twin's verify of D at 17:45 ET on
+    D, before the 22:00 decide), and it is valued at the as-of closes `closes`, the same
+    numbers the sleeve and decide read. A ledger not booked through D, a book with no slug in
+    it, or a held name with no as-of close raises, naming it: the session FAILs and the next
+    slot retries. Nothing here falls back to the Alpaca account."""
+    from quantt.twin import ledger_view
+    booked = sw.booked_through(deps.twin_state, asof)
+    bview = sw.book_view(ledger_view(deps.twin_state), book.name)
+    eq = sw.ledger_equity(p["capital_usd"], bview, closes)
+    return {"positions": sw.holdings(bview), "equity": eq["equity"], "record": {
+        "twin_state": str(deps.twin_state), "ledger_booked_through": booked,
+        "slugs": sorted(bview), "capital_usd": eq["capital_usd"],
+        "capital_source": "frozen spec capital_usd", "ledger_pnl_usd": eq["ledger_pnl_usd"],
+        "ledger_pnl_by_slug": eq["by_slug"],
+        "marks": "the as-of closes this decide sizes on (panel closes, as-of)",
+        "equity": eq["equity"], "opening_session": "False: the twin has booked this book",
+        "not_run_here": ["Alpaca account, positions and closed-order history",
+                         "gate 6's Alpaca order lists", "the first-session gate",
+                         "Alpaca buying power, maintenance, shorting and account flags",
+                         "the buying-power fit and its pre-flight (bp_shortfall)"],
+        "at_the_twin": "IBKR buying power (3% headroom) and the rule-2 guard on the netted set"}}
+
+
+def _at_ibkr_gates(deps, *, approve, state: Path, day: Path, decision, clock_ts, session_date,
+                   cal_today, asof, refresh_exit, close_dates, nav_dates, pos, shortable, closes,
+                   equity, p, cid_prefix, missing_nav) -> list:
+    """The gates of a switched book, in `gate.evaluate`'s order (THE SWITCH, above). Gate 5 is
+    the single-sleeve rule, or the missing-NAV hold when `missing_nav` carries its facts (the
+    same condition run_session applies to `GateFacts`)."""
+    if missing_nav is None:
+        data = gt.gate_data(asof, refresh_exit, close_dates, nav_dates, p["universe"])
+    else:
+        data = gt.gate_data_missing_nav(asof, refresh_exit, close_dates, nav_dates, p["universe"],
+                                        missing_nav["data_final"], missing_nav["min_names"],
+                                        deps.missing_nav_max_sessions,
+                                        missing_nav["held_before"])[0]
+    return [*gt.gate_dry_run(deps.env.get("DRY_RUN")),
+            *gt.gate_arming(approve, decision.plan_sha, (state / "AUTO_ARMED").exists()),
+            *gt.gate_halt(deps.halts()),
+            *gt.gate_clock(clock_ts, session_date, cal_today, _nyse_trading(session_date), asof),
+            *data,
+            *gt.gate_started((day / "STARTED").exists(), session_date),
+            *gt.gate_shortability_book(decision.orders, pos, shortable),
+            *gt.gate_exposure_book(decision.orders, pos, closes, equity, p["max_gross_usd"],
+                                   p["max_gross_stress"]),
+            *gt.gate_sanity_book(decision.orders, p["universe"], pos, cid_prefix, session_date)]
+
+
+def _send_at_ibkr(book: Book, deps, record: dict, *, day: Path, stamp: str, mode: str,
+                  session_date: dt.date, preview: bool, scheduled: bool) -> int:
+    """The Alpaca SEND of a book that trades at IBKR: it refuses with gate `broker`, reads no
+    Alpaca account, sends nothing and writes no STARTED (CLAUDE.md order-path rule 2: the twin
+    is the one runner that sends this book's set). DRY_RUN not "0" is recorded as the refusal it
+    is, beside it. send.json says so, so a reader never takes a missing send for a
+    crash; it is not written over the send.json of a set that STARTED on Alpaca before the
+    switch (that set's record stands). Exit EXIT_AT_IBKR (7), which a switched book's send unit
+    lists in SuccessExitStatus; REFUSED (11) only when a set STARTED here, which is a fault.
+    ARMING IS UNCHANGED: the twin sends this book's set only while this book's own send unit
+    has DRY_RUN=0 and its state directory holds AUTO_ARMED (or the day's APPROVED), and no halt
+    names it (the twin build reads them at its send); this stand-down reads none of them."""
+    out = deps.out
+    refusals = [*gt.gate_dry_run(deps.env.get("DRY_RUN")),
+                gt.Refusal("broker", f"{sw.REFUSAL} from {deps.broker.start} (book json "
+                                     f"{sw.KEY}.name = {deps.broker.name}): the IBKR twin sends this "
+                                     f"book's orders as MOC from its saved plan; nothing is sent "
+                                     f"from Alpaca and no STARTED is written")]
+    started_before = (day / "STARTED").exists()
+    if started_before:
+        refusals.append(gt.Refusal("no_set_in_auction", f"STARTED exists for {session_date}: a set "
+                                                        f"went from Alpaca before the switch"))
+    raw = _read_plan(day)
+    record["plan_sha"] = (raw or {}).get("plan_sha")
+    record["refusals"] = [{"gate": r.gate, "detail": r.detail} for r in refusals]
+    print(f"{book.name} SEND {session_date}: stands down at Alpaca", file=out)
+    for r in refusals:
+        print(f"  REFUSED {r}", file=out)
+    if preview:
+        return _finish(record, day, stamp, mode, EXIT_PREVIEW, out)
+    code = EXIT_REFUSED if started_before else EXIT_AT_IBKR
+    if not started_before:
+        rec.write_json_atomic(day / "send.json", {
+            "session_date": session_date, "plan_sha": record["plan_sha"], "at": stamp,
+            "exit": EXIT_NAMES[code], "refusals": record["refusals"], "skipped": [],
+            "final": {}, "unfilled": {}, "not_final": [], "budget_short": None,
+            "bp_scale_at_send": None, "broker": record["broker"]})
+    return _finish(record, day, stamp, mode, code, out, scheduled=scheduled)
 
 
 def approve_main(argv=None) -> int:

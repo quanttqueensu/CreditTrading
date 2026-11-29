@@ -766,8 +766,11 @@ def test_the_paper_endpoint_constant_is_the_clients_and_the_package_never_import
 def test_the_released_book_file_loads_and_every_slug_is_a_shadow_book():
     """The values are pinned on purpose: they are the team lead's rulings (2026-11-16: seven
     books in a $1M account, gross to 1.5x, the small-name book capped at $25,000; 2026-11-18:
-    equal risk per family, every new sleeve at a quarter of its full size) and the order
-    limits derived from them, so a change to the file is a deliberate edit of this test too.
+    equal risk per family, every new sleeve at a quarter of its full size; 2026-11-24, by
+    question prompt, "Raise the cap to 1.6x instead", because the 1.5x cap bound at quarter
+    size; 2026-11-25, "Cap 1.8x now + bigger account", because at quarter size the book
+    wanted about 1.63x on 2026-11-25) and the order limits derived from them, so a change to
+    the file is a deliberate edit of this test too.
     The window must fit max_orders by the core's own send budget, or the first session, which
     builds every book, could never start."""
     cfg = config.load(sr.BOOK_PATH)
@@ -802,7 +805,10 @@ def test_the_released_book_file_loads_and_every_slug_is_a_shadow_book():
     # team lead, 2026-11-19: the ten-session promotion rule is waived for all eight
     assert all(s.promotion_waived for s in cfg.sleeves)
     assert (cfg.min_order_usd, cfg.max_gross_x_equity, cfg.max_name_usd, cfg.max_stale_sessions, cfg.max_orders,
-            cfg.window_minutes_before_close) == (25, 1.5, 50000, 2, 300, (20, 2))
+            cfg.window_minutes_before_close) == (25, 1.8, 50000, 2, 300, (20, 2))
+    # The cap must stay inside the overnight Reg T limit SEND enforces on live equity
+    # (gate.margin_limits: 50% of gross <= equity), or a plan sized to the cap could never go.
+    assert gt.REG_T_INITIAL * cfg.max_gross_x_equity < 1.0
     # the shared IWM hedge at this stage fits under max_name_usd: pead 100%, each special-dividend book 50%
     c = {s.slug: s.capital_usd for s in cfg.sleeves}
     assert c["pead_small_long"] + 0.5 * (c["specdiv_wait"] + c["specdiv_wait_small"]) <= cfg.max_name_usd
@@ -815,6 +821,79 @@ def test_the_released_book_file_loads_and_every_slug_is_a_shadow_book():
     # the eighth sleeve at its quarter: a long-only book capped at 10% a fund, so its largest
     # name is far under max_name_usd, and the account's sleeves together are under its equity
     assert 0.10 * c["uit_termination"] <= cfg.max_name_usd and sum(c.values()) == 170500.0
+
+
+def test_send_exposure_at_the_released_cap():
+    """What SEND's exposure gate (gate.gate_exposure, called with this book's multiple)
+    allows at the released max_gross_x_equity (team lead 2026-11-25: 1.8). On a flat account
+    of $100,000, synthetic prices: a plan exactly at the cap goes; one that adds a share past
+    the cap is refused by the stress rule; the same plan at the cap is refused once live
+    equity has fallen at all (the lower of planned and live equity), and by Reg T only below
+    50% x the cap of the planned equity (90% at 1.8), which binds a plan that does not add
+    gross. And with the book held at the cap, a rotation that adds no gross (sell one name,
+    buy another) is refused by the gate when its opening buy needs more than Alpaca's buying
+    power, which on a multiplier-2 account is (2 - 1.8) x equity. Until 2026-11-25 SEND refused
+    that set WHOLE; with the released `execution.bp_shortfall = "scale"` (team lead 2026-11-25,
+    "1.8x + send scales to buying power") SEND first fits the buy to 97% of the buying power
+    ("Keep 3% spare", execution.bp_fit_fraction) and sends the sell in full, and the fitted set
+    passes the gate (quantt/sleeves/fit.py).
+    Synthetic: a statement about the code with the released multiple, not about the account."""
+    from quantt.session.decide import Order
+    cfg = config.load(sr.BOOK_PATH)
+    cap, eq = cfg.max_gross_x_equity, 100_000.0
+    shares = int(cap * eq / 100.0)                       # one $100 name, exactly at the cap
+    closes = {"AAA": 100.0}
+
+    def order(q):
+        return Order("AAA", "buy", q, 1, "events-20261130-AAA-1", 0, q, 100.0, "fixture", "day")
+
+    def refusals(q, live, planned=eq, held=None):
+        return gt.gate_exposure([order(q)], held or {}, closes, live, buying_power=4 * eq,
+                                max_gross_usd=float("inf"), max_gross_stress=cap,
+                                sized_equity=planned, current_gross=0.0, maintenance_margin=0.0)
+    assert refusals(shares, eq) == []
+    assert any("max_gross_stress" in r.detail for r in refusals(shares + 1, eq))
+    assert any("max_gross_stress" in r.detail for r in refusals(shares, eq - 1.0))
+    # A plan that does not add gross passes the stress rule at any equity; Reg T (50% of the
+    # gross after the plan <= live equity) refuses it only below REG_T_INITIAL x cap of the
+    # planned equity.
+    keep, gross = {"AAA": shares}, shares * 100.0
+    maint = 0.3 * gross                                  # a fixture ratio, not a measurement
+    edge = gt.REG_T_INITIAL * cap * eq                   # 90,000 at 1.8
+
+    def held(live):
+        return gt.gate_exposure([], keep, closes, live, 4 * eq, float("inf"), cap,
+                                sized_equity=eq, current_gross=gross, maintenance_margin=maint)
+    assert held(edge) == []
+    assert [r.detail for r in held(edge - 1.0)][0].startswith("projected Reg T initial margin")
+    # Buying power on a multiplier-2 account: 2 x (equity - initial margin) = (2 - 1.8) x equity
+    # with the book at the cap (Alpaca's account reference, fetched 2026-11-24). A rotation of
+    # x dollars from AAA into BBB adds no gross, so only buying power can refuse it.
+    bp2 = 2 * (eq - gt.REG_T_INITIAL * gross)
+    closes2 = {"AAA": 100.0, "BBB": 100.0}
+
+    def rotate(dollars, bp):
+        q = int(dollars / 100.0)
+        orders = [Order("AAA", "sell", q, 1, "events-20261130-AAA-1", shares, shares - q, 100.0,
+                        "fixture", "day"),
+                  Order("BBB", "buy", q, 1, "events-20261130-BBB-1", 0, q, 100.0, "fixture", "day")]
+        return gt.gate_exposure(orders, keep, closes2, eq, bp, float("inf"), cap, sized_equity=eq,
+                                current_gross=gross, maintenance_margin=maint)
+    assert round(bp2) == round((2 - cap) * eq)
+    assert rotate(bp2, bp2) == []
+    assert [r.detail for r in rotate(bp2 + 100.0, bp2)][0].startswith("orders need")
+    # The released book file scales instead: the sell is sent in full, the buy is fitted.
+    from quantt.sleeves import fit
+    assert cfg.bp_shortfall == "scale"
+    q = int((bp2 + 10_000.0) / 100.0)
+    wide = [Order("AAA", "sell", q, 1, "events-20261130-AAA-1", shares, shares - q, 100.0, "fixture", "day"),
+            Order("BBB", "buy", q, 1, "events-20261130-BBB-1", 0, q, 100.0, "fixture", "day")]
+    fitted, rec = fit.fit_openings(wide, keep, closes2, bp2, cfg.bp_fit_fraction)
+    assert [o.symbol for o in fitted] == ["AAA", "BBB"] and fitted[0].qty == q          # the sell in full
+    assert 0 <= cfg.bp_fit_fraction * bp2 / 100.0 - fitted[1].qty < 1                  # the buy, to 97%
+    assert rec["binding"] == "buying_power"
+    assert gt.gate_exposure(fitted, keep, closes2, eq, bp2, float("inf"), cap, sized_equity=eq,
+                            current_gross=gross, maintenance_margin=maint) == []
 
 
 # -------------------------------------------------------------------------- prices
@@ -1470,3 +1549,49 @@ def test_a_429_then_a_failed_read_still_books_the_day(w):
     assert do_send(w) == core.EXIT_FAIL
     assert len(w.c.submitted) >= 1                         # the rest of the batch went
     _books_and_next_plan_runs(w)
+
+
+# ---- 2026-11-27: a symbol the sleeves hold in shares that NET TO ZERO across them ----------------
+# On the VM the events plan refused all day ("NetError: no usable close for <symbol>, which the
+# plan holds"): three sleeves held one symbol in shares summing to zero, so the account held none and
+# `ledger.totals` (which drops a net-zero symbol) left it out of the closes the plan asks for,
+# though each sleeve's own holding needs one to be sized, flattened or valued.
+
+def test_a_symbol_held_by_sleeves_that_net_to_zero_is_still_priced_and_planned(w):
+    w.c.pos = {}                                       # net zero: the account holds no AAA
+    (w.state / "ledger.json").write_text(json.dumps(
+        {"version": 1, "session": None, "sleeves": {
+            "a": {"shares": {"AAA": 10}, "cash": 0.0, "stale_sessions": 0},
+            "b": {"shares": {"AAA": -10}, "cash": 0.0, "stale_sessions": 0}}}))
+    decision(w.ddir, "a", {"IWM": -0.1})               # a no longer names AAA: it is flattened
+    decision(w.ddir, "b", {"BBB": 0.1, "IWM": -0.1})   # b no longer names AAA: it is flattened
+    assert do_plan(w) == core.EXIT_PLANNED, w.out.getvalue()
+    p = read(w.day / "plan.json")
+    assert p["closes"]["AAA"] == 20.0
+    a, b = p["sleeves"]
+    assert a["targets"].get("AAA", 0) == 0 and b["targets"].get("AAA", 0) == 0
+
+
+def test_the_fridays_refusal_three_sleeves_net_to_zero_and_the_gross_cap_scales_them_apart(w):
+    """The 2026-11-27 shape exactly (the VM ledger after 2026-11-25: three sleeves holding one
+    symbol in shares that sum to zero, none of whose decisions names it). The old plan never priced the symbol, so each
+    sleeve HELD everything it had; the gross cap then scaled the three holdings, truncation
+    toward zero broke their net zero (-5, -4, +10 = +1), and the plan refused
+    "NetError: no usable close for AAA, which the plan holds". Fails on 64482a4."""
+    third = {**BOOK["sleeves"][0], "slug": "c"}
+    set_book(w, sleeves=[*BOOK["sleeves"], third], max_gross_x_equity=0.05)     # cap $5,000
+    w.c.pos = {"BBB": 100, "IWM": -20}                 # AAA nets to zero: the account holds none
+    (w.state / "ledger.json").write_text(json.dumps(
+        {"version": 1, "session": None, "sleeves": {
+            "a": {"shares": {"AAA": 20, "BBB": 100}, "cash": 0.0, "stale_sessions": 0},
+            "b": {"shares": {"AAA": -11, "IWM": -20}, "cash": 0.0, "stale_sessions": 0},
+            "c": {"shares": {"AAA": -9}, "cash": 0.0, "stale_sessions": 0}}}))
+    decision(w.ddir, "a", {"BBB": 0.1})                # no decision names AAA: each flattens it
+    decision(w.ddir, "b", {"IWM": -0.1})
+    decision(w.ddir, "c", {"IWM": -0.1})
+    assert do_plan(w) == core.EXIT_PLANNED, w.out.getvalue()
+    p = read(w.day / "plan.json")
+    assert p["closes"]["AAA"] == 20.0
+    assert [s["action"] for s in p["sleeves"]] == ["decided", "decided", "decided"]
+    assert all(s["targets"].get("AAA", 0) == 0 for s in p["sleeves"])
+    assert "AAA" not in p["net_targets"] and not any(o["symbol"] == "AAA" for o in p["orders"])

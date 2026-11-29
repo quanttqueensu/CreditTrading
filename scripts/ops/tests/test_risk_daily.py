@@ -61,10 +61,11 @@ def state(tmp_path):
 
 
 def test_drawdown_block_reproduces_the_reader_byte_for_byte(state):
-    rec = dd.check(state, SPEC, ASOF, dd.REPORT)
+    rec = dd.freshest(state, SPEC, ASOF, dd.REPORT, dt.date(2026, 11, 4))
     b = r.drawdown_block(state, SPEC, ASOF)
     assert b["data"]["reading"]["drawdown"] == rec["reading"]["drawdown"]
     assert [ln for ln in b["lines"] if ln in dd.lines(rec)] == dd.lines(rec)
+    assert "the as-of's own row, 2026-11-05: 0 sessions stale" in b["lines"][0]
 
 
 def test_drawdown_block_acts_on_a_breached_line(state):
@@ -74,13 +75,44 @@ def test_drawdown_block_acts_on_a_breached_line(state):
     assert b["status"] == r.ACT and b["lines"][0].startswith("ACT: HALVE line reached")
 
 
-def test_drawdown_block_acts_on_a_stale_row_and_says_so_and_carries_the_followup(state):
+def test_drawdown_block_acts_on_a_stale_row_and_labels_the_row_it_read(state):
+    """At 22:15 the as-of's row is not there: the freshest-row rule (team lead 2026-11-08 for
+    this report, 2026-11-24 for the runner's step 2b) reads D-1's, labelled. Until 2026-11-24
+    this block emulated it with `check`'s stale figure and a FOLLOW-UP line; the follow-up is
+    done, so the line is gone, and the label says which row was read."""
     write_csv(state / "eod_equity.csv", ["date", "equity", "change_usd", "read_at_utc"],
               [["2026-11-03", 100000, "", "x"], ["2026-11-04", 85000, "", "x"]])
     b = r.drawdown_block(state, SPEC, ASOF)
     assert b["status"] == r.ACT and "(stale)" in b["lines"][0]
     assert any("stale" in ln and "2026-11-04" in ln for ln in b["lines"])
-    assert r.FOLLOWUP_DRAWDOWN in b["lines"]
+    assert not any("FOLLOW-UP" in ln for ln in b["lines"])
+    assert any("read through 2026-11-04: the newest row is 2026-11-04, 1 session before the "
+               "as-of 2026-11-05, labelled stale" in ln for ln in b["lines"])
+    assert b["data"]["read_through"] == "2026-11-04" and b["data"]["check_status"] == dd.HALVE
+
+
+def test_drawdown_block_on_d_minus_1_reads_ok_not_unmeasured(state):
+    """The case the ruling is for: D's row has not landed, D-1's is inside both lines. The
+    block reads INFO on D-1's figures (labelled), where the as-of reading said UNMEASURED."""
+    write_csv(state / "eod_equity.csv", ["date", "equity", "change_usd", "read_at_utc"],
+              [["2026-11-03", 100000, "", "x"], ["2026-11-04", 99000, "", "x"]])
+    assert dd.check(state, SPEC, ASOF, dd.REPORT)["status"] == dd.UNMEASURED
+    b = r.drawdown_block(state, SPEC, ASOF)
+    assert b["status"] == r.INFO and b["data"]["check_status"] == dd.OK
+    assert "1 session before the as-of" in b["lines"][0]
+
+
+def test_drawdown_block_on_a_row_older_than_d_minus_1_is_unmeasured_unless_a_line_is_crossed(state):
+    """The rule reads D's row or D-1's and nothing older: an older newest row is UNMEASURED
+    (it was INFO before 2026-11-24). A line crossed on it is still an ACT, labelled."""
+    write_csv(state / "eod_equity.csv", ["date", "equity", "change_usd", "read_at_utc"],
+              [["2026-11-02", 100000, "", "x"], ["2026-11-03", 99000, "", "x"]])
+    b = r.drawdown_block(state, SPEC, ASOF)
+    assert b["status"] == r.UNMEASURED and "2026-11-03" in " ".join(b["lines"])
+    write_csv(state / "eod_equity.csv", ["date", "equity", "change_usd", "read_at_utc"],
+              [["2026-11-02", 100000, "", "x"], ["2026-11-03", 85000, "", "x"]])
+    b = r.drawdown_block(state, SPEC, ASOF)
+    assert b["status"] == r.ACT and "on the newest row 2026-11-03 (stale)" in b["lines"][0]
 
 
 def test_a_missing_input_is_unmeasured_and_named(tmp_path):
@@ -378,7 +410,7 @@ def test_a_flat_block_the_account_record_disagrees_with_is_a_watch(state):
     assert b["status"] == r.WATCH, b["lines"][0]
     assert b["lines"][0].startswith(f"Factor exposure FLAT DISAGREES with the account at the close of {ASOF} (WATCH)")
     assert "shows 3 position(s), 1 long and 2 short (AAA, BBB, HQH)" in b["lines"][0]
-    assert not any(q in b["lines"][0] for q in ("1000", "1500", "500"))
+    assert not any(q in b["lines"][0].replace(str(state.parent.parent), "<tmp>") for q in ("1000", "1500", "500"))
     assert b["lines"][1:] == [FLAT_LINE]
     assert {k: b["data"]["flat_cross_check"][k] for k in ("positions", "long", "short")} == {"positions": 3, "long": 1, "short": 2}
     rep, code = r.run_report("cef", state, ASOF, now_utc=dt.datetime(2026, 11, 6, 3, 30, tzinfo=dt.timezone.utc),
@@ -482,7 +514,9 @@ def test_a_held_block_the_account_record_disagrees_with_is_a_watch(state, accoun
                                     "P&L job's fill rebuild (the positions its factor block is read from) holds 1 "
                                     "position(s) there, 0 long and 1 short")
     assert f"they differ on {len(differ)} symbol(s) ({words})" in b["lines"][0]
-    assert not any(q in b["lines"][0] for q in ("1000", "2000", "4000"))
+    # No quantity in the line. Its record path (under pytest's temp dir, whose number can be 1000, 2000 or
+    # 4000) is removed first, so the path can neither satisfy nor break the check.
+    assert not any(q in b["lines"][0].replace(str(state.parent.parent), "<tmp>") for q in ("1000", "2000", "4000"))
     assert b["data"]["positions_cross_check"]["differ"] == differ
     assert not any(ln.startswith("ACT") for ln in b["lines"])
     rep, code = r.run_report("cef", state, ASOF, now_utc=dt.datetime(2026, 11, 6, 3, 30, tzinfo=dt.timezone.utc),

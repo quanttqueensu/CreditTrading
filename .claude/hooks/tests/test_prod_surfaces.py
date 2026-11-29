@@ -108,6 +108,16 @@ class TestBanner:
         _, calls = _banner(monkeypatch, capsys, book_state, _m("DRY"), _m("DRY"))
         assert calls["vm"]["timeout"] <= 3
 
+    def test_the_banners_call_leaves_out_the_events_reads(self, monkeypatch, capsys, book_state):
+        """Release check of 573a1a4: the events book's reads (ps.EVENTS_SCRIPT, eight commands,
+        three python starts) stay out of the banner's 3-second call; it prints no per-book line.
+        orient reads them through vm()'s default."""
+        _, calls = _banner(monkeypatch, capsys, book_state, _m("DRY"), _m("DRY"))
+        books = calls["vm"]["books"]
+        assert tuple(books) == book_state.ps.OTHER_VM_BOOKS and book_state.ps.EVENTS_BOOK not in books
+        assert book_state.ps.EVENTS_SCRIPT not in book_state.ps.vm_script(books)
+        assert book_state.ps.EVENTS_BOOK in book_state.ps.VM_BOOK_READS, "orient still reads it"
+
 
 class TestStatusLine:
     def test_never_opens_ssh(self, monkeypatch, tmp_path, book_state):

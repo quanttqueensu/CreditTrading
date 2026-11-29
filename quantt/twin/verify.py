@@ -329,7 +329,8 @@ def _verify(deps, date, scheduled: bool = False) -> int:
     send_d = run.started_send_record(day) if started else run.latest_send_record(day)
     alp = {n: alpaca_side(n, states[n], F) for n in books.BOOK_NAMES}
     at = deps.utcnow().isoformat()
-    held_syms = sorted(ledger.totals(before))
+    # Every slug's holding, even one netting to zero in the account (ledger.held_symbols, 2026-11-27).
+    held_syms = sorted(ledger.held_symbols(before))
 
     if not started:
         gates = {r["gate"] for r in (send_d or {}).get("refusals") or []}
@@ -337,8 +338,13 @@ def _verify(deps, date, scheduled: bool = False) -> int:
             ok, reason = False, "MISSED: no send ran for this session"
         elif send_d.get("exit", {}).get("name") == "NOTHING_TO_SEND":
             ok, reason = True, "nothing to send"
-        elif gates and gates <= run.DELIBERATE:
+        elif gates and gates <= run.BY_CHOICE:
             ok, reason = True, f"not sent by choice ({', '.join(sorted(gates))})"
+        elif send_d.get("exit", {}).get("name") in ("REFUSED", "FAIL"):
+            # The send ran and refused (or failed) before STARTED, its record says why: not MISSED.
+            name = send_d["exit"]["name"]
+            ok, reason = False, (f"{'REFUSED' if name == 'REFUSED' else 'FAILED before STARTED'}: "
+                                 + "; ".join(f"[{r['gate']}] {r['detail']}" for r in send_d.get("refusals") or [])[:600])
         else:
             ok, reason = False, (f"MISSED: the send ended {send_d.get('exit', {}).get('name')}: "
                                  + "; ".join(r["detail"] for r in send_d.get("refusals") or [])[:600])
@@ -429,7 +435,7 @@ def _verify(deps, date, scheduled: bool = False) -> int:
                             f"executions {fills.get(s, (0, None))[0]:+d} give {want:+d}")
 
     slugs = st["slugs"]
-    syms = sorted(set(tot) | {s for p in slugs for s in p["targets"]} | set(fills)
+    syms = sorted(ledger.held_symbols(before) | {s for p in slugs for s in p["targets"]} | set(fills)
                   | {f.symbol for a in alp.values() for f in a.get("fills", [])})
     prices, gaps = _prints(deps, day, syms, F)
 

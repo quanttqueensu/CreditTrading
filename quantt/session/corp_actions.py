@@ -223,6 +223,26 @@ unresolved, naming the fund and the reason, and a party matching a CUSIP of ours
 cannot confirm a fund's CUSIP change proves nothing, so every such row stays
 unresolved: never "not ours". The table's state is the record's `cusip_table`.
 
+A ROW THAT NAMES NOTHING IS RECORDED, NOT JUDGED (team lead, 2026-11-24, by question
+prompt: "Record, don't block"). Both books' gate, in `report`, read BLOCKING on every
+session only because Alpaca publishes unresolved rows with neither a symbol nor a
+CUSIP: the core's read for 2026-11-24 held 3d567376, a worthless removal processed
+2026-11-23, subject missing, no other party, no CUSIP, and it was applied to all 13
+held names (results/ops/HEALTH_CHECK_2026-11-24.md §2 [S]). Treated as each of the
+gate's names, such a row would halt every held fund on every session under `halt`,
+and nothing on it could ever say whether it is ours. The reader marks it
+`names_nothing` (`alpaca._ca_names_nothing`: every missing party field present and null
+or "", no party symbol, no key on the row or its legs ending in symbol, cusip, isin or
+name holding a value, a usable id, readable dates and terms); `blocking_events` judges
+it on no window, and the record keeps it under `unresolved` with the label, blocking
+nothing, where data QA (Q7) lists it at level INFO ("Show them as INFO"). The rule is
+narrow: a row naming a symbol is judged exactly as before, and a row with a CUSIP keeps
+the CUSIP-table logic above. A row whose dates or terms cannot be read stays fail-closed
+(UNDATED), and so does one with an unusable id, because the ruling is about rows the
+gate can read and cannot tie to any fund (tightened 2026-11-25, reviewer of dcb447f:
+an absent party field, an unparsed ticker key, an `isin` and a bad id were labelled).
+Both books stay in `report` (2026-11-24, "Fix first, block later").
+
 BE CONSERVATIVE: EVERY PARTY BLOCKS. A held or targeted name blocks in any role
 the event gives it, on the window its role and match call for (TWO WINDOWS). That
 includes the ACQUIRER in all three merger types, a cash merger's included: its
@@ -432,7 +452,13 @@ def blocking_events(events, *, held: dict, targets, asof: dt.date,
     blocks nothing and `check` records it only (`unresolved` in the record).
     The gate's names are its held AND targeted names (`windows`), the names a
     well-formed row is judged for; a target-only name is priced at the as-of
-    close, as a held one is."""
+    close, as a held one is.
+
+    A ROW THAT NAMES NOTHING (module docstring; team lead 2026-11-24, "Record,
+    don't block"): an event the reader marked `names_nothing` has no party and no
+    CUSIP, so it is judged on no window and blocks nothing; `check` records it
+    under `unresolved`, labelled. The UNDATED branch below comes first, so such a
+    row whose dates or terms cannot be read still blocks as before."""
     win = windows(held, targets, asof, session_date)
     # (as-of, session], open at the as-of (TWO WINDOWS: one session). Dates are
     # whole calendar days, so this is [as-of + 1 day, session] exactly.
@@ -461,6 +487,10 @@ def blocking_events(events, *, held: dict, targets, asof: dt.date,
                         if e.get("saw", {}).get(field):
                             b["saw"] = e["saw"][field]
                     out.append(b)
+            continue
+        if e.get("names_nothing"):
+            # Recorded only (docstring, A ROW THAT NAMES NOTHING): no party is
+            # present, so the party loop below would find nothing either.
             continue
         for u in e.get("missing", ()):
             for sym in win:
@@ -654,7 +684,10 @@ def check(fetch, closed_orders, positions: dict, targets, asof: dt.date,
                               "conflict": bool(e.get("conflict")),
                               "blocks": e["id"] in blocked,
                               "acknowledged": e["id"] in would_block and e["id"] not in blocked,
-                              **({"saw": e["saw"]} if e.get("saw") else {})}
+                              **({"saw": e["saw"]} if e.get("saw") else {}),
+                              # A ROW THAT NAMES NOTHING (2026-11-24): labelled, never blocking.
+                              **({"names_nothing": e["names_nothing"]}
+                                 if e.get("names_nothing") else {})}
                              for e in unresolved]
     if acked:
         out["acknowledged"] = [{**b, "ack": acks[b["id"]]} for b in acked]
@@ -740,7 +773,12 @@ def lines(rec: dict) -> list[str]:
         out.append(f"{head}: ACKNOWLEDGED, cleared for this id only: {_event_text(b)}; by "
                    f"the team lead at {a['acked_utc']}: {a['reason']}")
     for e in rec.get("unresolved", []):
-        if not e["blocks"] and not e["acknowledged"]:
+        if e.get("names_nothing") and not e["blocks"]:
+            out.append(f"{head}: NAMES NOTHING, recorded only: {e['type']} {e['id']} (row id "
+                       f"{e['row_id']!r}; {[m['field'] for m in e['missing']]} missing; "
+                       f"{e['date_field']} {e['date']}, process_date {e['process_date']}): "
+                       f"{e['names_nothing']}")
+        elif not e["blocks"] and not e["acknowledged"]:
             saw = f"; saw {e['saw']}" if e.get("saw") else ""
             out.append(f"{head}: UNRESOLVED, recorded only: {e['type']} {e['id']} (row id "
                        f"{e['row_id']!r}; {[m['field'] for m in e['missing']]} missing{saw}; "

@@ -22,9 +22,11 @@ WHAT EACH BOOK'S RECORDS ARE (read by header name, never by position):
     `reports/risk/<date>.json` is the nightly risk report (scripts/ops/risk_daily.py).
   * the event book `events` (quantt/sleeves): the newest day directory with a
     `verify.json`, and `sleeve_scores.csv`, the per-strategy P&L booked by its ledger.
-    It has no collector yet, so no end-of-day history: its official reading is absent until
-    an `eod_equity.csv` appears, and the session's after-close equity snapshot is shown,
-    labelled as a snapshot.
+    Its `eod_equity.csv` is written by the collector's eod_equity step from the release after
+    2026-11-25 (quantt-events-collect, docs/ROADMAP.md 7.3) and read by `official` like every
+    book's. Until that file exists its official reading is absent and its after-close equity
+    readings are its daily record, labelled as such; once it exists the portfolio takes the
+    official history (dashboard/tests/test_events_official.py).
   * the shadow books: the shadow runner's SCOREBOARD.md. Every figure there is SIMULATED.
 
 NO FALLBACKS (CLAUDE.md). A file that is missing or does not parse becomes
@@ -190,14 +192,45 @@ def official(book: str, book_dir: Path) -> dict:
         dates = [r["date"] for r in out]
         if dates != sorted(dates) or len(set(dates)) != len(dates):
             raise Unreadable("eod_equity.csv dates are not strictly increasing")
+        source = OFFICIAL_SOURCE.format(book=book)
+        if (book_dir / SOURCES_FILE).is_file():      # A BOOK THAT TRADES AT IBKR (newest_source)
+            out, source = newest_source(book, book_dir / SOURCES_FILE, out)
         try:                        # what the page computes must be computable: a defect is this book's gap,
             M.summary(out)          # never a failed build of the whole site (release-check review, 2026-11-23)
         except ValueError as e:
             raise Unreadable(f"eod_equity.csv: {e}") from e
-        return reading({"rows": out}, OFFICIAL_SOURCE.format(book=book), newest_read or mtime_z(p),
-                       "broker-confirmed")
+        return reading({"rows": out}, source, newest_read or mtime_z(p), "broker-confirmed")
     except (Unreadable, OSError) as e:
         return unmeasured(f"{book}/eod_equity.csv: {e}")
+
+
+# A BOOK THAT TRADES AT IBKR (contract B9; quantt/session/switch.py, which this module does not
+# import: it imports only the standard library). From its switch a book's eod_equity.csv holds its
+# capital plus its IBKR twin ledger P&L at the official close, and the date the source changed is
+# beside it in this file, written by the collector. The equity LEVEL changes on that date, and the
+# page's cumulative P&L and drawdown are taken from levels, so across it they would mix two bases.
+SOURCES_FILE = "eod_equity_sources.json"
+
+
+def newest_source(book: str, path: Path, rows: list) -> tuple:
+    """(the rows of the newest source segment, the source text for the page). The page shows the
+    book's record from its newest source's first date, and says so; the earlier rows are another
+    source's and are not joined to it. A file that cannot be read is Unreadable (the book's
+    section is UNMEASURED), never read as one source."""
+    try:
+        seg = json.loads(path.read_text())["segments"][-1]
+        first, last, label = seg["first"], seg["last"], seg["label"]
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+        raise Unreadable(f"{SOURCES_FILE}: not a sources record ({type(e).__name__})") from None
+    if not (isinstance(first, str) and DAY_DIR.match(first)) or not isinstance(label, str) \
+            or not (last is None or (isinstance(last, str) and DAY_DIR.match(last))):
+        raise Unreadable(f"{SOURCES_FILE}: the newest segment's dates or label are not readable")
+    kept = [r for r in rows if r["date"] >= first and (last is None or r["date"] <= last)]
+    if not kept:
+        raise Unreadable(f"{SOURCES_FILE}: no row in the newest source's segment (from {first})")
+    return kept, (f"{label}, {book}/eod_equity.csv from {first} (the P&L of record since its source "
+                  f"changed; the {len(rows) - len(kept)} earlier row(s) are another source's and are "
+                  f"not joined)")
 
 
 def _verdict(text: str, date: str):
@@ -253,6 +286,15 @@ def _orders_summary(rows: list) -> dict:
             "fill_rate_shares": (filled / ordered) if ordered else None}
 
 
+def at_ibkr(book: str, day: str, broker, name: str) -> dict:
+    """The session reading of a day the book traded at IBKR (contract B9): the Alpaca verify stood
+    down and recorded no holdings and no fills, so the page shows none as broker-confirmed. Its
+    record is the IBKR twin's verify, which this exporter does not read yet: UNMEASURED, saying so."""
+    since = broker.get("from") if isinstance(broker, dict) else None
+    return unmeasured(f"{book}/{day}/{name}: the book trades at IBKR from {since}; this session's holdings "
+                      f"and fills are the IBKR twin's verify record, which this page does not read yet")
+
+
 def session_core(book: str, book_dir: Path) -> dict:
     day = newest_day_with(book_dir, "reconcile.json")
     if day is None:
@@ -260,6 +302,8 @@ def session_core(book: str, book_dir: Path) -> dict:
     p = day / "reconcile.json"
     try:
         r = read_json(p)
+        if r.get("broker") is not None:
+            return at_ibkr(book, day.name, r["broker"], "reconcile.json")
         verdict, reason = _verdict(r.get("verdict", ""), day.name)
         # A core FAIL's items are `problems` plus the score's unmeasured items, which verify writes
         # only into the verdict line, as "UNMEASURED <item>" before " | " (quantt/session/verify.py,
@@ -293,6 +337,8 @@ def session_sleeves(book: str, book_dir: Path) -> dict:
         r = read_json(p)
         if r.get("session_date") != day.name:
             raise Unreadable(f"session_date {r.get('session_date')!r} is not its directory's date")
+        if r.get("broker") is not None:
+            return at_ibkr(book, day.name, r["broker"], "verify.json")
         marks = r.get("marks") or {}
         eq = r.get("equity") or {}
         equity = _float(eq.get("equity"), "the account's equity")

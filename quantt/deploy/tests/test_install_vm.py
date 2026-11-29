@@ -34,6 +34,7 @@ import sys
 import plistlib
 import re
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -274,6 +275,10 @@ class World:
         self.layout = iv.Layout(tmp / "home" / "quantt", units_dir=tmp / "etc" / "systemd" / "system",
                                 sysroot=tmp)
         self.layout.home.mkdir(parents=True)
+        # The VM's /var/log, where the units' logs go (install_vm THE LOGS ARE ROOT'S); the test
+        # user stands in for root, as it does for quantt. Spelled out rather than read from the
+        # Layout, so an installer from before that change still runs in this world.
+        (tmp / "var" / "log").mkdir(parents=True)
         self.localtime = tmp / "localtime"
         self.set_tz("America/New_York")
         py = self.layout.venv_python
@@ -360,6 +365,36 @@ def world(tmp_path):
 
 def values(unit, section, key):
     return [v for k, v in unit[section] if k == key]
+
+
+LOG_LINES = ("StandardOutput=append:", "StandardError=append:")
+
+
+def moved_logs(text: str, layout) -> str:
+    """`text`, an installer's printed output or a unit file from before THE LOGS ARE ROOT'S
+    (install_vm, 2026-11-26), with only what that change moved: every `append:` target under
+    `<state root>/<book>/logs/` now under `<log root>/<book>/`, and the one directory step of a
+    book or `--reports` install as it is printed now. The no-op proofs compare a base installer
+    through this, so they prove that the change moved the logs and nothing else."""
+    for b in iv.VM_BOOKS:
+        lb = replace(layout, book=b)
+        text = text.replace(f"append:{lb.state_dir}/logs/", f"append:{lb.log_dir}/")
+        text = text.replace(f"mkdir {lb.state_dir}/logs (QUANTT_STATE_DIR={lb.state_dir}), mode 700, owner "
+                            f"{iv.SERVICE_USER}", iv.state_step_text(lb))
+    return text.replace(f"mkdir {layout.state_root}/<book>/reports and logs for {list(iv.REPORT_BOOKS)}, mode 700, "
+                        f"owner {iv.SERVICE_USER}", iv.report_dirs_step_text(layout))
+
+
+def assert_only_logs_moved(old: str, new: str, layout) -> None:
+    """`new` is `old` with its log lines (and the directory step) moved, and differs from it in
+    no other line; and at least one log line did move."""
+    o, n = old.splitlines(), new.splitlines()
+    assert len(o) == len(n)
+    changed = [(a, b) for a, b in zip(o, n) if a != b]
+    assert changed, "nothing moved: the comparison proves nothing"
+    for a, b in changed:
+        assert a.startswith(LOG_LINES) or " mkdir " in a, (a, b)
+    assert new == moved_logs(old, layout)
 
 
 # -- schedule equivalence: the plists are the authority -----------------------

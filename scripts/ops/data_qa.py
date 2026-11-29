@@ -45,7 +45,11 @@ Q6 ADV-floor margin   an ADV dip of `q6_margin` would leave fewer than `min_name
                       eligible names ("one ADV dip from thin"; the count, not the
                       least liquid name alone, for the reason in `q6_margin_flag`).
 Q7 corporate actions  the runner's last corporate-action gate record: any blocking
-                      event, any unresolved-party row, or UNMEASURED.
+                      event, any unresolved-party row, or UNMEASURED. A row that
+                      names no security (no symbol, no CUSIP) is listed too, labelled
+                      as recorded and blocking nothing, at level INFO: it never
+                      makes the check or the day FLAG (team lead 2026-11-24,
+                      "Record, don't block" and "Show them as INFO").
 Q8 first-fetch vs seed (C4, first nights only) rows the fetch replaced differ from
                       the seed beyond half a cent. Needs `--seed-dir`.
 Q9 NAV second source  the collector's own record of tonight's NAV cross-check
@@ -96,6 +100,9 @@ from scripts.cef.data_guards import SPLIT_TOL                                   
 ET = ZoneInfo("America/New_York")
 
 OK, FLAG, UNMEASURED, NOT_RUN = "OK", "FLAG", "UNMEASURED", "NOT_RUN"
+# A check whose only findings are listed for information (Q7's rows that name nothing; team
+# lead 2026-11-24, "Show them as INFO"). It never makes the day's status FLAG (`overall`).
+INFO = "INFO"
 CHECK_IDS = ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9")
 
 # How much panel a nightly run reads: enough for the longest trailing window
@@ -157,6 +164,7 @@ class Flag:
     confirmed: bool | None = None       # Q2 only: reverted (True) or suspect (False)
     held: bool = False                  # the name is held or targeted (latest plan)
     evidence: dict = field(default_factory=dict)
+    level: str = FLAG                   # FLAG, or INFO: listed, never the day's FLAG (Q7)
 
 
 # ------------------------------------------------------------------- inputs
@@ -610,13 +618,25 @@ def q7_corporate_actions(plan: dict | None, plan_path: str | None) -> tuple[str,
                           f"{b.get('symbol')} (the gate's window)",
                           evidence={k: b.get(k) for k in ("id", "type", "date", "date_field", "role", "held")}))
     for u in rec.get("unresolved", []) or []:
+        # A row that names nothing (the gate's `names_nothing`; team lead 2026-11-24, "Record,
+        # don't block", then "Show them as INFO"): still listed here and labelled, so the line
+        # says nothing on it ties it to a fund of ours and the gate recorded it without
+        # blocking, at level INFO, so it never makes the day's data QA a FLAG.
+        nothing = bool(u.get("names_nothing")) and not u.get("blocks")
+        evidence = {k: u.get(k) for k in ("id", "row_id", "type", "date", "date_field",
+                                          "parties", "blocks", "acknowledged")}
+        if u.get("names_nothing"):
+            evidence["names_nothing"] = u["names_nothing"]
         flags.append(Flag("Q7", None, str(plan.get("asof")),
                           f"unresolved-party corporate action {u.get('type')} {u.get('id')} "
                           f"(parties {u.get('parties')}, missing {u.get('missing')})"
-                          + ("; it blocks" if u.get("blocks") else "; it does not block"),
-                          evidence={k: u.get(k) for k in ("id", "row_id", "type", "date", "date_field",
-                                                          "parties", "blocks", "acknowledged")}))
-    return (FLAG if flags else OK), flags, None
+                          + ("; it names no security (no symbol, no CUSIP): recorded, it blocks "
+                             "nothing" if nothing else
+                             "; it blocks" if u.get("blocks") else "; it does not block"),
+                          evidence=evidence, level=INFO if nothing else FLAG))
+    if any(f.level == FLAG for f in flags):
+        return FLAG, flags, None
+    return (INFO if flags else OK), flags, None
 
 
 def q8_seed_diff(close: pd.DataFrame, nav: pd.DataFrame, seed_dir: Path | None) -> tuple[str, list[Flag], str | None]:
@@ -845,6 +865,8 @@ def render_md(rep: dict) -> str:
         lines += ["", "## Flags", ""]
         for f in flagged:
             tag = " WATCH (held or targeted)" if f["held"] else ""
+            if f.get("level") == INFO:
+                tag += " INFO (listed only; not a FLAG)"
             lines.append(f"- {f['check']} {f.get('ticker') or ''} {f['date']}{tag}: {f['rule']}")
     return "\n".join(lines) + "\n"
 

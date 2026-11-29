@@ -6180,6 +6180,76 @@ that adds it does not exist when it is written.
 - supports: §5
 - status: current
 
+### E-2026-11-24-64 · Method: the four runner rulings of 2026-11-24 built for one release (late NAVs wait, HALVE/KILL on the freshest row, nameless corporate-action rows recorded, the events cap at 1.6×); with the keys absent the session is b912a56's
+- kind: method
+- era: ALPACA
+- date: 2026-11-24
+- figures:
+  - the rulings are E-2026-11-24-63's, by question prompt: "Wait on repeated NAVs" and, at the final check, "Decide on it as is"; "Previous close, labelled"; "Record, don't block"; "Raise the cap to 1.6x instead" [S]
+  - built as: `data.stale_nav = "wait"` in both books (the core's was `report`; C4 had none), `risk.drawdown_read = "freshest"` in both, the corporate-action reader's `names_nothing` label with no key, and `max_gross_x_equity` 1.6 in `ops/sleeves/events_sleeves.json` [V]
+  - the measurements they rest on: sessions with at least one late NAV, core 22 of 28 and C4 14 of 15; "$48,273 of $124,550 filled after the opening build (39%) trimmed held masked funds"; "the plan scaled every sleeve by 0.9586, to a gross of $146,125 on $99,892 (1.46×)"; "the core's 11-24 read has one, `3d567376` (a worthless removal dated 2026-11-23), applied to all 13 held names" [S]
+  - sessions with at least one NAV that repeated at the decide and never changed in the panel afterwards (`stands` > 0), on which `wait` would have decided at the 14:30 final check with CEFConnect down: core 22 of 28, C4 9 of 15; counted in this session from by_session.csv, one count, not re-derived by build_pack [U]
+  - the no-op: with `data.stale_nav` absent, `report` and `on`, `risk.drawdown_read` absent, and corporate-action rows that each name a symbol or carry a CUSIP, every output of the 22:00 decide, the 14:30 final check and the armed 15:52 send (exit codes, plan.json, nav_gate.csv, run records, send.json and the orders sent) is the same bytes on b912a56's code (`git archive b912a56`, unseeded and under PYTHONHASHSEED 1) and on this tree, on three books: a synthetic 13-fund panel, a copy of the real panels through 2026-09-25 with the live spec v9, and C4's generated 74-fund panel [V]
+  - every new test of the changed behaviour fails when run on b912a56's code, 2026-11-24 [V]
+  - the slots: the session job fires every :00 and :30 on every day, plus 15:52, 15:55, 12:52 and 12:55 on weekdays, and C4's is the same schedule; run firing by firing on a day whose repeat never changes, the book decides once, at 14:30 (11:30 on a 13:00 close), and sends once, at 15:52 (12:52), every earlier slot waiting and none running from 01:00 to 06:00 [V]
+  - what the events SEND allows at 1.6×: a plan at the cap uses 80% of equity in Reg T initial margin, and a set that does not add gross is refused by Reg T only below 80% of the planned equity (75% at 1.5×); maintenance passes while the account's measured ratio is at most 62.5% (66.7% at 1.5×); a set that adds gross is held to 1.6 × the lower of planned and live equity [V]
+  - Alpaca's paper-trading docs, fetched 2026-11-24: "You cannot change the account balance after it is created, unless you reset it" [S]
+- source: `results/ops/HEALTH_CHECK_2026-11-24.md` @ `08ffde8`; `results/ops/late_nav_2026-11-24/by_session.csv` @ `08ffde8`; `results/report/EVIDENCE_LOG.md` @ `9fd8bc2` (E-2026-11-24-63, branch `records-healthcheck-20261124`, PR #124); `quantt/session/nav_gate.py` @ `b912a56` (before the change); the change, `docs/RUNNER.md` "As built (2026-11-24)" and `quantt/session/tests/test_rulings_20261124_noop.py` are in the commit that carries this entry; https://docs.alpaca.markets/docs/paper-trading
+- supports: §5
+- status: current. On branch `runner-rulings-20261124`, committed locally, not pushed, not merged, installed nowhere; released on the VM only on the weekend of 2026-11-28/29 (E-2026-11-24-63: "After the half day"). The health check's note and E-2026-11-24-60 to -63 reach `main` with PR #124
+
+### E-2026-11-25-61 · Method: the events paper account gets the same P&L of record as the core and C4, through the collector's own end-of-day step, and appears on prod_state, orient and the daily page
+- kind: method
+- era: ALPACA
+- date: 2026-11-25
+- figures:
+  - the team lead's ruling, by question prompt on 2026-11-25: "Build now, ship Saturday" (the events account's end-of-day history as its official daily P&L, by the same code as the core's and C4's; installed with the weekend release on 2026-11-28) [S]
+  - where it runs: `python3 -m quantt.collect --book events` runs only `step_eod_equity`, the core's and C4's function, into `<events state>/eod_equity.csv`; its unit `quantt-events-collect` is written by `quantt/sleeves/deploy/install_events_vm.sh`, which owns the events key file, state directory and units, at :20 and :50 from 17:20 to 08:50 New York, DRY_RUN=1; the installer now requires `--eod-from` (the account's first funded date, the team lead's to state) [V]
+  - the collector: 6 new events tests fail on f1003a8's `collect.py` and pass on this one, the half-day case among them (a 2026-11-27 point stamped 17:00 New York is refused at 16:50 and written at 17:20); the core's four collector plans and C4's runs with and without its start are byte-identical to f1003a8's on the same fakes (exit codes, printed lines, client calls, subprocess commands, every file written) [V]
+  - the installer: 12 tests render the collect units and run the argument parse from the script's own functions under `sh` (also run by hand under dash); all 12 fail on f1003a8's script [V]
+  - the surfaces: 18 tests of `ops.prod_state`, orient PNL and `ops.daily_page`; every one fails with f1003a8's three modules; with no events record anywhere the core's and C4's readings, rendered lines, PNL blocks and daily-page sections equal f1003a8's, loaded from git; the daily page's combined section gains only the line naming events as left out [V]
+  - the public site: no code change; 4 tests pin that the Event Book moves from its after-close readings to its official history once `eod_equity.csv` exists, and is left out, never put back on its readings, when that file is unreadable; 3 of them fail against a mutant exporter that never reads the events file [V]
+  - not extended: `scripts/ops/pnl_report.py` (the CEF books' NAV, discount and factor attribution does not apply); HALVE and KILL for events (ROADMAP 7.4, the team lead's levels) [V]
+  - `python3 -m pytest`: exit 0 on the working tree that this commit holds [V]
+  - `python3 -m ops.doc_audit --check`: 0 DRIFT, 2 NOTE (both present on f1003a8, neither in a file this change touches) [V]
+  - no broker call and no VM read in this work; no figure about the events account is quoted [V]
+- source: `quantt/collect/collect.py` @ `f1003a8`; `quantt/sleeves/deploy/install_events_vm.sh` @ `f1003a8`; `ops/prod_state.py` @ `f1003a8`; `ops/orient.py` @ `f1003a8`; `ops/daily_page.py` @ `f1003a8`; `docs/RUNNER.md` @ `f1003a8` ("As built (2026-11-25)" and the changed files and tests are in the commit that carries this entry)
+- supports: §1, §5
+- status: current. Built on branch `events-pnl-of-record`, committed locally, not pushed, not merged, installed nowhere. Not live until the weekend release: the events installer must be re-run with `--eod-from`, which re-renders every events unit with DRY_RUN=1, and the team lead re-arms the send unit on a go
+
+### E-2026-11-25-62 · Rulings and review fixes on the events P&L of record: its record starts 2026-11-20, the daily page sums all three accounts only, and the banner leaves the events reads out
+- kind: ruling
+- era: ALPACA
+- date: 2026-11-25
+- figures:
+  - the team lead's rulings, by question prompt on 2026-11-25, after an independent review of 573a1a4 returned GO with should-fix items: the events installer's `--eod-from` "20 Nov 2026"; the daily page's combined line "All three only" [S]
+  - why 2026-11-20: the events account's first scheduled plan, on 2026-11-20, read its equity as $100,000.00, and nothing traded before it (E-2026-11-20-10) [S]
+  - the combined line sums every account over the sessions all of them share, so it restarts on the events account's first official session; one line now says so and points to each book's own section for the core and C4 record before it [V]
+  - review fix 1: the SessionStart banner's 3-second ssh call passes `books=ops.prod_state.OTHER_VM_BOOKS`, so the events reads (eight remote commands, three python starts) stay out of it; orient keeps them [V]
+  - review fix 2: docs/RUNBOOK.md 8.6 says a rollback past this release must first stop and remove `quantt-events-collect.service` and `.timer` by hand, because the older installers neither know nor remove them [V]
+  - review fix 3: each events timer's is-enabled is read on its own; a timer whose LoadState is not-found reads "not installed yet" and hides nothing else, and no raw reading is printed; arming is still read from the send timer [V]
+  - review fix 4: a book behind on the daily page names the account(s) ahead instead of "the other accounts"; the two-account wording is unchanged [V]
+  - eight new or changed tests fail with 573a1a4's `ops/prod_state.py`, `ops/daily_page.py` and `.claude/hooks/book_state.py`, among them the real per-timer line run under sh against a fake systemctl; the core's and C4's no-op proofs against f1003a8 still pass [V]
+  - `python3 -m pytest`: exit 0; `python3 -m ops.doc_audit --check`: 0 DRIFT [V]
+- source: `ops/prod_state.py` @ `573a1a4`; `ops/daily_page.py` @ `573a1a4`; `.claude/hooks/book_state.py` @ `573a1a4`; `docs/SYSTEM.md` @ `573a1a4` (§5, the three events rows, and the changes and tests, are in the commit that carries this entry)
+- supports: §5
+- status: current. On branch `events-pnl-of-record`, committed locally, not pushed, not merged, installed nowhere. The `--eod-from 2026-11-20` value is written into docs/RUNBOOK.md 8.6 and quantt/sleeves/deploy/README.md for the weekend release
+
+### E-2026-11-25-63 · Method: the events VERIFY word, PASS, WATCH or FAIL, on the morning page and in orient, as VERIFY wrote it
+- kind: method
+- era: ALPACA
+- date: 2026-11-25
+- figures:
+  - the ruling it serves, relayed in the session on 2026-11-25: a day whose events buying-power fit keeps less than half the opening notional reads WATCH, "so it shows on the morning page"; the runner prints `<date> WATCH events <reason>`, exit 0, `ok` true and a `watch` list in verify.json (`quantt/sleeves/run.py` @ `a815f31`, branch `runner-rulings-20261124`, not merged) [S]
+  - `ops.daily_page` now carries the events account's newest verdict line, read on the VM as the last `<date> <PASS|WATCH|FAIL> events` line of `logs/verify.out.log` (`sudo cat | grep | tail`, one line leaves the VM), and shows the word as written, in bold, with its reason; no line, a missing log or a malformed line is UNMEASURED and named [V]
+  - `ops.prod_state` (orient PROD) derives the word from the newest verify.json by the runner's own rule (FAIL if not `ok`, else WATCH if `watch` holds an item, else PASS) and lists the watch items; a record with `ok` true beside a fail, or a `watch` that is not a list, is UNMEASURED; the rule agrees with `a815f31`'s `_verdict` on all six combinations, checked by executing that function from the branch's file [V]
+  - before the runner branch is merged the word is PASS or FAIL and both surfaces show it unchanged; the WATCH case showed PASS on cd71c05 and that test fails there, as do the new daily-page, record and real-line tests [V]
+  - the core's and C4's no-op proofs against f1003a8 (prod_state, orient, daily_page) still pass [V]
+  - `python3 -m pytest`: exit 0; `python3 -m ops.doc_audit --check`: 0 DRIFT [V]
+- source: `ops/daily_page.py` @ `cd71c05`; `ops/prod_state.py` @ `cd71c05`; `quantt/sleeves/run.py` @ `a815f31` (the changes and tests are in the commit that carries this entry)
+- supports: §5
+- status: current. On branch `events-pnl-of-record`, committed locally, not pushed, not merged, installed nowhere. Not done here: the public site's exporter reads `ok` only and shows a WATCH day as PASS (noted on `a815f31`)
+
 ### E-2026-11-25-64 · Rulings: the three paper books move to IBKR paper for MOC, all three in the team lead's existing paper account with a per-book ledger, each cut over only after ten side-by-side sessions that match or beat Alpaca
 - kind: ruling
 - era: ALPACA
@@ -6191,3 +6261,48 @@ that adds it does not exist when it is written.
 - source: `results/ops/ibkr_paper_move_2026-11-25/baseline.csv` (in the commit that carries this entry, from local copies of the VM's verify records read 2026-11-24 evening); `docs/SYSTEM.md` @ `3dd9911` (§5, before the block this commit adds); `results/ops/IBKR_PAPER_MOVE_2026-11-25.md` and `docs/SYSTEM.md` §5 "the paper books move to IBKR paper" (in the commit that carries this entry)
 - supports: §5
 - status: supersedes 2026-10-28's "Where paper runs meanwhile: Alpaca paper, unchanged" (a ruling recorded in `docs/SYSTEM.md` §5, not an evidence entry)
+
+### E-2026-11-26-60 · Release: release-20261126-1, the IBKR paper twin, installed on the VM from its own clone, NOT armed; the Alpaca books unchanged
+- kind: release
+- era: ALPACA
+- date: 2026-11-26
+- figures:
+  - release-20261126-1 = 4a069fc, merged to main through PR #131 after the fifth release check (GO; the four earlier runs NO-GO, each fixed) [S]
+  - installed into /home/quantt/prod/quantt-twin with its own venv; every twin job unit DRY_RUN=1, no AUTO_ARMED; the Alpaca books' clone stays at release-20261124-17 [S]
+  - on the VM before the tag, in staging and again from the tag: IBC logged in to the paper account with no 2FA; send --dry on 2026-11-25's saved plans built 201 MOC orders (est. $446,569), buying power USD 2,221,931.80 against a need of $386,589.07 at IBKR's USDCAD midpoint bar of 1.42435; the paper account is CAD-based and held 2 positions from 2026-09-28, seeded once under `legacy` [S]
+- source: `results/ops/IBKR_PAPER_MOVE_2026-11-25.md` @ `4a069fc`; `docs/RUNBOOK.md` §9 @ `4a069fc`
+- supports: §5
+- status: current
+
+### E-2026-11-26-61 · Rulings: the IBKR twin is auto-armed from Friday 2026-11-27; the books stay side by side until the team lead rules; the weekend release moves to Sunday 16:00 with arming restored after it
+- kind: ruling
+- era: ALPACA
+- date: 2026-11-26
+- figures:
+  - the rulings, by question prompt on 2026-11-26, as `docs/SYSTEM.md` §5 quotes them: "Yes, auto-arm from Friday" (shown the dry run of 2026-11-25's plans: 201 MOC orders, est. $446,569); "Keep side by side until I rule"; the release "sunday 4pm"; "Yes, restore as armed now"; "Stay armed; it refuses itself"; events capital "$170,500 (sum of its sleeves)"; the Alpaca log fix "Yes, in Sunday's release"; the shadow runner's logs and the installer's root writes through quantt-owned paths, both "Yes, in Sunday's release" [S]
+- source: `docs/SYSTEM.md` @ `4a069fc` (§5, before the block this commit adds); `docs/SYSTEM.md` §5 "arming the IBKR twin, the switch, and the weekend release" (in the commit that carries this entry)
+- supports: §5
+- status: supersedes, for the switch, E-2026-11-25-64's "1 clean session" (narrowed: the team lead rules)
+
+### E-2026-11-27-60 · Incident: the IBKR twin's first armed session stopped after its first order, and the events book planned nothing on 2026-11-27
+- kind: incident
+- era: ALPACA
+- date: 2026-11-27
+- figures:
+  - the twin's 12:30 send: 31 MOC orders, every gate passed; the first, a new short, stayed PendingSubmit with no IBKR message or warning for the 10 s wait, so the batch stopped with 0 of 31 counted sent (exit FAIL); the 12:40 backup refused, correctly, because a set was already headed for the auction [S]
+  - the twin's verify at 17:45: FAIL; 1 symbol filled, at 113.0 bp from the official close; 3 bookings; the ledger reconciled with IBKR on every symbol [S]
+  - the events plan refused at every slot that day ("NetError: no usable close for <symbol>, which the plan holds"); Alpaca had that symbol's daily bar for 2026-11-25. Cause: three sleeves held it in shares summing to zero, so the plan never asked for its close, every sleeve held, and the gross cap's truncation gave a non-zero net [S]
+  - the core and C4 books at Alpaca sent 13 and 1 orders as normal [S]
+- source: `quantt/broker/ibkr.py` @ `64482a4` (`place_moc`: the open-order look only after a warning); `quantt/sleeves/net.py` @ `64482a4` (`apply_limits`); `quantt/sleeves/ledger.py` @ `e0c6274` (`held_symbols` docstring); `quantt/twin/tests/test_send.py` @ `e0c6274`; `quantt/sleeves/tests/test_run.py` @ `e0c6274`
+- supports: §5
+- status: current
+
+### E-2026-11-29-61 · Rulings: both of Friday's failures are fixed before the Sunday release; the twin asks IBKR's open orders before stopping on an unanswered order
+- kind: ruling
+- era: ALPACA
+- date: 2026-11-29
+- figures:
+  - none (a ruling): "Fix both, then release"; "Ask IBKR, then continue", as `docs/SYSTEM.md` §5 quotes them
+- source: `docs/SYSTEM.md` @ `e0c6274` (§5 "Team lead, 2026-11-29 — Friday's two failures, fixed before the Sunday release")
+- supports: §5
+- status: supersedes, for the release hour only, E-2026-11-26-61's "sunday 4pm"

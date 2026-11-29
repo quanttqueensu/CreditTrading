@@ -37,18 +37,24 @@ REPO = Path(__file__).resolve().parents[3]
 BASE = "cee16ad"
 
 
-def load_at_base(rel: str, name: str, tmp_path: Path, monkeypatch):
-    """The module `rel` at BASE, imported under `name` from tmp_path/base/<rel>.
+def load_at_base(rel: str, name: str, tmp_path: Path, monkeypatch, base: str = BASE):
+    """The module `rel` at `base` (BASE unless a proof names its own commit), imported
+    under `name` from tmp_path/base/<rel>.
+
+    `base` exists for proofs pinned to a later commit than BASE (2026-11-25: the events
+    book's P&L of record proves the core's and C4's surfaces unchanged since f1003a8,
+    the origin/main it was cut from; quantt/collect/tests/test_collect_events.py and
+    ops/tests/test_events_surfaces.py).
 
     The file sits at its own relative path under tmp_path/base, so its
     `Path(__file__).parents[...]` REPO resolves there, harmlessly; every
     import it makes resolves to this repo's modules, which the step does not
     touch. sys.path and sys.modules are restored by monkeypatch after the test
     (each of these files puts its REPO on sys.path)."""
-    p = subprocess.run(["git", "-C", str(REPO), "show", f"{BASE}:{rel}"],
+    p = subprocess.run(["git", "-C", str(REPO), "show", f"{base}:{rel}"],
                        capture_output=True, text=True)
     if p.returncode != 0:
-        raise AssertionError(f"cannot read {rel} at {BASE} from git ({p.stderr.strip()}); the "
+        raise AssertionError(f"cannot read {rel} at {base} from git ({p.stderr.strip()}); the "
                              f"no-op proof needs the base commit in this clone's history")
     path = tmp_path / "base" / rel
     path.parent.mkdir(parents=True, exist_ok=True)

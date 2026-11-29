@@ -55,8 +55,18 @@ WHAT IT WILL NOT DO
     is off (the send must place; quantt/deploy/ibc_config.py), and ib_async's `placeOrder` has no
     read-only check of its own [S: October §2.4].
   * Retry a placement. One `placeOrder` per call. An order the Gateway has not acknowledged within
-    `ACK_WAIT_S` is returned as `accepted=None` (ambiguous) and the runner stops the batch; it is
+    `ACK_WAIT_S` is looked for once among the Gateway's open orders (`reqAllOpenOrders`). Found
+    there, it is live: `accepted=True`, and the runner sends the rest (team lead 2026-11-29, below).
+    Not found, it is `accepted=None` (ambiguous) and the runner stops the batch. Either way it is
     never placed again (CLAUDE.md order-path rule 2: the broker does not dedupe).
+
+    WHY THE DEADLINE LOOK (incident 2026-11-27, the twin's first armed session). The first of 31
+    MOC orders, a new short, stayed `PendingSubmit` with permId 0 and no message or warning for
+    the whole 10 s wait. The open-order look then ran only after a WARNING, so the
+    silence alone stopped the batch: 1 of 31 orders went. Ten minutes later the Gateway listed the
+    order as open, and it filled at the close. The team lead ruled 2026-11-29: "Ask IBKR, then
+    continue": at the deadline, ask the Gateway's open orders once; there, it counts as live and
+    the batch goes on; absent, stop as before.
 
 THE LIBRARY. `ib_async` only, imported inside `connect` (CLAUDE.md landmine 10: bare `ib_insync`
 hangs forever on Python 3.12+). Tests pass a stub module as `ib_module`, so nothing imports the
@@ -180,9 +190,10 @@ class IBKRError(RuntimeError):
 
 
 def _scrub_accounts(text: str) -> str:
-    for acct in _REDACTED:
+    """Every registered account, and any account in ib_async's sync request names, as "<account>"."""
+    for acct in sorted(_REDACTED, key=len, reverse=True):
         text = text.replace(acct, "<account>")
-    return text
+    return _SYNC_NAME_RE.sub(r"\1<account>", text)
 
 
 class MissingSetting(IBKRError):
@@ -285,56 +296,67 @@ class IBKRConfig:
 
 
 class AccountRedactor(logging.Filter):
-    """Replace the account id in a log record with "<account>". ib_async 2.1.0 logs the whole Trade at
-    WARNING ("IBKR API validation warning: {trade}", "Canceled order: {trade}"), and a Trade carries
-    `order.account` [V: ib_async/wrapper.py error, the installed 2.1.0; release check of 6376a3a]."""
-
-    def __init__(self, account: str):
-        super().__init__()
-        self.account = account
+    """Replace every registered account id in a log record with "<account>". ib_async 2.1.0 logs the whole
+    Trade at WARNING ("IBKR API validation warning: {trade}", "Canceled order: {trade}"), and a Trade
+    carries `order.account` [V: ib_async/wrapper.py error, the installed 2.1.0; release check of 6376a3a];
+    its connect logs and raises sync errors named for EVERY managed account ("account updates for <id>",
+    ib.py around 2072), before this client can know them, so that pattern is redacted too."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             msg = record.getMessage()
         except Exception:  # noqa: BLE001 -- a record whose args do not format: redact its parts instead
             msg = str(record.msg)
-        if self.account in msg:
-            record.msg, record.args = msg.replace(self.account, "<account>"), None
-        if record.exc_text and self.account in record.exc_text:
-            record.exc_text = record.exc_text.replace(self.account, "<account>")
+        red = _scrub_accounts(msg)
+        if red != msg:
+            record.msg, record.args = red, None
+        if record.exc_text:
+            record.exc_text = _scrub_accounts(record.exc_text)
         return True
 
 
+# Every account the twin has seen: the expected one (before any connect) and every account the login
+# manages (after it). One filter reads this set, so an account registered late is redacted from then on.
 _REDACTED: set = set()
+_SYNC_NAME_RE = re.compile(r"(account updates for )([A-Za-z0-9]+)")
+_FILTER: list = []                       # the one AccountRedactor, once installed
 
 
 def install_log_redaction(account: str) -> None:
-    """Make every log record redact `account`, from any logger, before any handler sees it. Idempotent.
+    """Register `account`, and make every log record redact every registered account, from any logger,
+    before any handler sees it. Idempotent; the machinery is installed once.
 
-    Three layers: a record factory (every record, at creation); a filter on ib_async's loggers; and a
+    Three layers: a record factory (every record, at creation); the filter on ib_async's loggers; and the
     filter on the root handlers. With no root handler (the twin configures none, so ib_async's warnings
     went through logging.lastResort to stderr, unfiltered), a stderr handler at WARNING is added in its
-    place. Called by IBKRClient.connect and by every twin entry point before any connection."""
-    if not account or account in _REDACTED:
-        return
-    f = AccountRedactor(account)
-    old = logging.getLogRecordFactory()
+    place. Called by IBKRClient.connect (the expected account before, every managed account after) and by
+    every twin entry point before any connection."""
+    if account:
+        _REDACTED.add(account)
+    if _FILTER:
+        f = _FILTER[0]
+    else:
+        f = AccountRedactor()
+        _FILTER.append(f)
+        old = logging.getLogRecordFactory()
 
-    def factory(*a, **kw):
-        r = old(*a, **kw)
-        f.filter(r)
-        return r
-    logging.setLogRecordFactory(factory)
+        def factory(*a, **kw):
+            r = old(*a, **kw)
+            f.filter(r)
+            return r
+        logging.setLogRecordFactory(factory)
     for name in ["ib_async"] + [n for n in list(logging.root.manager.loggerDict) if n.startswith("ib_async.")]:
-        logging.getLogger(name).addFilter(f)
+        lg = logging.getLogger(name)
+        if f not in lg.filters:
+            lg.addFilter(f)
     root = logging.getLogger()
     if not root.handlers:
         h = logging.StreamHandler(sys.stderr)
         h.setLevel(logging.WARNING)
         root.addHandler(h)
     for h in root.handlers:
-        h.addFilter(f)
-    _REDACTED.add(account)
+        if f not in h.filters:
+            h.addFilter(f)
 
 
 def fx_from_rows(base: str, summary_rows, value_rows) -> dict:
@@ -538,7 +560,10 @@ class IBKRClient:
                        readonly=(self.mode == "read"), raiseSyncErrors=True, account=c.account,
                        fetchFields=sf.POSITIONS | sf.ACCOUNT_UPDATES | sf.SUB_ACCOUNT_UPDATES | sf.EXECUTIONS)
         except Exception as e:  # noqa: BLE001 -- re-raised as the named refusal, never swallowed
-            why = str(e).replace(c.account, "<account>")    # ib_async names the account in its sync errors
+            # ib_async names every managed account in its sync errors: register them before any message.
+            for _, other in _SYNC_NAME_RE.findall(str(e)):
+                install_log_redaction(other)
+            why = _scrub_accounts(str(e))
             raise NotConnected(f"could not open an API session to {c.host}:{c.port} as client "
                                f"{c.client_id}: {type(e).__name__}: {why}. The Gateway is down or "
                                f"not logged in") from None
@@ -548,6 +573,8 @@ class IBKRClient:
         except Exception as e:  # noqa: BLE001 -- re-raised, named
             self.disconnect()
             raise NotConnected(f"connected, but managedAccounts() failed: {type(e).__name__}") from None
+        for a in accounts:                       # every account the login manages, not only the expected one
+            install_log_redaction(str(a))
         if c.account not in accounts:
             n = len(accounts)
             self.disconnect()
@@ -819,9 +846,11 @@ class IBKRClient:
 
         Returns {"symbol", "side", "qty", "order_ref", "client_id", "order_id", "perm_id",
         "status", "accepted" (True | False | None), "messages", "ack_s"}. `accepted` is True for
-        PreSubmitted/Submitted/Filled, False for Cancelled/ApiCancelled/Inactive (a rejection: the
-        runner skips the symbol and sends the rest, team lead 2026-09-28), and None when nothing
-        arrived within ACK_WAIT_S (ambiguous: the runner stops the batch and never resends)."""
+        PreSubmitted/Submitted/Filled, or for an order found among the Gateway's open orders when the
+        wait runs out (2026-11-27; team lead 2026-11-29); False for Cancelled/ApiCancelled/
+        Inactive (a rejection: the runner skips the symbol and sends the rest, team lead 2026-09-28);
+        and None when nothing arrived within ACK_WAIT_S and the Gateway does not list the order
+        (ambiguous: the runner stops the batch and never resends)."""
         if self.mode != "trade":
             raise ReadOnlyClient("this client is read-only; it cannot place an order")
         if side not in ("buy", "sell"):
@@ -855,18 +884,25 @@ class IBKRClient:
         if on_submitted is not None:
             on_submitted(dict(ids))
         status, found, requeries, notes = self._status_of(trade), None, 0, []
+        asked_at_deadline = False
         try:
             # Wait for a definite status. A warning (ValidationError) is not one: the order may be live, so
-            # ask the Gateway's open orders, once at once and once more at the deadline (IB_WARNING_CODES).
+            # ask the Gateway's open orders at once (IB_WARNING_CODES). At the deadline ask once more, with
+            # or without a warning: a silent order may be resting at the Gateway (2026-11-27).
             while status not in ACCEPTED_STATUSES | REJECTED_STATUSES:
                 warned = status == VALIDATION_ERROR or bool(self._warnings_of(trade))
                 timed_out = self._monotonic() - t0 >= ACK_WAIT_S
-                if warned and (requeries == 0 or (timed_out and requeries == 1)):
+                if (warned and requeries == 0) or (timed_out and not asked_at_deadline):
+                    asked_at_deadline = asked_at_deadline or timed_out
                     found, note = self._find_open(trade)
                     requeries += 1
                     if note:
                         notes.append(note)
                     status = self._status_of(trade)      # a re-query refreshes ib_async's own status
+                    if found is not None and timed_out and not warned \
+                            and status not in ACCEPTED_STATUSES | REJECTED_STATUSES:
+                        notes.append(f"no reply within {ACK_WAIT_S:g} s (status {status!r}); found among the "
+                                     "Gateway's open orders, so counted live (team lead 2026-11-29)")
                     if found is not None or status in ACCEPTED_STATUSES | REJECTED_STATUSES:
                         break
                 if timed_out:
@@ -931,7 +967,7 @@ class IBKRClient:
         except RequestTimedOut:
             raise
         except Exception as e:  # noqa: BLE001 -- named in the order's messages; the order stays ambiguous
-            return None, f"open-order query after a warning failed: {type(e).__name__}: {e}"
+            return None, f"open-order query failed: {type(e).__name__}: {e}"
         for t in rows:
             o = getattr(t, "order", None)
             if o is None:

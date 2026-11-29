@@ -282,8 +282,14 @@ def test_the_runner_reads_a_spec_on_another_panel_from_that_panel(tmp_path, monk
     decides on (run.py PER-SLEEVE PANELS; behaviour in test_sleeve_panels.py).
     So a spec on `data/cef_c4/` is read from `data/cef_c4/`: `sleeve_targets`
     fails naming that file while it is absent, and is never handed the core's.
-    And under the released book json, whose stale-NAV gate is the core panel's
-    only, it is refused before any client is built."""
+    And under a book json whose stale-NAV gate reads CEFConnect (`report`, the
+    core's setting until 2026-11-24), it is refused before any client is built.
+    Under `wait` (the core's since 2026-11-24, team lead) the gate reads no
+    CEFConnect and writes nothing, so it runs on the sleeve's own NAV file, and
+    on any file but the core's with NO reader: CEFConnect is never asked about
+    a name off the core's panel. Since the team lead's "Stop reading it" (2026-11-24) no
+    `wait` gate has a reader on any book (run.stale_nav_reads_cefconnect)."""
+    from quantt.broker import alpaca
     from src.deploy.sleeves import cef_discount as cefmod
     monkeypatch.setattr(cefmod, "REPO", tmp_path)          # data/cef_c4 surely absent
     spec = _on_another_panel()
@@ -291,8 +297,19 @@ def test_the_runner_reads_a_spec_on_another_panel_from_that_panel(tmp_path, monk
                                    tmp_path / OTHER_PANEL["nav"])
     with pytest.raises(FileNotFoundError, match="data/cef_c4/cef_prices.parquet"):
         rn.sleeve_targets(spec, 100_000.0, ASOF, {}, 100_000.0, True)
+    book = json.loads(rn.BOOKS["cef"].book_path.read_text())
+    book["data"]["stale_nav"] = "report"
+    reporting = tmp_path / "book_report.json"
+    reporting.write_text(json.dumps(book))
     with pytest.raises(rn.SessionError, match="data.stale_nav='report'.*cef_c4/cef_nav.parquet"):
-        rn.default_deps(rn.BOOKS["cef"], spec, {"QUANTT_ENV_FILE": "unused"})
+        rn.default_deps(rn.Book("cef", "cef", rn.BOOKS["cef"].spec_path, reporting), spec,
+                        {"QUANTT_ENV_FILE": "unused"})
+    assert rn.stale_nav_for(rn.BOOKS["cef"]) == "wait"
+    monkeypatch.setattr(alpaca.AlpacaClient, "from_environment",
+                        classmethod(lambda cls, name, **kw: object()))
+    deps = rn.default_deps(rn.BOOKS["cef"], spec, {"QUANTT_ENV_FILE": "unused"})
+    assert deps.nav_gate.nav_path == tmp_path / OTHER_PANEL["nav"]
+    assert deps.nav_gate.reader is None
 
 
 def test_the_runner_takes_the_core_spec_and_the_core_panel_named_explicitly():

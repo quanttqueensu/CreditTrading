@@ -302,6 +302,14 @@ def pnl_tails(state_dir, files):
     A row whose field count differs from the header's is an error naming its
     line, not a skipped row: scores.csv is appended in place, and a half-written
     last line read mid-append must not become a silently shorter series.
+
+    A BOOK THAT TRADES AT IBKR (quantt/session/switch.py, contract B9): when the
+    state dir holds eod_equity_sources.json, the dated change of source the
+    collector writes beside eod_equity.csv, its segments come back too, as
+    eod_sources: {'segments': [[source, first, last or None], ...]}, or an error.
+    For a book that never switched the file is absent and the reply is exactly
+    what it was (no such key), so orient labels the record from the VM, never
+    from the laptop's checkout.
     '''
     import collections
     import csv
@@ -341,19 +349,31 @@ def pnl_tails(state_dir, files):
             out[key] = {'error': name + ': ' + type(e).__name__ + ': ' + str(e)}
             continue
         out[key] = {'rows': list(tail), 'n_rows': n, 'file': name}
+    src = os.path.join(state_dir, 'eod_equity_sources.json')
+    if os.path.exists(src):
+        import json
+        try:
+            with open(src, encoding='utf-8') as fh:
+                segs = json.load(fh)['segments']
+            out['eod_sources'] = {'segments': [[str(s['source']), str(s['first']),
+                                                None if s.get('last') is None else str(s['last'])]
+                                               for s in segs]}
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            out['eod_sources'] = {'error': 'eod_equity_sources.json: ' + type(e).__name__ + ': ' + str(e)}
     return out
 
 
-def pnl_readings(raw, where: str) -> dict:
+def pnl_readings(raw, where: str, files: dict = PNL_FILES) -> dict:
     """`pnl_tails` output (from the VM's reply or the laptop's own call) as one
     reading per file, in this module's three-key convention. The reply crossed
     a wire, so its shape is checked, not trusted: anything else is UNMEASURED
-    naming the file."""
+    naming the file. `files` is the spec the VM selected with: the core's and
+    C4's PNL_FILES, or the events book's EVENTS_PNL_FILES (2026-11-25)."""
     if not isinstance(raw, dict):
         return {"where": where, **{k: _unm(f"{where}: the P&L reply is not an object")
-                                   for k in PNL_FILES}}
+                                   for k in files}}
     out = {"where": where}
-    for key, (name, cols, _keep) in PNL_FILES.items():
+    for key, (name, cols, _keep) in files.items():
         r = raw.get(key)
         if not isinstance(r, dict) or len(r) == 0:
             out[key] = _unm(f"{where}/{name}: no reading for it in the reply")
@@ -368,6 +388,20 @@ def pnl_readings(raw, where: str) -> dict:
                              "n_rows": r["n_rows"], "where": where})
         else:
             out[key] = _unm(f"{where}/{name}: the reply's rows are not {len(cols)} strings each")
+    # A BOOK THAT TRADES AT IBKR (pnl_tails): only when the VM sent it, so a book that never
+    # switched reads exactly as before.
+    r = raw.get("eod_sources")
+    if r is not None:
+        segs = r.get("segments") if isinstance(r, dict) else None
+        if isinstance(segs, list) and segs and all(
+                isinstance(x, list) and len(x) == 3 and all(isinstance(c, str) for c in x[:2])
+                and (x[2] is None or isinstance(x[2], str)) for x in segs):
+            out["eod_sources"] = _val({"file": "eod_equity_sources.json", "segments": segs, "where": where})
+        elif isinstance(r, dict) and "error" in r:
+            out["eod_sources"] = _unm(f"{where}/{scrub(str(r['error']))}")
+        else:
+            out["eod_sources"] = _unm(f"{where}/eod_equity_sources.json: the reply's segments are not "
+                                      f"[source, first, last] each")
     return out
 
 
@@ -771,8 +805,261 @@ REMOTE_SCRIPT = remote_script()
 OTHER_VM_BOOKS = tuple(b for b in iv.VM_BOOKS if b != iv.BOOK)
 
 
-def vm_script(books: tuple = OTHER_VM_BOOKS) -> str:
-    return REMOTE_SCRIPT + "".join(remote_script(b, prefix=f"{b}.") for b in books)
+# ------------------------------------------------------- the events book --
+# THE EVENTS ACCOUNT ON THIS SURFACE (docs/ROADMAP.md 7.2 and 7.3; team lead 2026-11-25,
+# "Build now, ship Saturday"). The event sleeves' runner (quantt/sleeves) trades its own
+# Alpaca paper account from the same prod clone, under units its own installer writes
+# (quantt/sleeves/deploy/install_events_vm.sh), so it is not one of install_vm's VM_BOOKS
+# and `remote_script` cannot read it: its send is a `send` unit, not a `session` one, it
+# keeps a verify.json per session instead of verify.log and equity.csv, and its scores are
+# per sleeve. Until this, nothing here read it, and whether it was armed was known only
+# over ssh by hand. It is read in the SAME ssh call, after every install_vm book and before
+# the shadow part, keyed `events.`, and reported beside C4: armed or not by the runner's own
+# gates 1 and 2 (DRY_RUN in the LOADED send unit, AUTO_ARMED in its state dir), its timers,
+# the newest verify.json's verdict and its account reading (a labelled snapshot), its plan,
+# and its P&L files. It is never part of the one-prod verdict, which is about two schedulers
+# for the core's account, and its figures are never summed with another book's.
+#   P&L FILES. eod_equity.csv is the record, written by the collector's eod_equity step
+#   (quantt-events-collect.service, from the release after 2026-11-25); absent until then,
+#   and read as absent, never filled. sleeve_scores.csv is the runner's own score file: its
+#   `_book` row per session carries `equity_change` (equity - last_equity read by verify at
+#   17:35, a SNAPSHOT) and `day_change` (the sum of the sleeves' ledger P&L marked at each
+#   session's daily-bar close, the runner's attribution). Only four columns leave the VM,
+#   picked by header there (`pnl_tails`); the per-sleeve rows are dropped on the laptop
+#   (`events_pnl_readings`), because pnl_tails is the core's selector and stays byte-for-byte
+#   what REMOTE_SCRIPT sends. Each row is a sleeve's or the book's P&L, an aggregate the
+#   public site already shows; no symbol, quantity or weight is in these columns.
+# The names are the installer's: the state directory and unit names from install_vm (its
+# Layout and EVENTS_UNIT_FILES, the latter pinned to the shell script by a test), the send
+# unit and `_book` checked against the shell script and quantt/sleeves/run.py by
+# ops/tests/test_events_surfaces.py.
+EVENTS_BOOK = "events"
+EVENTS_LAYOUT = iv.Layout(Path("/home") / iv.SERVICE_USER, book=EVENTS_BOOK)
+EVENTS_SEND = "quantt-events-send.service"       # the one unit whose DRY_RUN arms (README, arming)
+EVENTS_SEND_TIMER = "quantt-events-send.timer"
+EVENTS_TIMERS = tuple(u for u in iv.EVENTS_UNIT_FILES if u.endswith(".timer"))
+EVENTS_BOOK_ROW = "_book"                        # quantt/sleeves/run.py BOOK_ROW
+# Nine rows a session at today's eight sleeves: 1,000 rows carry about 110 sessions, ten
+# times what the table shows. A file longer than that is read as cut (`_by_date`'s rule).
+EVENTS_SCORES_MAX_ROWS = 1000
+EVENTS_PNL_FILES = {
+    "eod_equity": PNL_FILES["eod_equity"],
+    "sleeve_scores": ("sleeve_scores.csv", ("date", "slug", "day_change", "equity_change"),
+                      EVENTS_SCORES_MAX_ROWS),
+}
+# What the laptop keeps after dropping the per-sleeve rows: orient's events table reads this.
+EVENTS_PNL_SPEC = {
+    "eod_equity": PNL_FILES["eod_equity"],
+    "book_scores": ("sleeve_scores.csv", ("date", "day_change", "equity_change"), EVENTS_SCORES_MAX_ROWS),
+}
+# The newest session's verify.json, summarised ON the VM: its date, verdict, the reason cut
+# short, and the account reading verify took (a snapshot). No position, order or fill leaves.
+_EVENTS_VERIFY_PY = """import json, os, sys
+s = sys.argv[1]
+ds = sorted(d for d in os.listdir(s) if d[:2] == '20'
+            and os.path.isfile(os.path.join(s, d, 'verify.json')))
+if not ds:
+    print('NO-VERIFY')
+else:
+    v = json.load(open(os.path.join(s, ds[-1], 'verify.json')))
+    e = v.get('equity') or {}
+    w = v.get('watch')
+    print(json.dumps({'dir': ds[-1], 'session_date': v.get('session_date'), 'ok': v.get('ok'),
+                      'reason': str(v.get('reason'))[:150], 'read_at': v.get('read_at'),
+                      'equity': e.get('equity'), 'last_equity': e.get('last_equity'),
+                      'change_usd': e.get('change_usd'), 'n_fails': len(v.get('fails') or []),
+                      'watch': [str(x)[:150] for x in w] if isinstance(w, list) else w},
+                     separators=(',', ':')))
+"""
+assert not set(_EVENTS_VERIFY_PY) & set('$`"\\'), "the verify summary must survive double quotes"
+_EVENTS_PNL_PY = (inspect.getsource(pnl_tails)
+                  + "import json, sys\n"
+                  + f"print(json.dumps(pnl_tails(sys.argv[1], {EVENTS_PNL_FILES!r}), separators=(',', ':')))\n")
+assert not set(_EVENTS_PNL_PY) & set('$`"\\'), "the events P&L selector must survive double quotes"
+EVENTS_SCRIPT = (r"""S=@STATE@
+q events.load_state systemctl show -p LoadState --value @SEND@
+q events.dry_run sh -c "systemctl show -p Environment --value @SEND@ | tr ' ' '\n' | grep '^DRY_RUN=' || true"
+q events.timers systemctl is-active @TIMERS@
+q events.timers_enabled sh -c 'for t in @TIMERS@; do if [ "$(systemctl show -p LoadState --value "$t" 2>/dev/null)" = not-found ]; then echo "$t=not-installed"; else echo "$t=$(systemctl is-enabled "$t" 2>/dev/null)"; fi; done'
+q events.auto_armed sudo -n sh -c "if [ -e $S/AUTO_ARMED ]; then echo present; elif [ -d $S ]; then echo absent; else echo no-state-dir; fi"
+qw events.verify sudo -n -u @USER@ python3 -I -c "@VERIFY_PY@" "$S"
+q events.newest_plan sudo -n -u @USER@ python3 -I -c "@PLAN_PY@" "$S"
+qw events.pnl sudo -n -u @USER@ python3 -I -c "@PNL_PY@" "$S"
+printf 'events.END\t0\tquantt-prod-state\n'
+""".replace("@STATE@", shlex.quote(str(EVENTS_LAYOUT.state_dir))).replace("@SEND@", EVENTS_SEND)
+    .replace("@TIMERS@", " ".join(EVENTS_TIMERS)).replace("@USER@", iv.SERVICE_USER)
+    .replace("@VERIFY_PY@", _EVENTS_VERIFY_PY).replace("@PLAN_PY@", _PLAN_PY)
+    .replace("@PNL_PY@", _EVENTS_PNL_PY))
+# EACH TIMER'S is-enabled IS READ ON ITS OWN (release check of 573a1a4). One
+# `systemctl is-enabled A B C D` stops at a unit with no unit file and prints its error, so
+# before the events installer has written quantt-events-collect.timer (the release after
+# 2026-11-25) the whole reading went UNMEASURED and the line printed raw dicts. The loop
+# above prints `<timer>=<word>` per timer; a timer whose LoadState is `not-found` is
+# `not-installed`, read as "not installed yet", and an empty word (is-enabled could not
+# answer) is that timer's gap alone. Arming is still read from the send timer only.
+EVENTS_NOT_INSTALLED = "not-installed"
+# What vm() reads by default: every install_vm book, then the events book. The banner passes
+# OTHER_VM_BOOKS: it prints no per-book line and its call has a 3-second budget.
+VM_BOOK_READS = OTHER_VM_BOOKS + (EVENTS_BOOK,)
+
+
+def vm_script(books: tuple = VM_BOOK_READS) -> str:
+    return REMOTE_SCRIPT + "".join(EVENTS_SCRIPT if b == EVENTS_BOOK else remote_script(b, prefix=f"{b}.")
+                                   for b in books)
+
+
+def events_verdict_word(r: dict) -> str:
+    """The word the events VERIFY printed for a verify.json summary: FAIL when `ok` is false,
+    else WATCH when its `watch` list holds an item, else PASS. That is quantt/sleeves/run.py
+    `_verdict` (team lead 2026-11-25, "Flag as WATCH under 50% kept": a day the buying-power fit
+    sent under half its opening notional reads WATCH, ok stays true, exit 0; runner branch
+    a815f31). Before that branch the runner writes no `watch` and prints PASS or FAIL on `ok`
+    alone, which is the same rule. WATCH is never read as PASS. Raises ValueError for a record
+    that contradicts itself (`ok` true beside a fail) or a `watch` that is not a list."""
+    ok, watch, n_fails = r.get("ok"), r.get("watch"), r.get("n_fails")
+    if not isinstance(ok, bool):
+        raise ValueError("no boolean `ok`")
+    if watch is not None and not isinstance(watch, list):
+        raise ValueError(f"`watch` is {type(watch).__name__}, not a list")
+    if isinstance(n_fails, bool) or not isinstance(n_fails, int):
+        raise ValueError("no count of `fails`")
+    if ok and n_fails:
+        raise ValueError(f"`ok` is true beside {n_fails} fail(s)")
+    return "FAIL" if not ok else ("WATCH" if watch else "PASS")
+
+
+def events_pnl_readings(raw, where: str) -> dict:
+    """The events book's P&L files as readings: eod_equity.csv exactly as the core's is
+    read, and sleeve_scores.csv cut to its `_book` rows as `book_scores` (date, day_change,
+    equity_change). A file the reader did not carry whole stays marked as cut: the rows not
+    carried are added to `n_rows`, so `n_rows` > rows exactly when the file was cut, which is
+    what orient's `_by_date` reads as "the first carried date may be partial"."""
+    got = pnl_readings(raw, where, EVENTS_PNL_FILES)
+    out = {"where": where, "eod_equity": got["eod_equity"]}
+    s = got["sleeve_scores"]
+    if "value" not in s:
+        out["book_scores"] = s
+        return out
+    v = s["value"]
+    book = [[d, dc, ec] for d, slug, dc, ec in v["rows"] if slug == EVENTS_BOOK_ROW]
+    out["book_scores"] = _val({"file": v["file"], "columns": list(EVENTS_PNL_SPEC["book_scores"][1]),
+                               "rows": book, "n_rows": len(book) + (v["n_rows"] - len(v["rows"])),
+                               "where": where, "row": EVENTS_BOOK_ROW})
+    return out
+
+
+def _events_from_readings(got: dict, alias: str) -> dict:
+    """The events book's reading (module comment above, THE EVENTS ACCOUNT ON THIS SURFACE).
+    Every reading is in this module's three-key convention; nothing is defaulted."""
+    lay = EVENTS_LAYOUT
+    st = str(lay.state_dir)
+    out = {"machine": "vm", "scheduler": "systemd", "alias": alias, "book": EVENTS_BOOK,
+           "kind": "sleeves", "state_dir": st,
+           "reproducer": f"ssh -o BatchMode=yes -o ConnectTimeout={SSH_CONNECT_TIMEOUT_S} "
+                         f"{alias} 'sh -s' < ops.prod_state.EVENTS_SCRIPT (after REMOTE_SCRIPT)"}
+
+    def reading(key: str):
+        return got.get(key, (None, None))
+
+    rc, v = reading("load_state")
+    installed = (_unm(f"`systemctl show -p LoadState {EVENTS_SEND}` exited {rc}: {scrub(v or '')}")
+                 if rc != 0 or not v else _val(v == "loaded", load_state=v))
+    out["session_unit"] = installed
+    rc, v = reading("dry_run")
+    if rc != 0:
+        dry = _unm(f"`systemctl show -p Environment {EVENTS_SEND}` exited {rc}: {scrub(v or '')}")
+    else:
+        vals = [t.split("=", 1)[1] for t in (v or "").split() if t.startswith("DRY_RUN=")]
+        dry = (_val(None) if not vals else _val(vals[0]) if len(vals) == 1 else
+               _unm(f"systemd reports {len(vals)} DRY_RUN assignments: {vals}"))
+    out["dry_run"] = dry
+    rc, v = reading("timers")
+    words = (v or "").split()
+    out["timers"] = (_val(dict(zip(EVENTS_TIMERS, words)))
+                     if rc is not None and len(words) == len(EVENTS_TIMERS) else
+                     _unm(f"`systemctl is-active {' '.join(EVENTS_TIMERS)}` exited {rc}: {scrub(v or '')}"))
+    rc, v = reading("timers_enabled")
+    pairs = [w.split("=", 1) for w in (v or "").split()]
+    # `<timer>=<word>` once per timer, in order (the comment on EVENTS_NOT_INSTALLED); an empty word is
+    # None, so that timer alone reads UNMEASURED (`_systemd_scheduled`, `_events_timer_text`).
+    out["timers_enabled"] = (_val({t: (w or None) for t, w in pairs})
+                             if rc is not None and all(len(x) == 2 for x in pairs)
+                             and [x[0] for x in pairs] == list(EVENTS_TIMERS) else
+                             _unm(f"the per-timer `systemctl is-enabled` of {' '.join(EVENTS_TIMERS)} "
+                                  f"exited {rc}: {scrub(v or '')}"))
+    rc, v = reading("auto_armed")
+    out["auto_armed"] = ({"present": _val(True), "absent": _val(False),
+                          "no-state-dir": _val(False, note=f"no {st}")}.get(v)
+                         if rc == 0 and v in ("present", "absent", "no-state-dir") else
+                         _unm(f"`sudo -n test -e {st}/AUTO_ARMED` exited {rc}: {scrub(v or '')}"))
+
+    # The newest verify.json: the verdict line and the account reading verify took.
+    rc, v = reading("verify")
+    where = f"{alias}:{st}"
+    if rc == 0 and v == "NO-VERIFY":
+        out["verify_last"] = _absent("no verify.json in any day directory yet")
+        out["equity"] = _absent("no verify.json in any day directory yet")
+    elif rc == 0 and v:
+        try:
+            r = json.loads(v)
+            if not isinstance(r, dict):
+                raise ValueError("not an object")
+            word = events_verdict_word(r)
+        except ValueError as e:
+            out["verify_last"] = out["equity"] = _unm(f"the newest verify.json summary is not "
+                                                      f"readable ({e}): {scrub(v)[:120]}")
+        else:
+            date = r.get("session_date")
+            # Built here, not through verdict_line: that is the core's reader, and its pattern
+            # knows PASS and FAIL only, the core's verify's words.
+            out["verify_last"] = _val({"date": date, "verdict": word,
+                                       "line": f"{date} {word} {EVENTS_BOOK} {r.get('reason')}",
+                                       "watch": r.get("watch") or []})
+            eq = r.get("equity")
+            out["equity"] = (_absent(f"the newest verify.json ({r.get('dir')}) holds no account reading")
+                             if eq is None else
+                             _val({"date": date, "equity": str(eq), "read_at_utc": r.get("read_at"),
+                                   "source": f"{where}/{r.get('dir')}/verify.json"}))
+    else:
+        out["verify_last"] = out["equity"] = _unm(
+            f"`sudo -n -u {iv.SERVICE_USER} python3` verify summary exited {rc}: {scrub(v or '')}")
+
+    rc, v = reading("newest_plan")
+    if rc == 0 and v == "NO-PLAN":
+        out["newest_plan"] = _absent("no plan.json in any day directory yet")
+    elif rc == 0 and v:
+        try:
+            out["newest_plan"] = _val(json.loads(v))
+        except json.JSONDecodeError:
+            out["newest_plan"] = _unm(f"the newest plan summary is not JSON: {scrub(v)[:120]}")
+    else:
+        out["newest_plan"] = _unm(f"`sudo -n -u {iv.SERVICE_USER} python3` plan summary exited {rc}: {scrub(v or '')}")
+
+    rc, v = reading("pnl")
+    why = None
+    if rc is None:
+        why = "no events.pnl line in the reply"
+    elif rc != 0 or not v:
+        why = f"`sudo -n -u {iv.SERVICE_USER} python3` P&L selector exited {rc}: {scrub(v or '')}"
+    else:
+        try:
+            out["pnl"] = events_pnl_readings(json.loads(v), where)
+        except json.JSONDecodeError:
+            why = (f"the P&L reply ({len(v)} chars) is not JSON"
+                   + (" and was cut at the reply width" if len(v) >= PNL_REPLY_MAX_CHARS else "")
+                   + f": {scrub(v)[:120]}")
+    if why:
+        out["pnl"] = {"where": where, **{k: _unm(f"{where}: {why}") for k in EVENTS_PNL_SPEC}}
+
+    out["cautions"] = []
+    if UNMEASURED in installed:
+        out["arming"], out["arming_why"] = UNMEASURED, show(installed)
+    elif installed["value"] is not True:
+        out["arming"], out["arming_why"] = (NOT_INSTALLED, f"{EVENTS_SEND} LoadState={installed['load_state']}")
+    else:
+        out["scheduled"] = _systemd_scheduled(out["timers"], out["timers_enabled"], EVENTS_SEND_TIMER)
+        out["arming"], out["arming_why"], out["cautions"] = _arming(dry, out["auto_armed"], out["scheduled"])
+    return out
 
 
 # ------------------------------------------------------- the shadow books --
@@ -989,7 +1276,14 @@ def twin_lines(tw: dict) -> list:
         v = s["last_verify"]
         lines.append(("  last verify", f"{v.get('session_date')} {'PASS' if v.get('ok') else 'FAIL'} "
                       f"{v.get('reason', '')[:160]}"))
+    # `quantt.twin.status.update` stamps every section with "at", the tally included; it is not a book
+    # (release check of 2ad5fa9: the VM's first tally, 2026-11-27, crashed orient here).
     for b, t in (s.get("tally") or {}).items():
+        if b == "at":
+            continue
+        if not isinstance(t, dict):
+            lines.append((f"  side-by-side {b}", f"UNMEASURED — the tally entry is {type(t).__name__}, not a record"))
+            continue
         lines.append((f"  side-by-side {b}", f"{t.get('sessions')} session(s), both traded {t.get('both_traded')}; "
                       f"full twin {t.get('twin_full')}/{t.get('twin_orders')} vs Alpaca {t.get('alpaca_full')}/"
                       f"{t.get('alpaca_orders')}; bp twin {t.get('twin_bp')} vs Alpaca {t.get('alpaca_bp')}; "
@@ -1015,7 +1309,7 @@ def vm_unmeasured(why: str, alias: str = VM_ALIAS) -> dict:
 
 def vm(alias: str = VM_ALIAS, ssh_config: Path | None = None,
        timeout: float = VM_TIMEOUT_S, run: Run | None = None,
-       books: tuple = OTHER_VM_BOOKS, shadow: bool = True) -> dict:
+       books: tuple = VM_BOOK_READS, shadow: bool = True) -> dict:
     """The VM prod (systemd), read over ONE ssh call with a hard time budget.
 
     Only when `~/.ssh/config` names the alias: without it there is no
@@ -1067,7 +1361,11 @@ def vm(alias: str = VM_ALIAS, ssh_config: Path | None = None,
         if f"{pre}END" not in got:
             out["books"][b] = {**vm_unmeasured(
                 f"ssh {alias}: the reply has no {pre}END line, so book {b}'s readings "
-                f"were cut short or never ran: {scrub(r.stderr)}", alias), "book": b}
+                f"were cut short or never ran: {scrub(r.stderr)}", alias), "book": b,
+                **({"kind": "sleeves"} if b == EVENTS_BOOK else {})}
+        elif b == EVENTS_BOOK:
+            out["books"][b] = _events_from_readings(
+                {k[len(pre):]: v for k, v in got.items() if k.startswith(pre)}, alias)
         else:
             out["books"][b] = _vm_from_readings(
                 {k[len(pre):]: v for k, v in got.items() if k.startswith(pre)}, alias, b)
@@ -1353,14 +1651,15 @@ def shape_text(r: dict | None) -> str:
             f"from holdings{cap_text}; reasons: {why}")
 
 
-def pnl_files_text(r: dict | None) -> str:
+def pnl_files_text(r: dict | None, files: dict = PNL_FILES) -> str:
     """`eod_equity.csv none · scores.csv 16 row(s), to 2026-10-16 · ...`: which
     P&L files a machine holds. The figures are orient's PNL section, from the
-    prod machine only; this line shows each machine's files exist and parse."""
+    prod machine only; this line shows each machine's files exist and parse.
+    `files`: PNL_FILES, or EVENTS_PNL_SPEC for the events book."""
     if not isinstance(r, dict):
         return "UNMEASURED — no reading"
     parts = []
-    for key, (name, _cols, _keep) in PNL_FILES.items():
+    for key, (name, _cols, _keep) in files.items():
         x = r.get(key) or {}
         if "value" in x:
             rows = x["value"]["rows"]
@@ -1396,7 +1695,10 @@ def render_lines(d: dict, p: Callable[[str, str], None]) -> None:
     # account, so each is armed or not on its own. They are not part of the
     # one-prod verdict below, which is about two SCHEDULERS for the core account.
     for name, b in (v.get("books") or {}).items():
-        _render_vm_book(p, b, f"VM book {name}", clone=False)
+        if b.get("kind") == "sleeves":
+            _render_events_book(p, b, f"VM book {name}")
+        else:
+            _render_vm_book(p, b, f"VM book {name}", clone=False)
         for c in b.get("cautions") or []:
             p("  caution", c)
     for label, text in shadow_lines(v.get("shadow")):
@@ -1428,6 +1730,42 @@ def _render_vm_book(p, v: dict, label: str, clone: bool = True) -> None:
     p("  P&L files", pnl_files_text(v.get("pnl")))
     p("  newest plan", plan_text(v.get("newest_plan")))
     p("  plan shape", shape_text(v.get("plan_shape")))
+
+
+def _events_timer_text(t: str, active: dict, enabled: dict) -> str:
+    """`send active/enabled`, `collect not installed yet`, or a word of UNMEASURED for the one
+    reading that is missing: never a reading's raw dict (release check of 573a1a4)."""
+    a = (active.get("value") or {}).get(t)
+    e = (enabled.get("value") or {}).get(t)
+    if e == EVENTS_NOT_INSTALLED:
+        return f"{_stem(t)} not installed yet"
+    return f"{_stem(t)} {a or 'UNMEASURED'}/{e or 'UNMEASURED'}"
+
+
+def _render_events_book(p, v: dict, label: str) -> None:
+    """The events book's lines, C4's where the meaning is the same: arming by the runner's
+    gates 1 and 2 on its SEND unit, the timers, AUTO_ARMED, the newest verdict, the account
+    reading verify took (a snapshot; the record is orient PNL), its P&L files and its plan."""
+    p(label, f"{WORDS.get(v['arming'], v['arming'])} — {v['arming_why']}")
+    if UNMEASURED in v:
+        return
+    p("  DRY_RUN (send unit, loaded)", _dry_text(v.get("dry_run")))
+    ta, te = v.get("timers") or {}, v.get("timers_enabled") or {}
+    p("  timers (active/enabled)", ", ".join(_events_timer_text(t, ta, te) for t in EVENTS_TIMERS))
+    for what, r in (("is-active", ta), ("is-enabled", te)):
+        if "value" not in r:
+            p(f"    {what}", show(r))
+    p("  AUTO_ARMED", _bool_text(v.get("auto_armed"), f"{v['state_dir']}/AUTO_ARMED"))
+    p("  last verdict", verify_text(v.get("verify_last")) + "  (newest verify.json)")
+    for item in ((v.get("verify_last") or {}).get("value") or {}).get("watch") or []:
+        p("  watch", item)
+    p("  account after the close", equity_text(v.get("equity")))
+    p("  P&L files", pnl_files_text(v.get("pnl"), EVENTS_PNL_SPEC))
+    np_ = v.get("newest_plan")
+    p("  newest plan", (f"{np_['value'].get('session_date')}: {np_['value'].get('status')}, "
+                        f"{np_['value'].get('orders')} order(s), "
+                        f"{'sent' if np_['value'].get('sent') else 'not sent yet'}")
+      if isinstance(np_, dict) and "value" in np_ else show(np_))
 
 
 def _stem(unit: str) -> str:

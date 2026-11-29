@@ -310,7 +310,14 @@ def _v4_spec_bytes() -> "bytes | None":
 def _session_hashes(root: Path, work: Path, spec: dict, mp) -> dict:
     """A C4 session in DRY on the generated panel, through default_deps from C4's book json
     (test_c4_book's `_c4_session`, with the spec passed in): the evening decide, then the
-    15:52 send. Paths under `work` are normalised out of the hashed bytes."""
+    15:52 send. Paths under `work` are normalised out of the hashed bytes.
+
+    THE RULINGS OF 2026-11-24 added two runner keys to C4's book json, `data.stale_nav =
+    "wait"` and `risk.drawdown_read = "freshest"` (team lead; docs/RUNNER.md "As built
+    (2026-11-24)"). f7f7be5's book had neither, so they are set back to absent on the deps
+    before each run: the pins stay a proof about the level key on the inputs they were made
+    on, byte for byte. With both keys absent the session is b912a56's
+    (quantt/session/tests/test_rulings_20261124_noop.py)."""
     from quantt.broker import alpaca
     from quantt.session.tests.test_c4_book import EVE, SEND, SESSION, _C4Client, _c4
     state = work / "quantt_state" / "c4"
@@ -323,6 +330,8 @@ def _session_hashes(root: Path, work: Path, spec: dict, mp) -> dict:
         mp.setattr(alpaca.AlpacaClient, "from_environment",
                    classmethod(lambda cls, name, **kw: c))
         deps = rn.default_deps(_c4(), spec, {"QUANTT_ENV_FILE": "unused"})
+        # The keys the 2026-11-24 rulings added, absent as at f7f7be5 (docstring).
+        deps.stale_nav, deps.nav_gate, deps.drawdown_read = None, None, None
         deps.env = {"QUANTT_STATE_DIR": str(state), "DRY_RUN": "1"}
         deps.refresh = lambda a, t: rn.RefreshResult(exit=0, tail="fixture")
         deps.halts = lambda: []

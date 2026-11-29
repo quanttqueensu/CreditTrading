@@ -74,6 +74,72 @@ MODES (`MODES`)
            `nav_gate` record. An error is recorded as UNMEASURED and never stops
            the session (run.py `_nav_gate`).
   on       the rule above.
+  wait     the team lead's ruling of 2026-11-24 (WAIT, below): a repeated NAV is
+           treated like a late one. The decide waits through the evening; from
+           the first morning slot it goes ahead on the panel as it is. No
+           replacement and no hold, ever, and no CEFConnect.
+
+WAIT (team lead, 2026-11-24, by question prompts: "Wait on repeated NAVs"; at the
+cutoff "Decide on it as is"; the cutoff "At the first morning slot, 06:00"; and for
+CEFConnect "Stop reading it")
+--------------------------------------------------------------------------------
+THE MEASUREMENT (results/ops/HEALTH_CHECK_2026-11-24.md §4, `late_nav_2026-11-24/`
+on the records branch of PR #124, every session on record). At the 22:00 decide a
+fund's NAV for D often still equals its previous NAV row: Yahoo serves the old value
+under D's date and corrects it later, and every later refresh takes the correction
+in (fetch_daily refetches six months and keeps the LAST row for each date,
+`merge_nav_rows`). The core decided on a NAV that later changed on 22 of 28
+sessions; on C4 the spec's NAV-repeat mask makes such a fund ineligible and the band
+trims a held one: 39% of C4's dollars traded after its opening build. Gate 5's
+missing-NAV hold waits only for an ABSENT row (`gate.missing_nav_hold`); a row for D
+carrying the previous value passes as present.
+THE RULE. Each deployed name whose NAV for D equals, to the cent, its previous panel
+NAV row (`yf_repeat`) WAITS:
+  * before the cutoff the decide is DEFERRED, a gate-5 `data` refusal exactly like
+    `on`'s (run.py, DEFERRAL AND THE ORDER PATH), so the next slot refreshes the
+    panel and reads it again. THE CUTOFF (`wait_cutoff_at`) is the first
+    morning-backstop slot on the session date, run.py's MORNING_FROM, 06:00 ET:
+    only the evening slots (22:00-00:30) wait. It is NOT the 14:30 final check
+    (`final_check_at`), which stays what it is for `on` and for gate 5's
+    missing-NAV hold;
+  * at or after the cutoff every such name is DECIDED AS IS: the panel is not
+    written and nothing is held. The core decides on the value; C4's
+    pre-registered NAV-repeat mask applies exactly as before. Neither strategy
+    changes; only the timing of the decide does.
+WHY NOT `on`. `on` replaces from CEFConnect and HOLDS at the final check, and the
+team lead ruled against a hold (2026-11-19, "no stale-NAV hold gate", E-2026-11-19-05:
+holding cost more than the stale NAVs did). The ruling's "the decide goes ahead on the
+panel as it is" admits no replacement either.
+NO CEFCONNECT ("Stop reading it"). run.py builds every `wait` gate with no reader
+(`PanelGate.reader` None), the core's as well as C4's: CEFConnect has answered
+JSONDecodeError for every fund since about 2026-10-21, it is disabled for C4 by
+ruling (2026-10-28), and its terms forbid repeated automated access
+(docs/REFERENCES.md §12y). So every check reads NOT_READ, no repeat can be verified
+as genuine, and TRIGGER 2 (`cc_prev`, the reviewer's PDI case: a NAV(D) equal to
+CEFConnect's D-1 while the panel's own previous row differs) IS OFF while a book is
+in `wait`. A gate built with a reader (only tests do) still judges as above: a
+genuine repeat is kept and anything else waits.
+WHAT IT COSTS. A repeat that never changes in the panel stood at the decide on 22 of
+the core's 28 sessions and 9 of C4's 15 (the same records); on such a session the
+decide moves from 22:00 to the 06:00 slot, sized on the account as read then. Every
+deferred slot runs the refresh again (run.py, DEFERRAL AND THE ORDER PATH, says how
+many). When Yahoo's corrections land is not measured (the collector records no
+arrival time for its rows).
+RECORDS. Before the cutoff `wait` acts (it defers), so, like `on`, it writes its
+`nav_gate.csv` rows BEFORE the session goes on (RECORD FIRST in `PanelGate.run`), and
+a failure to write them, or an error inside the gate, stops the session (FAIL; the
+next slot retries). At or after the cutoff it acts on nothing: the decide is the
+gate-off decide by construction. So there, as under `report`, the rows are written
+after the gate, and a failed write or an error inside the gate is recorded as
+UNMEASURED and the session goes on (`acts`). plan.json's `nav_gate` gains `waiting`
+(the names it waits for, in ticker order), `decided_as_is` (the same names, at or
+after the cutoff; else []) and `wait_until` (the cutoff). The checks are read at the
+gate; at or after the cutoff run.py re-reads the panel after the sleeve and records
+under `after_gate` every name whose NAV dated D changed in between, so the record
+says what the decide used (`PanelGate.changed_since`). Under `report` and `on` the
+record, the log lines and every action are byte-identical to the code before `wait`,
+pinned on b912a56 (quantt/session/tests/test_rulings_20261124_noop.py); what `wait`
+does is tested in quantt/session/tests/test_nav_gate_wait.py.
 
 H14. Nothing here keys on a number from a document: every check is measured at
 run time and recorded (name, D, the panel NAV(D), its previous row, CEFConnect's
@@ -103,11 +169,21 @@ TOLERANCE_USD = 0.005
 # The last pre-send check (module docstring, WHY 90 MINUTES BEFORE THE CLOSE).
 FINAL_CHECK_BEFORE_CLOSE = dt.timedelta(minutes=90)
 
-REPORT, ON = "report", "on"
-MODES = (REPORT, ON)
+REPORT, ON, WAIT = "report", "on", "wait"
+MODES = (REPORT, ON, WAIT)
+# The modes that can act on what they find. `on` always acts; `wait` acts only before
+# its cutoff (`acts`): only then does it write its record BEFORE it acts (`PanelGate.run`,
+# RECORD FIRST) and stop the session on an error (run.py `_nav_gate`).
+ACTING = (ON, WAIT)
 
 TRIGGER_YF, TRIGGER_CC = "yf_repeat", "cc_prev"
 STALE_COPY, GENUINE_REPEAT, UNVERIFIED = "stale_copy", "genuine_repeat", "unverified"
+# `wait` at or after its cutoff: the name goes into the decide on the panel's value.
+AS_IS = "decided as is"
+# `cc_status` of every name when the gate has no CEFConnect reader (`wait`, every book:
+# team lead 2026-11-24, "Stop reading it"; WAIT).
+NOT_READ = ("not read: a `wait` gate reads no CEFConnect (team lead 2026-11-24, \"Stop "
+            "reading it\"; disabled for C4 since 2026-10-28)")
 
 # The `source` written to data/cef/nav_fallback_log.csv for a replaced stale
 # copy; fetch_daily's missing-NAV fallback writes "cefconnect". The collector
@@ -162,6 +238,27 @@ def cefconnect_navs(ticker: str, days) -> dict:
 def differs(a: float, b: float) -> bool:
     """True when two NAVs are different cents (|a - b| > half a cent)."""
     return abs(float(a) - float(b)) > TOLERANCE_USD
+
+
+def wait_cutoff_at(session_date: dt.date, morning_from: dt.time) -> dt.datetime:
+    """`wait`'s cutoff (ET): the first morning-backstop slot on the session date (team
+    lead 2026-11-24, "At the first morning slot, 06:00"). From it a repeated NAV no
+    longer defers the decide, which goes ahead on the panel as it is (module docstring,
+    WAIT). `morning_from` is run.py's MORNING_FROM, the time the scheduler's morning
+    window opens, passed in so the slot and the cutoff are one constant: this module
+    cannot import run.py (run.py imports it). Only the evening slots, 22:00-00:30 on
+    the as-of evening, come before it; nothing is scheduled 01:00-06:00."""
+    return dt.datetime.combine(session_date, morning_from, tzinfo=ET)
+
+
+def acts(mode: str, final: bool) -> bool:
+    """Whether the gate can act on this decide: `on` always (it replaces, defers and
+    holds); `wait` only before its cutoff (it defers). An acting gate writes its record
+    before it acts and stops the session on an error; one that cannot act -- `report`,
+    and `wait` at or after its cutoff, whose decide is the gate-off decide by
+    construction -- records after it and turns an error into UNMEASURED (reviewer of
+    dcb447f, 2026-11-25)."""
+    return mode == ON or (mode == WAIT and not final)
 
 
 def final_check_at(session_date: dt.date, calendar_close: str) -> dt.datetime:
@@ -246,7 +343,7 @@ class Check:
     cc_prev_date: dt.date         # the previous NYSE trading day
     cc_prev: float | None         # CEFConnect's NAV for it, None when absent
     cc_d: float | None            # CEFConnect's NAV for D, None when absent
-    cc_status: str                # "read" | "error: <what>"
+    cc_status: str                # "read" | "error: <what>" | NOT_READ (`wait` with no reader)
     trigger: str                  # "" | TRIGGER_YF | TRIGGER_CC | both, "+"-joined
     verdict: str                  # "" (not triggered) | STALE_COPY | GENUINE_REPEAT | UNVERIFIED
     action: str                   # see `action_for`
@@ -312,9 +409,17 @@ def judge(row, cc_prev, cc_d, status) -> tuple[str, str]:
 
 def action_for(verdict: str, mode: str, final: bool) -> str:
     """What `on` does with a verdict ("replaced", "kept", "deferred", "held");
-    in report mode the same word after "would ", and nothing is done."""
+    in report mode the same word after "would ", and nothing is done.
+
+    `wait` (module docstring, WAIT): a genuine repeat is "kept"; any other verdict
+    (stale copy or unverified) is "deferred" before the final check and AS_IS at
+    or after it. It never replaces and never holds."""
     if not verdict:
         return ""
+    if mode == WAIT:
+        if verdict == GENUINE_REPEAT:
+            return "kept"
+        return AS_IS if final else "deferred"
     act = {STALE_COPY: "replace", GENUINE_REPEAT: "keep",
            UNVERIFIED: "hold" if final else "defer"}[verdict]
     if mode == REPORT:
@@ -326,10 +431,11 @@ def action_for(verdict: str, mode: str, final: bool) -> str:
 class GateResult:
     mode: str
     asof: dt.date
-    final: bool                   # at or after the final pre-send check
+    final: bool                   # at or after the final pre-send check (`wait`: its cutoff)
     checked_utc: dt.datetime
     universe: tuple
     checks: tuple                 # of Check, one per universe name, in ticker order
+    wait_until: dt.datetime | None = None   # `wait`'s cutoff (`wait_cutoff_at`); else None
 
     @property
     def triggered(self) -> list:
@@ -356,40 +462,76 @@ class GateResult:
         return {c.ticker: c.reason() for c in self.checks if c.verdict == UNVERIFIED}
 
     @property
+    def waiting(self) -> list:
+        """`wait` (module docstring, WAIT): the names whose NAV for D repeats and that
+        CEFConnect has not verified as a genuine repeat (a stale copy, or unverified),
+        in ticker order. Empty under every other mode: only `wait` waits on them."""
+        if self.mode != WAIT:
+            return []
+        return [c.ticker for c in self.checks if c.verdict in (STALE_COPY, UNVERIFIED)]
+
+    @property
     def would_defer(self) -> bool:
-        """An unverified name before the final check: `on` defers this decide."""
+        """The gate's own rule defers this decide: under `on` and `report` an
+        unverified name before the final check (`on`'s rule; report says what `on`
+        would do), under `wait` any name it waits for before its cutoff."""
+        if self.mode == WAIT:
+            return bool(self.waiting) and not self.final
         return bool(self.unverified) and not self.final
 
     @property
     def deferred(self) -> bool:
-        return self.mode == ON and self.would_defer
+        return acts(self.mode, self.final) and self.would_defer
 
     def deferral_text(self) -> str:
+        mins = f"{FINAL_CHECK_BEFORE_CLOSE.total_seconds() / 60:.0f}"
+        if self.mode == WAIT:
+            until = ("the first morning slot" if self.wait_until is None else
+                     f"the first morning slot, {self.wait_until:%Y-%m-%d %H:%M} ET")
+            return (f"stale-NAV gate (wait): the NAV dated {self.asof} repeats its previous NAV "
+                    f"row for {self.waiting}, not verified as a genuine repeat (no CEFConnect is "
+                    f"read); deferred to a later slot, which refreshes the panel and reads it "
+                    f"again -- from {until} the decide goes ahead on the panel as it is (team "
+                    f"lead 2026-11-24)")
         return (f"stale-NAV gate: NAV unverified for {self.unverified} (CEFConnect has no "
                 f"row for {self.asof}, or could not be read); deferred to a later slot -- "
                 f"the morning backstop re-reads CEFConnect, and from the final check "
-                f"({FINAL_CHECK_BEFORE_CLOSE.total_seconds() / 60:.0f} min before the close) "
+                f"({mins} min before the close) "
                 f"a name still unverified keeps its shares")
 
     def to_dict(self) -> dict:
-        return {"mode": self.mode, "asof": self.asof, "final_check": self.final,
-                "checked_utc": self.checked_utc, "n_universe": len(self.universe),
-                "triggered": [c.ticker for c in self.triggered],
-                "would_defer": self.would_defer, "deferred": self.deferred,
-                "replaced": sorted(self.replaced), "held": sorted(self.hold) if self.final else [],
-                "checks": [c.to_dict() for c in self.checks]}
+        out = {"mode": self.mode, "asof": self.asof, "final_check": self.final,
+               "checked_utc": self.checked_utc, "n_universe": len(self.universe),
+               "triggered": [c.ticker for c in self.triggered],
+               "would_defer": self.would_defer, "deferred": self.deferred,
+               "replaced": sorted(self.replaced), "held": sorted(self.hold) if self.final else [],
+               "checks": [c.to_dict() for c in self.checks]}
+        if self.mode == WAIT:
+            # Only under `wait`, so `report` and `on` write the record they always did.
+            out["waiting"] = self.waiting
+            out["decided_as_is"] = self.waiting if self.final else []
+            out["wait_until"] = self.wait_until
+        return out
 
     def lines(self) -> list[str]:
         """The session log's lines for this gate."""
         head = (f"  NAV GATE ({self.mode}) as-of {self.asof}{', final check' if self.final else ''}: "
                 f"{len(self.triggered)} of {len(self.universe)} deployed names triggered")
-        if self.would_defer:
+        if self.mode == WAIT:
+            if self.waiting:
+                head += (f"; DEFERRED: {len(self.waiting)} repeated NAV(s) not verified"
+                         if not self.final else
+                         f"; DECIDED AS IS: {len(self.waiting)} repeated NAV(s) not verified "
+                         f"(the cutoff ends the wait)")
+        elif self.would_defer:
             head += (f"; {'DEFERRED' if self.deferred else 'would defer'}: "
                      f"{len(self.unverified)} unverified")
         bad = [c for c in self.checks if c.cc_status != "read"]
         out = [head] + [f"    {c.ticker}: {c.reason()} -> {c.verdict}, {c.action}"
                         for c in self.triggered]
-        if bad:
+        if bad and all(c.cc_status == NOT_READ for c in bad):
+            out.append(f"    CEFConnect not read for any of the {len(bad)} names ({NOT_READ})")
+        elif bad:
             out.append(f"    CEFConnect unreadable for {[c.ticker for c in bad]}")
         return out
 
@@ -401,6 +543,9 @@ class PanelGate:
     """The gate against the real NAV panel. Paths and the CEFConnect reader are
     injected so tests touch neither data/ nor the network.
     `reader(ticker, [D-1, D]) -> {day: NAV or None}`, raising CefConnectError.
+    `reader` None: no CEFConnect at all, every name's `cc_status` NOT_READ. Only
+    `wait` runs so, and run.py builds every `wait` gate so (module docstring, WAIT:
+    "Stop reading it"); `report` and `on` are built on CEFConnect and refuse it.
 
     `log_path` / `lock_path` None means fetch_daily's own FALLBACK_LOG /
     LOCK_PATH, RESOLVED ONLY WHEN THE GATE LOCKS OR WRITES (release-check
@@ -423,7 +568,8 @@ class PanelGate:
         return fd.panel_lock(lock, wait, fd.LOCK_POLL_S)
 
     def run(self, asof: dt.date, universe, mode: str, now: dt.datetime,
-            final: bool, record: Callable | None = None) -> GateResult:
+            final: bool, record: Callable | None = None, *,
+            wait_until: dt.datetime | None = None) -> GateResult:
         """Measure every deployed name; in `on` mode replace stale copies.
 
         `on` holds fetch_daily's panel lock from the read to the write, so a fetch
@@ -438,13 +584,23 @@ class PanelGate:
         propagates: every action the gate takes is recorded before it is taken.
         Until 2026-10-14 the panel was written first and the record after, so a
         failed record left a replaced NAV that nothing recorded. Report mode
-        writes nothing, so its caller records afterwards."""
+        writes nothing, so its caller records afterwards.
+
+        `wait` (module docstring, WAIT) acts too before its cutoff, by deferring
+        the decide, so there it takes the same RECORD FIRST: `record` is required and
+        runs before this returns (`acts`). At or after the cutoff it acts on nothing,
+        so, as in report mode, its caller records afterwards. It never writes the
+        panel, so it takes no lock. With no reader every name reads NOT_READ and
+        nothing is fetched. `wait_until` is the cutoff, for the record and the text."""
         import pandas as pd
         from ops.schedule.nyse_calendar import previous_trading_day
         if mode not in MODES:
             raise ValueError(f"stale-NAV gate mode {mode!r} is not one of {MODES}")
-        if mode == ON and record is None:
-            raise ValueError("stale-NAV gate `on` needs a record to write before it acts")
+        if acts(mode, final) and record is None:
+            raise ValueError(f"stale-NAV gate `{mode}` needs a record to write before it acts")
+        if self.reader is None and mode != WAIT:
+            raise ValueError(f"stale-NAV gate `{mode}` reads CEFConnect and this gate has no "
+                             f"reader; only `{WAIT}` runs without one")
         universe = tuple(sorted(universe))
         prev = previous_trading_day(asof)
         with (self._lock() if mode == ON else contextlib.nullcontext()):
@@ -452,16 +608,20 @@ class PanelGate:
             rows = panel_rows(N, asof, universe)
             checks = []
             for tk in universe:
-                cc_prev, cc_d, status = read_cc(self.reader, tk, asof, prev)
+                if self.reader is None:      # `wait` without CEFConnect: nothing is fetched
+                    cc_prev, cc_d, status = None, None, NOT_READ
+                else:
+                    cc_prev, cc_d, status = read_cc(self.reader, tk, asof, prev)
                 r = rows.get(tk)
                 trig, verdict = judge(r, cc_prev, cc_d, status)
                 checks.append(Check(tk, asof, None if r is None else r[0],
                                     None if r is None else r[1], None if r is None else r[2],
                                     prev, cc_prev, cc_d, status, trig, verdict,
                                     action_for(verdict, mode, final)))
-            res = GateResult(mode, asof, final, now, universe, tuple(checks))
-            if mode == ON:
-                record(res)                    # before any write: RECORD FIRST
+            res = GateResult(mode, asof, final, now, universe, tuple(checks),
+                             wait_until if mode == WAIT else None)
+            if acts(mode, final):
+                record(res)                    # before any write or deferral: RECORD FIRST
             if res.replaced:
                 self._write(N, asof, res.replaced)
         return res
@@ -487,9 +647,17 @@ class PanelGate:
         into a stale row, so if every replaced row still holds it and no name
         triggers now that did not trigger then (judged on the CEFConnect values
         already read: no second request), the panel the sleeve read in between
-        was the one the gate certified."""
+        was the one the gate certified.
+
+        `wait` (module docstring, WAIT) certifies only the decide that goes ahead
+        BEFORE its cutoff: there every name either moved or was a verified genuine
+        repeat, so a name that repeats now and did not then is the repeat the ruling
+        waits on, and the session must not decide on it. A deferred result refuses the
+        decide anyway, and from the cutoff the panel is decided as it is, so neither is
+        checked (`changed_since` records what moved instead). It replaces nothing, so
+        the first test is empty."""
         import pandas as pd
-        if res.mode != ON:
+        if res.mode == REPORT or (res.mode == WAIT and (res.final or res.deferred)):
             return []
         rows = panel_rows(pd.read_parquet(self.nav_path), res.asof, res.universe)
         bad = [f"{t}: replaced with {v} but the panel now holds "
@@ -503,6 +671,23 @@ class PanelGate:
                 bad.append(f"{c.ticker}: NAV {rows[c.ticker][0]} now triggers ({trig}); "
                            f"the gate did not judge it")
         return bad
+
+    def changed_since(self, res: GateResult) -> list[str]:
+        """Each name whose NAV dated `res.asof` in the panel NOW differs from what the
+        gate read (to the cent), or appeared or vanished; [] when the panel the sleeve
+        read is the one the gate described. Read AFTER the sleeve, at or after `wait`'s
+        cutoff (run.py records it as `nav_gate.after_gate`), so the record describes the
+        panel the decide actually used, a correction a fetch wrote in between included
+        (reviewer of dcb447f, 2026-11-25, item 4). Report only: it changes nothing."""
+        import pandas as pd
+        rows = panel_rows(pd.read_parquet(self.nav_path), res.asof, res.universe)
+        out = []
+        for c in res.checks:
+            now = rows[c.ticker][0] if c.ticker in rows else None
+            if (c.nav_d is None) != (now is None) or (now is not None and differs(now, c.nav_d)):
+                out.append(f"{c.ticker}: NAV {res.asof} {c.nav_d} at the gate, {now} when the "
+                           f"sleeve read the panel")
+        return out
 
 
 # ------------------------------------------------------------------ recording

@@ -76,3 +76,22 @@ def test_the_daily_page_shows_a_logged_out_gateway():
     md = dp.render(page)
     assert "LOGGED OUT" in md and "## IBKR twin" in md
     assert f"emit twin {dp.TWIN_STATUS}" in dp.REMOTE_SCRIPT
+
+
+def test_both_readers_take_a_status_written_by_the_twins_own_writer(tmp_path):
+    """Release check of 2ad5fa9: `status.update` stamps every section with "at", the tally included,
+    and both readers called .get on that string (orient exit 1 on the VM's first tally, 2026-11-27).
+    The fixture above has no stamp, so the suite stayed green; this one is written by the writer."""
+    from quantt.twin import status as tstatus
+    at = "2026-11-27T22:45:03+00:00"
+    for section in ("gateway", "last_session_send", "tally"):
+        tstatus.update(tmp_path, section, STATUS[section], at)
+    written = (tmp_path / tstatus.FILE).read_text()
+    assert json.loads(written)["tally"]["at"] == at
+    tw = ps.twin_vm(ssh_config=ssh_config(tmp_path), run=FakeRun(reply(written.replace("\n", " "))))
+    text = "\n".join(f"{a} {b}" for a, b in ps.twin_lines(tw))
+    assert "side-by-side cef" in text and "side-by-side at" not in text
+    raw = (f"{dp.MISSING}eod_cef x\n{dp.MISSING}risk_cef x\n{dp.MISSING}eod_c4 x\n{dp.MISSING}risk_c4 x\n"
+           f"{dp.MISSING}shadow x\n{dp.BEGIN}twin\n{written.replace(chr(10), ' ')}\n{dp.END}twin\n{dp.DONE}\n")
+    md = dp.render(dp.build(raw))
+    assert "- cef: 1 session(s)" in md and "- at:" not in md

@@ -61,7 +61,14 @@ from quantt.sleeves import ledger
 from quantt.twin import books, combine, config, guard, status
 from quantt.twin.books import LEGACY, TwinRefused
 
+# The send's exit: a run refused only by these is DRY (10), any other refusal REFUSED (11). Unchanged.
 DELIBERATE = frozenset({"dry_run", "arming", "staging"})
+# Verify's "not sent by choice" (team lead via the coordinator, 2026-11-26): a refusal that is the HUMAN'S
+# choice, not the twin's failure: DRY_RUN not "0", not armed, a staging install, and a halt (the twin's
+# own HALT or a halt in either clone). Only these make a day a PASS; every other refusal is a FAIL that
+# counts against the twin (compare's only_alpaca_against). A book's own disarm or halt never refuses the
+# send: it holds that book (books.book_not_armed), so it is not a gate here.
+BY_CHOICE = DELIBERATE | {"halt"}
 EPOCH_FILE = "EPOCH.json"
 CALENDAR_LOOKBACK_DAYS = 14
 
@@ -261,6 +268,19 @@ def _prices(reads: dict) -> tuple:
 FX_STALE_SESSIONS = 3
 
 
+def rate_used_text(summary: dict) -> str:
+    """"USD rate used: ..." exactly as bp_check uses it: from `usd_per_base`, and "none" with the reason
+    when that is None (follow-up of the release check, 2026-11-26: a rejected row's or a stale bar's number
+    was printed as if it were used)."""
+    fx = summary.get("fx") or {}
+    if summary.get("base_currency") == "USD":
+        return "USD rate used: 1 (the base is USD)"
+    if summary.get("usd_per_base") is None:
+        return f"USD rate used: none ({fx.get('why') or 'no rate'})"
+    return (f"USD rate used: {1.0 / summary['usd_per_base']:.6g} {summary.get('base_currency')} per USD "
+            f"({fx.get('source')}; bar date {fx.get('bar_date')}; direction {fx.get('direction_check')})")
+
+
 def with_fx_bar(deps, client, summary: dict) -> dict:
     """The summary, with a USD rate from IBKR's own USD<base> MIDPOINT daily bar when IBKR sent no
     ExchangeRate row (an ExchangeRate row always takes precedence: quantt/broker/ibkr.py fx_from_rows).
@@ -334,27 +354,52 @@ def bp_check(orders, positions: dict, summary: dict, fraction: float) -> tuple:
 # -------------------------------------------------------------------- the send
 
 def send(deps, *, dry: bool = False, session: dt.date | None = None, approve: str | None = None) -> int:
-    return _guarded(lambda: _send(deps, dry=dry, session=session, approve=approve), deps,
-                    "dry" if dry else "send")
+    ctx: dict = {}
+    return _guarded(lambda: _send(deps, dry=dry, session=session, approve=approve, ctx=ctx), deps,
+                    "dry" if dry else "send", on_error=lambda e, code: _record_unfinished(deps, ctx, e, code))
 
 
-def _guarded(fn, deps, mode: str) -> int:
+def _record_unfinished(deps, ctx: dict, e: BaseException, code: int) -> int | None:
+    """A scheduled send that RAISED before STARTED (a refusal such as a calendar disagreement or an
+    unreadable setting, or a failure) still leaves its send record, refused or failed with the reason,
+    so verify reads it as REFUSED, never as a session no send ran for (follow-up of the release check,
+    2026-11-26). Nothing is written for a dry run, for a run that wrote STARTED (its own send.json, or
+    none, is the truth), or for one whose record was already finished. Returns the exit code, or None."""
+    record, state, F = ctx.get("record"), ctx.get("state"), ctx.get("F")
+    if record is None or state is None or F is None or record.get("mode") != "send" \
+            or record.get("wrote_started") or record.get("finished"):
+        return None
+    record["refusals"].append({"gate": "refused" if code == EXIT_REFUSED else "error",
+                               "detail": f"{type(e).__name__}: {e}"[:600]})
+    return _finish(deps, state, rec.day_dir(state, F), record, code, scheduled=True)
+
+
+def _guarded(fn, deps, mode: str, on_error=None) -> int:
     from quantt.broker.ibkr import IBKRError
     try:
         return fn()
     except (TwinRefused, rec.StateDirError, ledger.LedgerError, config.ConfigError, guard.GuardUnknown,
             guard.AlreadyTransmitting, IBKRError) as e:
         print(f"REFUSED {mode}: {type(e).__name__}: {e}", file=deps.out)
-        print(f"exit {EXIT_REFUSED} {EXIT_NAMES[EXIT_REFUSED]}", file=deps.out)
-        return EXIT_REFUSED
+        code, err = EXIT_REFUSED, e              # `e` is unbound after its except block
     except Exception as e:  # noqa: BLE001 -- reported with its traceback, exit FAIL
         print(f"FAIL {mode}: {type(e).__name__}: {e}", file=deps.out)
         print(traceback.format_exc(), file=deps.out)
-        print(f"exit {EXIT_FAIL} {EXIT_NAMES[EXIT_FAIL]}", file=deps.out)
-        return EXIT_FAIL
+        code, err = EXIT_FAIL, e
+    if on_error is not None:
+        try:
+            got = on_error(err, code)
+        except Exception as e2:  # noqa: BLE001 -- printed: the record could not be written, never hidden
+            print(f"  and its send record could not be written: {type(e2).__name__}: {e2}", file=deps.out)
+            got = None
+        if got is not None:
+            return got
+    print(f"exit {code} {EXIT_NAMES[code]}", file=deps.out)
+    return code
 
 
 def _finish(deps, state: Path, day: Path | None, record: dict, code: int, *, scheduled: bool) -> int:
+    record["finished"] = True                    # a raise after this point writes no second record
     record["exit"] = {"code": code, "name": EXIT_NAMES[code]}
     stamp = _stamp(deps)
     where = (day if day is not None else state) / "runs"
@@ -430,10 +475,12 @@ def _gateway_down(deps, state, e) -> None:
                   deps.utcnow().isoformat())
 
 
-def _send(deps, *, dry: bool, session: dt.date | None, approve: str | None) -> int:
+def _send(deps, *, dry: bool, session: dt.date | None, approve: str | None, ctx: dict | None = None) -> int:
     from quantt.broker.ibkr import IBKRError, NotConnected, OpenOrdersUnknown, UnexpectedReply, WrongAccount
     out, env = deps.out, deps.env
+    ctx = {} if ctx is None else ctx
     state = setup(deps)
+    ctx["state"] = state
     states = books.book_states(env)
     mode = "dry" if dry else "send"
     clk = deps.market.clock()
@@ -441,8 +488,9 @@ def _send(deps, *, dry: bool, session: dt.date | None, approve: str | None) -> i
     F = session if (dry and session is not None) else now.date()
     if not dry and session is not None:
         raise TwinRefused("--session is for --dry only: a real send is always for today's session")
-    row, asof = session_for(deps.market, F)
     record = {"mode": mode, "session_date": F, "clock": now, "staging": staging(env), "refusals": []}
+    ctx.update(record=record, F=F)               # a raise from here on still leaves a send record
+    row, asof = session_for(deps.market, F)
     if row is None:
         print(f"twin {mode}: {F} is not a trading day; nothing to send", file=out)
         return _finish(deps, state, None, record, EXIT_IDLE, scheduled=False)
@@ -714,14 +762,33 @@ def _transmit(deps, client, state, day, F, close, t, orders, sha, record, epoch_
                     refused_close.add(o.symbol)
                 print(f"  REJECTED {o.symbol} {o.side} {o.qty}: {res['status']} {res['messages']}", file=out)
             else:
-                stopped = (f"{o.symbol}: no acknowledgement within the wait (status {res['status']!r}); the "
-                           "batch stopped and nothing is resent (rule 2)")
+                stopped = _ambiguous_stop(o.symbol, res)
                 break
         record.update(sent=len(sent), rejected=rejected, stopped=stopped)
         print(f"  sent {len(sent)} of {len(orders)}; rejected {len(rejected)}"
               + (f"; STOPPED: {stopped}" if stopped else ""), file=out)
         return _finish(deps, state, day, record, EXIT_FAIL if stopped else EXIT_SENT, scheduled=True)
 
+
+
+def _ambiguous_stop(symbol: str, res: dict) -> str:
+    """The `stopped` line for an order `place_moc` could not settle (accepted None), saying only what
+    is KNOWN (release check of 2ad5fa9). Three cases give None: the Gateway did not list the order at
+    the deadline; the open-order look itself failed; an IBKR error came after placeOrder. Only the
+    first is "not among the open orders"; in the other two IBKR may hold the order. Whoever triages a
+    stopped batch reads this line, and re-placing on a wrong "absent" would double the order (rule 2),
+    so the line never says absent unless the Gateway's own answer said so."""
+    msgs = [str(m) for m in (res.get("messages") or [])]
+    if res.get("error_after_submit"):
+        known = "an IBKR error came after placeOrder, so IBKR may hold the order"
+    elif any("open-order query failed" in m for m in msgs):
+        known = "the Gateway's open orders could not be read, so IBKR may hold the order"
+    elif res.get("requeries"):
+        known = "the Gateway did not list it among its open orders at the deadline"
+    else:
+        known = "whether IBKR holds it is unknown"
+    return (f"{symbol}: no acknowledgement within the wait (status {res.get('status')!r}); {known}; the batch "
+            "stopped and nothing is resent (rule 2); check IBKR's open orders and executions before any new order")
 
 # ------------------------------------------------------------- the read-only tools
 
@@ -781,11 +848,7 @@ def probe(deps) -> int:
     # value only, never the account id.
     rows = (s.get("fx") or {}).get("rows") or []
     print("PROBE ExchangeRate rows: " + ("; ".join(f"{r['source']} {r['currency']} {r['value']}" for r in rows)
-                                         or "none") + f"; USD rate used: {(s.get('fx') or {}).get('base_per_usd')} "
-          f"({(s.get('fx') or {}).get('source')}; bar date {(s.get('fx') or {}).get('bar_date')}; direction "
-          f"{(s.get('fx') or {}).get('direction_check')}"
-          + (f"; why none: {(s.get('fx') or {}).get('why')}" if (s.get('fx') or {}).get('base_per_usd') is None else "")
-          + ")", file=deps.out)
+                                         or "none") + "; " + rate_used_text(s), file=deps.out)
     return 0
 
 

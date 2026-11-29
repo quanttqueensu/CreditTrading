@@ -33,11 +33,16 @@ absent, they stay UNMEASURED and named). Those are stated gaps, not silent zeros
 THE DRAWDOWN READ. At 22:15 the as-of day's EOD row is not written yet, so
 `drawdown.check` says UNMEASURED. The team lead ruled (2026-11-08) that this report
 reads the freshest row: the as-of's own row if it exists, else D-1, labelled stale.
-PR #55 adds that reader (`read_through`) to `drawdown.py`; it is not merged, so this
-script calls `check` as it stands, uses the stale figure it already records, says
-so on the line, and carries `FOLLOWUP_DRAWDOWN` (switch to `read_through` when #55
-lands). A line breached on the newest row available is an ACT either way: a stop
-that fires on D-1's close has fired.
+Until 2026-11-24 this script emulated that with `check`'s stale figure and carried a
+follow-up line, because the reader (`read_through`, PR #55) was not merged. It now
+reads `drawdown.freshest`, the reader the runner's step 2b uses for the same rule
+since the team lead's ruling of 2026-11-24 ("Previous close, labelled"), with the
+session before the as-of from nyse_calendar (this job reads no broker calendar). The
+row read and its staleness are on the block's first line (`drawdown.read_label`) and
+in its data (`read_through`, `reading.stale`). A row older than D-1, or a bad file,
+is UNMEASURED, as the rule says. A line breached on the newest row available is an
+ACT either way: a stop that fires on D-1's close has fired, and so has one on an
+older row, whose line says how old it is.
 
 SEVERITY (the design's table)
   INFO   inside every limit.
@@ -81,9 +86,6 @@ WATCH_GROSS_FRACTION = 0.95       # of the spec's max_gross_stress
 WATCH_MARGIN_USED = 0.90          # maintenance margin / equity
 MIN_CORR_DAYS = 20                # below this a correlation is not worth printing
 
-FOLLOWUP_DRAWDOWN = ("FOLLOW-UP: when PR #55 merges, read the drawdown through "
-                     "`drawdown.read_through` (the team lead's freshest-row rule, 2026-11-08) "
-                     "instead of `check`'s stale figure")
 STOPS_SCRIPT = "results/cef/prereg_voltarget/stops.py"
 OTHER_BOOK = {"cef": "c4", "c4": "cef"}
 GROUP_SOURCES = {"cef": "data/cef/cef_universe.csv", "c4": "results/cef/c4/c4_universe_frozen_2026-10-14.csv"}
@@ -110,17 +112,40 @@ def read_csv_rows(path: Path, asof: dt.date) -> list[dict]:
     return sorted((r for r in rows if r["date"] <= asof.isoformat()), key=lambda r: r["date"])
 
 
+def _at_ibkr(state: Path, asof: dt.date):
+    """The date this book's record became the IBKR twin's, when it is on or before `asof`, else
+    None (quantt/session/switch.py `at_ibkr_since`, from the collector's eod_equity_sources.json).
+    A switched book's Alpaca account (equity.csv, account.json) is not the book's after it."""
+    from quantt.session import switch as sw
+    since = sw.at_ibkr_since(state)
+    return since if since is not None and since <= asof else None
+
+
 def pnl_block(state: Path, asof: dt.date) -> dict:
     """The day and to-date P&L: the official EOD series (the P&L of record) and
     the 17:30 snapshot, labelled and never blended, plus the auction-marked
-    score. Each is its own line so a missing file costs only its line."""
+    score. Each is its own line so a missing file costs only its line.
+
+    A BOOK THAT TRADES AT IBKR (quantt/session/switch.py): the official series is read through
+    `drawdown.one_source`, so its day and to-date figures stay inside one source and say from
+    which date; the 17:30 snapshot is the Alpaca account's, not the book's, and is UNMEASURED;
+    the auction-marked score is the twin's verify's (not read here)."""
     lines, data, missing = [], {}, []
+    since = _at_ibkr(state, asof)
     for label, name in (("official EOD (P&L of record)", dd.OFFICIAL_FILE), ("17:30 snapshot", dd.SNAPSHOT_FILE)):
+        if since is not None and name == dd.SNAPSHOT_FILE:
+            missing.append(f"{label}: the book trades at IBKR since {since}; equity.csv is its Alpaca "
+                           f"account's, not the book's (eod_equity_sources.json)")
+            continue
         try:
             series = dd.read_series(state / name, asof)
+            seg = dd.one_source(state, series) if name == dd.OFFICIAL_FILE else None
         except dd.Unmeasured as e:
             missing.append(f"{label}: {e}")
             continue
+        if seg is not None:
+            series, src = seg
+            label = f"{label} [{src['source']} since {src['first']}]"
         day = series[-1][1] - series[-2][1] if len(series) > 1 else None
         total = series[-1][1] - series[0][1]
         lines.append(f"{label}: equity ${series[-1][1]:,.2f} on {series[-1][0]}"
@@ -135,6 +160,9 @@ def pnl_block(state: Path, asof: dt.date) -> dict:
             lines.append(f"auction-marked {r['auction_pnl_usd']} (verdict {r['verdict']}, "
                          f"{r['n_filled']}/{r['n_orders']} filled)")
             data["scores"] = {k: r[k] for k in ("verdict", "n_orders", "n_filled", "auction_pnl_usd")}
+        elif since is not None:
+            lines.append(f"auction-marked: the book trades at IBKR since {since}; its fills are scored "
+                         f"by the twin's verify, not in scores.csv")
         else:
             missing.append(f"no scores.csv row for {asof}")
     except FileNotFoundError as e:
@@ -147,22 +175,26 @@ def pnl_block(state: Path, asof: dt.date) -> dict:
 # ------------------------------------------------------------------- drawdown
 
 def drawdown_block(state: Path, spec: dict, asof: dt.date) -> dict:
-    """Wraps `quantt.session.drawdown.check`. ACT when the newest row it has read
-    is at or past a line (module docstring, THE DRAWDOWN READ). The figures are
-    `check`'s own; a test proves they match."""
-    rec = dd.check(state, spec, asof, dd.REPORT)
+    """Wraps `quantt.session.drawdown.freshest` (module docstring, THE DRAWDOWN READ).
+    ACT when the newest row it has read is at or past a line, however old, and the
+    line says how old; UNMEASURED when the rule finds no row it may read (none on or
+    after D-1, or a bad file); else WATCH or INFO. The figures and the label are the
+    reader's own; a test proves they match."""
+    from ops.schedule.nyse_calendar import previous_trading_day
+    rec = dd.freshest(state, spec, asof, dd.REPORT, previous_trading_day(asof))
     lines = list(dd.lines(rec))
     status = rec["status"]
     reading = rec.get("reading")
-    data = {"check_status": status, "reading": _jsonable(reading), "levels": rec.get("levels"), "why": rec.get("why")}
+    data = {"check_status": status, "reading": _jsonable(reading), "levels": rec.get("levels"),
+            "why": rec.get("why"), "read_through": _jsonable(rec.get("read_through"))}
     level_status = (reading or {}).get("status", status)
-    stale = status == dd.UNMEASURED and reading is not None and reading["last_date"] != asof
+    stale = reading is not None and reading["last_date"] != asof
     if level_status in (dd.HALVE, dd.KILL):
         tag = f"{level_status} line reached" + (f" on the newest row {reading['last_date']} (stale)" if stale else "")
         lines.insert(0, f"ACT: {tag}: the spec's {level_status} stop (report mode). "
                         f"The team lead reads the `on` semantics in quantt/session/drawdown.py and acts")
         st = ACT
-    elif status == dd.UNMEASURED and reading is None:
+    elif status == dd.UNMEASURED:
         st = UNMEASURED
     else:
         lv = rec.get("levels")
@@ -170,7 +202,6 @@ def drawdown_block(state: Path, spec: dict, asof: dt.date) -> dict:
         st = WATCH if lv and ddv is not None and ddv >= WATCH_DRAWDOWN_FRACTION * lv["halve"] else INFO
     if stale:
         lines.append(f"(stale: EOD row for {asof} not written yet; figures are {reading['last_date']}'s)")
-        lines.append(FOLLOWUP_DRAWDOWN)
     return block(st, lines, **data)
 
 
@@ -207,8 +238,20 @@ def stops_block(book: str, spec: dict, stops_output: Path | None) -> dict:
 # ------------------------------------------------------------------- kill rules
 
 def traded_sessions(state: Path, asof: dt.date) -> int:
+    """Sessions the book traded: scores.csv's traded ROWS (Alpaca), counted as they always were
+    (a re-run's duplicate row counts, as before the switch: the dormant no-op, pinned against
+    727b5c7 in scripts/ops/tests/test_risk_daily_switch.py), plus, for a book that trades at IBKR,
+    the sessions the collector recorded it traded there that no traded row already names
+    (eod_equity_sources.json `traded_sessions`; its Alpaca verify stands down and writes no score
+    row). Without that file the second term is 0 and the count is the old one."""
+    from quantt.session import switch as sw
     rows = read_csv_rows(state / "scores.csv", asof)
-    return sum(1 for r in rows if str(r.get("traded", "")).strip().lower() == "true")
+    traded = [r["date"] for r in rows if str(r.get("traded", "")).strip().lower() == "true"]
+    try:
+        twin = set(sw.twin_traded_sessions(state, asof))
+    except sw.SwitchError as e:
+        raise FileNotFoundError(str(e)) from None        # the block's UNMEASURED path, named
+    return len(traded) + len(twin - set(traded))
 
 
 def live_sharpe(state: Path, asof: dt.date) -> tuple[float | None, int]:
@@ -216,11 +259,20 @@ def live_sharpe(state: Path, asof: dt.date) -> tuple[float | None, int]:
     traded session, and the number of changes. The core's kill rule (a) is written
     on net Sharpe; paper's official EOD charges fees but no borrow, so this is
     the nearest measured line, labelled so on the block."""
+    from quantt.session import switch as sw
     rows = read_csv_rows(state / "scores.csv", asof)
-    first = next((r["date"] for r in rows if str(r.get("traded", "")).strip().lower() == "true"), None)
+    firsts = [r["date"] for r in rows if str(r.get("traded", "")).strip().lower() == "true"]
+    firsts += sw.twin_traded_sessions(state, asof)
+    first = min(firsts) if firsts else None
     if first is None:
         return None, 0
     series = dd.read_series(state / dd.OFFICIAL_FILE, asof)
+    # A BOOK THAT TRADES AT IBKR: the changes are taken inside the newest source only
+    # (drawdown.one_source): a ratio across the switch would divide the ledger's equity by the
+    # Alpaca account's. Absent eod_equity_sources.json, the series is the whole file, as before.
+    seg = dd.one_source(state, series)
+    if seg is not None:
+        series = seg[0]
     eq = [e for d, e in series if d.isoformat() >= first]
     changes = [eq[i] / eq[i - 1] - 1 for i in range(1, len(eq))]
     if len(changes) < 2:
@@ -239,6 +291,21 @@ def kill_rules_block(book: str, state: Path, spec: dict, asof: dt.date) -> dict:
     lines = [f"{n} armed (traded) sessions to {asof}"]
     data: dict = {"armed_sessions": n}
     status = INFO
+    # A BOOK THAT TRADES AT IBKR (quantt/session/switch.py): the count above spans both brokers
+    # (Alpaca's traded rows and the sessions the twin booked the book), while live_sharpe's
+    # returns are taken inside the newest source only (drawdown.one_source). Said in the block.
+    from quantt.session import switch as sw
+    try:
+        segs = sw.read_sources(state)
+    except sw.SwitchError as e:
+        return _unmeasured(str(e))
+    if segs:
+        begun = [x for x in segs if x["first"] <= asof]        # the segment the as-of falls in
+        newest = begun[-1] if begun else segs[0]
+        lines.append(f"the session count spans both brokers (Alpaca's traded rows and the IBKR twin's "
+                     f"booked sessions); rule (a)'s Sharpe is taken over the newest source only, "
+                     f"{newest['source']} since {newest['first']} (eod_equity_sources.json)")
+        data["sharpe_source"] = {"source": newest["source"], "first": str(newest["first"])}
     if book == "cef":
         due = 60
         if n >= due:
@@ -313,6 +380,11 @@ def concentration(positions: list[dict], equity: float, groups: dict | None = No
 def exposure_block(book: str, state: Path, spec: dict, asof: dt.date) -> dict:
     """Gross, net and margin against the spec's cap, and concentration, from
     `<state>/data/<D>/account.json`, the collector's own record of the close."""
+    since = _at_ibkr(state, asof)
+    if since is not None:
+        return _unmeasured(f"the book trades at IBKR since {since}: its holdings are the twin "
+                           f"ledger's, which this report does not read yet, and account.json is the "
+                           f"Alpaca account's (eod_equity_sources.json)")
     acct, path = latest_account(state, asof)
     if acct is None:
         return _unmeasured(f"no account.json under {state}/data on or before {asof}")
