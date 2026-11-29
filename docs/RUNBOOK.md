@@ -1247,7 +1247,7 @@ sudo bash install_shadow_vm.sh --vault <vault-name> --enable
 
 ```bash
 sudo systemctl start quantt-shadow-secret.service && sudo systemctl start quantt-shadow.service
-sudo tail -n 20 /home/quantt-shadow/logs/nightly.out.log /home/quantt-shadow/logs/nightly.err.log
+sudo tail -n 20 /var/log/quantt-shadow/nightly.out.log /var/log/quantt-shadow/nightly.err.log
 systemctl list-timers 'quantt-shadow*'
 ```
 
