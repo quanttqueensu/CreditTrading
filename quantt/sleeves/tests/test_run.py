@@ -1549,3 +1549,49 @@ def test_a_429_then_a_failed_read_still_books_the_day(w):
     assert do_send(w) == core.EXIT_FAIL
     assert len(w.c.submitted) >= 1                         # the rest of the batch went
     _books_and_next_plan_runs(w)
+
+
+# ---- 2026-11-27: a symbol the sleeves hold in shares that NET TO ZERO across them ----------------
+# On the VM the events plan refused all day ("NetError: no usable close for <symbol>, which the
+# plan holds"): three sleeves held one symbol in shares summing to zero, so the account held none and
+# `ledger.totals` (which drops a net-zero symbol) left it out of the closes the plan asks for,
+# though each sleeve's own holding needs one to be sized, flattened or valued.
+
+def test_a_symbol_held_by_sleeves_that_net_to_zero_is_still_priced_and_planned(w):
+    w.c.pos = {}                                       # net zero: the account holds no AAA
+    (w.state / "ledger.json").write_text(json.dumps(
+        {"version": 1, "session": None, "sleeves": {
+            "a": {"shares": {"AAA": 10}, "cash": 0.0, "stale_sessions": 0},
+            "b": {"shares": {"AAA": -10}, "cash": 0.0, "stale_sessions": 0}}}))
+    decision(w.ddir, "a", {"IWM": -0.1})               # a no longer names AAA: it is flattened
+    decision(w.ddir, "b", {"BBB": 0.1, "IWM": -0.1})   # b no longer names AAA: it is flattened
+    assert do_plan(w) == core.EXIT_PLANNED, w.out.getvalue()
+    p = read(w.day / "plan.json")
+    assert p["closes"]["AAA"] == 20.0
+    a, b = p["sleeves"]
+    assert a["targets"].get("AAA", 0) == 0 and b["targets"].get("AAA", 0) == 0
+
+
+def test_the_fridays_refusal_three_sleeves_net_to_zero_and_the_gross_cap_scales_them_apart(w):
+    """The 2026-11-27 shape exactly (the VM ledger after 2026-11-25: three sleeves holding one
+    symbol in shares that sum to zero, none of whose decisions names it). The old plan never priced the symbol, so each
+    sleeve HELD everything it had; the gross cap then scaled the three holdings, truncation
+    toward zero broke their net zero (-5, -4, +10 = +1), and the plan refused
+    "NetError: no usable close for AAA, which the plan holds". Fails on 64482a4."""
+    third = {**BOOK["sleeves"][0], "slug": "c"}
+    set_book(w, sleeves=[*BOOK["sleeves"], third], max_gross_x_equity=0.05)     # cap $5,000
+    w.c.pos = {"BBB": 100, "IWM": -20}                 # AAA nets to zero: the account holds none
+    (w.state / "ledger.json").write_text(json.dumps(
+        {"version": 1, "session": None, "sleeves": {
+            "a": {"shares": {"AAA": 20, "BBB": 100}, "cash": 0.0, "stale_sessions": 0},
+            "b": {"shares": {"AAA": -11, "IWM": -20}, "cash": 0.0, "stale_sessions": 0},
+            "c": {"shares": {"AAA": -9}, "cash": 0.0, "stale_sessions": 0}}}))
+    decision(w.ddir, "a", {"BBB": 0.1})                # no decision names AAA: each flattens it
+    decision(w.ddir, "b", {"IWM": -0.1})
+    decision(w.ddir, "c", {"IWM": -0.1})
+    assert do_plan(w) == core.EXIT_PLANNED, w.out.getvalue()
+    p = read(w.day / "plan.json")
+    assert p["closes"]["AAA"] == 20.0
+    assert [s["action"] for s in p["sleeves"]] == ["decided", "decided", "decided"]
+    assert all(s["targets"].get("AAA", 0) == 0 for s in p["sleeves"])
+    assert "AAA" not in p["net_targets"] and not any(o["symbol"] == "AAA" for o in p["orders"])

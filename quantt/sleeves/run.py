@@ -515,7 +515,8 @@ def _plan(deps: Deps, preview: bool) -> int:
 
     enabled = [s.slug for s in cfg.sleeves if s.enabled]
     decs = inputs.read(decisions_dir(deps.env), enabled, D, F)
-    held = set(ledger.totals(led)) | {s for s, q in pos.items() if q != 0}
+    # Every sleeve's holding, even one netting to zero in the account (ledger.held_symbols, 2026-11-27).
+    held = ledger.held_symbols(led) | {s for s, q in pos.items() if q != 0}
     named = {sym for d in decs.values() for sym in d.get("weights", {})}
     symbols = sorted(held | named)
     # ALIGNMENT: sized on the close of D, the session strictly before F (asof_for); `closes`
@@ -1298,7 +1299,7 @@ def _verify(deps: Deps, date) -> int:
     # --- book the session ------------------------------------------------------
     plans = [net.SleevePlan(s["slug"], s["action"], s["why"], dict(s["targets"]), s["stale_sessions"],
                             tuple(s["dropped"]), s["scale"]) for s in plan_d["sleeves"]]
-    syms = sorted(set(ledger.totals(before)) | {s for p in plans for s in p.targets} | set(pos) | set(fills))
+    syms = sorted(ledger.held_symbols(before) | {s for p in plans for s in p.targets} | set(pos) | set(fills))
     # Marks and cross prices are F's own closes; a symbol with no bar on F has none.
     marks = prices.closes(c, syms, F, deps.utcnow()) if syms else {}
     try:

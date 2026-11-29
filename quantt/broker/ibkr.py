@@ -55,8 +55,18 @@ WHAT IT WILL NOT DO
     is off (the send must place; quantt/deploy/ibc_config.py), and ib_async's `placeOrder` has no
     read-only check of its own [S: October §2.4].
   * Retry a placement. One `placeOrder` per call. An order the Gateway has not acknowledged within
-    `ACK_WAIT_S` is returned as `accepted=None` (ambiguous) and the runner stops the batch; it is
+    `ACK_WAIT_S` is looked for once among the Gateway's open orders (`reqAllOpenOrders`). Found
+    there, it is live: `accepted=True`, and the runner sends the rest (team lead 2026-11-29, below).
+    Not found, it is `accepted=None` (ambiguous) and the runner stops the batch. Either way it is
     never placed again (CLAUDE.md order-path rule 2: the broker does not dedupe).
+
+    WHY THE DEADLINE LOOK (incident 2026-11-27, the twin's first armed session). The first of 31
+    MOC orders, a new short, stayed `PendingSubmit` with permId 0 and no message or warning for
+    the whole 10 s wait. The open-order look then ran only after a WARNING, so the
+    silence alone stopped the batch: 1 of 31 orders went. Ten minutes later the Gateway listed the
+    order as open, and it filled at the close. The team lead ruled 2026-11-29: "Ask IBKR, then
+    continue": at the deadline, ask the Gateway's open orders once; there, it counts as live and
+    the batch goes on; absent, stop as before.
 
 THE LIBRARY. `ib_async` only, imported inside `connect` (CLAUDE.md landmine 10: bare `ib_insync`
 hangs forever on Python 3.12+). Tests pass a stub module as `ib_module`, so nothing imports the
@@ -836,9 +846,11 @@ class IBKRClient:
 
         Returns {"symbol", "side", "qty", "order_ref", "client_id", "order_id", "perm_id",
         "status", "accepted" (True | False | None), "messages", "ack_s"}. `accepted` is True for
-        PreSubmitted/Submitted/Filled, False for Cancelled/ApiCancelled/Inactive (a rejection: the
-        runner skips the symbol and sends the rest, team lead 2026-09-28), and None when nothing
-        arrived within ACK_WAIT_S (ambiguous: the runner stops the batch and never resends)."""
+        PreSubmitted/Submitted/Filled, or for an order found among the Gateway's open orders when the
+        wait runs out (2026-11-27; team lead 2026-11-29); False for Cancelled/ApiCancelled/
+        Inactive (a rejection: the runner skips the symbol and sends the rest, team lead 2026-09-28);
+        and None when nothing arrived within ACK_WAIT_S and the Gateway does not list the order
+        (ambiguous: the runner stops the batch and never resends)."""
         if self.mode != "trade":
             raise ReadOnlyClient("this client is read-only; it cannot place an order")
         if side not in ("buy", "sell"):
@@ -872,18 +884,25 @@ class IBKRClient:
         if on_submitted is not None:
             on_submitted(dict(ids))
         status, found, requeries, notes = self._status_of(trade), None, 0, []
+        asked_at_deadline = False
         try:
             # Wait for a definite status. A warning (ValidationError) is not one: the order may be live, so
-            # ask the Gateway's open orders, once at once and once more at the deadline (IB_WARNING_CODES).
+            # ask the Gateway's open orders at once (IB_WARNING_CODES). At the deadline ask once more, with
+            # or without a warning: a silent order may be resting at the Gateway (2026-11-27).
             while status not in ACCEPTED_STATUSES | REJECTED_STATUSES:
                 warned = status == VALIDATION_ERROR or bool(self._warnings_of(trade))
                 timed_out = self._monotonic() - t0 >= ACK_WAIT_S
-                if warned and (requeries == 0 or (timed_out and requeries == 1)):
+                if (warned and requeries == 0) or (timed_out and not asked_at_deadline):
+                    asked_at_deadline = asked_at_deadline or timed_out
                     found, note = self._find_open(trade)
                     requeries += 1
                     if note:
                         notes.append(note)
                     status = self._status_of(trade)      # a re-query refreshes ib_async's own status
+                    if found is not None and timed_out and not warned \
+                            and status not in ACCEPTED_STATUSES | REJECTED_STATUSES:
+                        notes.append(f"no reply within {ACK_WAIT_S:g} s (status {status!r}); found among the "
+                                     "Gateway's open orders, so counted live (team lead 2026-11-29)")
                     if found is not None or status in ACCEPTED_STATUSES | REJECTED_STATUSES:
                         break
                 if timed_out:
@@ -948,7 +967,7 @@ class IBKRClient:
         except RequestTimedOut:
             raise
         except Exception as e:  # noqa: BLE001 -- named in the order's messages; the order stays ambiguous
-            return None, f"open-order query after a warning failed: {type(e).__name__}: {e}"
+            return None, f"open-order query failed: {type(e).__name__}: {e}"
         for t in rows:
             o = getattr(t, "order", None)
             if o is None:

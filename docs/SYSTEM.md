@@ -1139,6 +1139,15 @@ Asked in the team lead's session, through question prompts, after release-202611
 | The Alpaca installer's root-run steps that set owner and mode, and append a seed log, inside quantt-owned state folders through any symlink planted there | **"Yes, in Sunday's release."** No root write, chown or chmod through a quantt-owned path; a symlinked state path is refused |
 | The Alpaca units' logs, written by root into directories the trading user owns (found by the twin build's audit, older than it: `results/ops/IBKR_PAPER_MOVE_2026-11-25.md` N8) | **"Yes, in Sunday's release."** Moved to a root-owned directory, as the twin's are, with a no-op proof for everything else |
 
+### Team lead, 2026-11-29 — Friday's two failures, fixed before the Sunday release
+
+Asked in the team lead's session, through question prompts, after the twin's first armed session on Friday 2026-11-27 ended in verify FAIL and the events book planned nothing that day (`EVIDENCE_LOG` E-2026-11-29-60, E-2026-11-29-61).
+
+| question | ruling |
+|---|---|
+| When the Sunday release goes, given that it fixed neither failure as planned (the events plan refused all day on a symbol it never priced; the twin's first order got no reply within the 10 s wait and stopped the batch after 1 of 31 orders) | **"Fix both, then release."** Both fixes are built with tests that fail on the old code, merged into the release branch, and go through the release check; the release runs on the evening of 2026-11-29 instead of at 16:00. Moves 2026-11-26's "sunday 4pm" to after the check |
+| How the twin treats an order with no reply within the wait (every option kept: never resend, rule 2) | **"Ask IBKR, then continue."** At the deadline the client asks the Gateway's open orders once. Listed there, the order is live and the batch sends the rest; not listed, or the look fails, the batch stops as before (`quantt/broker/ibkr.py` `place_moc`) |
+
 ## 6. Governance — where each rule lives
 
 | subject | owner |

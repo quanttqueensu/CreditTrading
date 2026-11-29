@@ -84,6 +84,8 @@ class World:
         self.global_cancels = 0
         self.reject = set()             # symbols whose order the Gateway rejects
         self.silent = set()             # symbols whose order is never acknowledged
+        self.silent_open = set()        # never acknowledged, yet listed among the Gateway's open orders
+                                        # (2026-11-27's first order: PendingSubmit, permId 0, filled at the close)
         self.nlv, self.bp, self.base = 1_000_000.0, 4_000_000.0, "USD"
         self.usd_rate = None            # base per USD, for a non-USD base (accountValues)
         self.ledger = None              # {currency: (ExchangeRate, NetLiquidationByCurrency)} incl. "BASE"
@@ -259,6 +261,11 @@ def stub_module(world: World):
                 return _Trade(con, order, "Inactive")
             if con.symbol in world.silent:
                 return _Trade(con, order, "PendingSubmit")
+            if con.symbol in world.silent_open:
+                order.permId = 0                     # as on 2026-11-27: no permanent id yet
+                t = _Trade(con, order, "PendingSubmit")
+                world.open.append(t)
+                return t
             if con.symbol in world.warn:
                 # ib_async on a warning code: status ValidationError, the trade kept, a log line with the code
                 code, then = world.warn[con.symbol]

@@ -329,7 +329,8 @@ def _verify(deps, date, scheduled: bool = False) -> int:
     send_d = run.started_send_record(day) if started else run.latest_send_record(day)
     alp = {n: alpaca_side(n, states[n], F) for n in books.BOOK_NAMES}
     at = deps.utcnow().isoformat()
-    held_syms = sorted(ledger.totals(before))
+    # Every slug's holding, even one netting to zero in the account (ledger.held_symbols, 2026-11-27).
+    held_syms = sorted(ledger.held_symbols(before))
 
     if not started:
         gates = {r["gate"] for r in (send_d or {}).get("refusals") or []}
@@ -434,7 +435,7 @@ def _verify(deps, date, scheduled: bool = False) -> int:
                             f"executions {fills.get(s, (0, None))[0]:+d} give {want:+d}")
 
     slugs = st["slugs"]
-    syms = sorted(set(tot) | {s for p in slugs for s in p["targets"]} | set(fills)
+    syms = sorted(ledger.held_symbols(before) | {s for p in slugs for s in p["targets"]} | set(fills)
                   | {f.symbol for a in alp.values() for f in a.get("fills", [])})
     prices, gaps = _prints(deps, day, syms, F)
 

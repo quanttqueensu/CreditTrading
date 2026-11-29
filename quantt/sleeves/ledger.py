@@ -61,6 +61,26 @@ def totals(ledger: dict) -> dict:
     return {s: q for s, q in sorted(tot.items()) if q != 0}
 
 
+def held_symbols(ledger: dict) -> set:
+    """Every symbol ANY sleeve holds, including one whose sleeves net to zero across the book.
+
+    WHY (incident 2026-11-27, events book): `totals` drops a symbol whose sleeves cancel out,
+    which is right for the broker check (the account holds none) and wrong for choosing what to
+    price. After 2026-11-25 three sleeves held one symbol in shares that summed to zero; the
+    account held none, so the plan never asked for its close, each sleeve held everything it had,
+    and the gross cap's scaling truncated the three holdings to a non-zero net. Every plan on
+    2026-11-27 refused "no usable close for <symbol>" although Alpaca had the bar. Anything that
+    prices, marks or crosses the sleeves' holdings uses this set."""
+    out = set()
+    for rec in ledger["sleeves"].values():
+        for sym, q in rec["shares"].items():
+            if type(q) is not int:
+                raise LedgerError(f"ledger holds {q!r} shares of {sym}: not a whole number")
+            if q != 0:
+                out.add(sym)
+    return out
+
+
 def check_against_broker(ledger: dict, positions: dict) -> None:
     """Raise unless the sleeves' shares sum to the broker's position in every symbol."""
     mine = totals(ledger)

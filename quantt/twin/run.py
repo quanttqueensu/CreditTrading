@@ -762,8 +762,8 @@ def _transmit(deps, client, state, day, F, close, t, orders, sha, record, epoch_
                     refused_close.add(o.symbol)
                 print(f"  REJECTED {o.symbol} {o.side} {o.qty}: {res['status']} {res['messages']}", file=out)
             else:
-                stopped = (f"{o.symbol}: no acknowledgement within the wait (status {res['status']!r}); the "
-                           "batch stopped and nothing is resent (rule 2)")
+                stopped = (f"{o.symbol}: no acknowledgement within the wait (status {res['status']!r}) and "
+                           "not among the Gateway's open orders; the batch stopped and nothing is resent (rule 2)")
                 break
         record.update(sent=len(sent), rejected=rejected, stopped=stopped)
         print(f"  sent {len(sent)} of {len(orders)}; rejected {len(rejected)}"

@@ -245,6 +245,30 @@ def test_an_unacknowledged_order_stops_the_batch_and_is_never_resent(tmp_path):
     assert run.send(d) == run.EXIT_REFUSED and len(w.placed) == n
 
 
+
+def test_fridays_silent_first_order_listed_at_the_gateway_no_longer_stops_the_batch(tmp_path):
+    """2026-11-27: the first order went unanswered for the whole wait and stopped the batch (1 of 31
+    went). The team lead ruled 2026-11-29: ask the Gateway's open orders at the deadline; listed,
+    the order is live and the rest go. Each order is still placed exactly once."""
+    st, w, mk, d, out = world_and_books(tmp_path)
+    armed(st)
+    t = [0.0]
+
+    def mono():
+        t[0] += 1.0
+        return t[0]
+    from quantt.broker.ibkr import IBKRClient, IBKRConfig
+    mod = F.stub_module(w)
+    c = IBKRConfig("127.0.0.1", 4002, 31, F.ACCOUNT)
+    d.ibkr = lambda mode: IBKRClient(c, mode=mode, ib_module=mod, sleep=lambda s: None, monotonic=mono)
+    w.silent_open = {"PDI"}
+    assert run.send(d) == run.EXIT_SENT, out.getvalue()
+    send = run.latest_send_record(st["twin"] / "2026-11-27")
+    placed = [s for _, s, _ in w.placed]
+    assert placed.count("PDI") == 1 and len(placed) == len(set(placed))
+    assert send["stopped"] is None and send["sent"] == len(placed)
+
+
 def test_the_state_directory_must_be_the_twins(tmp_path):
     st, w, mk, d, out = world_and_books(tmp_path)
     d.state = st["cef"]

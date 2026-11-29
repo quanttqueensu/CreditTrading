@@ -6283,3 +6283,26 @@ that adds it does not exist when it is written.
 - source: `docs/SYSTEM.md` @ `4a069fc` (§5, before the block this commit adds); `docs/SYSTEM.md` §5 "arming the IBKR twin, the switch, and the weekend release" (in the commit that carries this entry)
 - supports: §5
 - status: supersedes, for the switch, E-2026-11-25-64's "1 clean session" (narrowed: the team lead rules)
+
+### E-2026-11-29-60 · Incident: the IBKR twin's first armed session stopped after its first order, and the events book planned nothing on 2026-11-27
+- kind: incident
+- era: ALPACA
+- date: 2026-11-27
+- figures:
+  - the twin's 12:30 send: 31 MOC orders, every gate passed; the first, a new short, stayed PendingSubmit with no IBKR message or warning for the 10 s wait, so the batch stopped with 0 of 31 counted sent (exit FAIL); the 12:40 backup refused, correctly, because a set was already headed for the auction [S]
+  - the twin's verify at 17:45: FAIL; 1 symbol filled, at 113.0 bp from the official close; 3 bookings; the ledger reconciled with IBKR on every symbol [S]
+  - the events plan refused at every slot that day ("NetError: no usable close for <symbol>, which the plan holds"); Alpaca had that symbol's daily bar for 2026-11-25. Cause: three sleeves held it in shares summing to zero, so the plan never asked for its close, every sleeve held, and the gross cap's truncation gave a non-zero net [S]
+  - the core and C4 books at Alpaca sent 13 and 1 orders as normal [S]
+- source: `quantt/broker/ibkr.py` (`place_moc` docstring) and `quantt/sleeves/ledger.py` (`held_symbols` docstring), in the commit that carries this entry; the regression tests `quantt/twin/tests/test_send.py` and `quantt/sleeves/tests/test_run.py` in the same commit
+- supports: §5
+- status: current
+
+### E-2026-11-29-61 · Rulings: both of Friday's failures are fixed before the Sunday release; the twin asks IBKR's open orders before stopping on an unanswered order
+- kind: ruling
+- era: ALPACA
+- date: 2026-11-29
+- figures:
+  - none (a ruling): "Fix both, then release"; "Ask IBKR, then continue", as `docs/SYSTEM.md` §5 quotes them
+- source: `docs/SYSTEM.md` §5 "Friday's two failures, fixed before the Sunday release" (in the commit that carries this entry)
+- supports: §5
+- status: supersedes, for the release hour only, E-2026-11-26-61's "sunday 4pm"
