@@ -19,15 +19,42 @@ import stat
 import sys
 
 
-def own_dir(path: str, uid: int, gid: int, mode: int) -> None:
-    """Create `path` (0700, if absent) and give it uid, gid and mode, never through a symlink."""
+def open_dir_nofollow(path: str) -> int:
+    """A descriptor on directory `path`, opened ONE COMPONENT AT A TIME from "/" with O_NOFOLLOW, so
+    no symlink anywhere on the path is followed (installer root writes, 2026-11-26: the last
+    component alone was not enough, because a parent the user owns can itself be swapped for a link).
+    Raises OSError (ELOOP, ENOTDIR, ENOENT) naming nothing it did not open."""
     if not os.path.isabs(path):
         raise ValueError(f"{path} is not absolute")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     try:
-        os.mkdir(path, 0o700)
-    except FileExistsError:
-        pass                                     # it exists: whatever it is, the open below decides
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        for part in [x for x in path.split("/") if x]:
+            nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def own_dir(path: str, uid: int, gid: int, mode: int) -> None:
+    """Create `path` (0700, if absent) and give it uid, gid and mode, never through a symlink at any
+    component of the path."""
+    if not os.path.isabs(path):
+        raise ValueError(f"{path} is not absolute")
+    parent, name = os.path.split(path.rstrip("/"))
+    if not name:
+        raise ValueError(f"{path} has no last component")
+    pfd = open_dir_nofollow(parent or "/")
+    try:
+        try:
+            os.mkdir(name, 0o700, dir_fd=pfd)
+        except FileExistsError:
+            pass                                 # it exists: whatever it is, the open below decides
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)
+    finally:
+        os.close(pfd)
     try:
         if not stat.S_ISDIR(os.fstat(fd).st_mode):
             raise NotADirectoryError(path)

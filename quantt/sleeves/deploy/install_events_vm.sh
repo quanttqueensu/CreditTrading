@@ -328,6 +328,15 @@ check_state() {
 
 # ---------------------------------------------------------------- install: ACL
 
+no_link() {
+  # Root never sets an ACL through a symlink (2026-11-26): the shadow user owns these directories,
+  # so a link planted in place of one would hand ${RUN_USER} read access to whatever it points to.
+  # Checked here, and `setfacl -P` (physical: "skips symbolic link arguments") at the call too.
+  for p in "$@"; do
+    [ ! -L "${p}" ] || die "${p} is a symlink: root never sets an ACL through a link; find out who made it, remove it, and re-run"
+  done
+}
+
 grant_acl() {
   step "read-only ACL for ${RUN_USER} on the listed decisions directories"
   missing=""
@@ -335,14 +344,17 @@ grant_acl() {
     [ -d "${SHADOW_STATE}/${s}/decisions" ] || missing="${missing} ${s}"
   done
   [ -z "${missing}" ] || die "no decisions directory under ${SHADOW_STATE} for:${missing}. Let the shadow runner run those books once, then re-run"
-  setfacl -m "u:${RUN_USER}:--x" "${SHADOW_HOME}" "${SHADOW_STATE}"
+  no_link "${SHADOW_HOME}" "${SHADOW_STATE}"
+  setfacl -P -m "u:${RUN_USER}:--x" "${SHADOW_HOME}" "${SHADOW_STATE}"
   for s in ${SLUGS}; do
     dec="${SHADOW_STATE}/${s}/decisions"
-    setfacl -m "u:${RUN_USER}:--x" "${SHADOW_STATE}/${s}"
-    setfacl -m "u:${RUN_USER}:r-x" "${dec}"
+    no_link "${SHADOW_STATE}/${s}" "${dec}"
+    setfacl -P -m "u:${RUN_USER}:--x" "${SHADOW_STATE}/${s}"
+    setfacl -P -m "u:${RUN_USER}:r-x" "${dec}"
     # New decision files inherit r-- for quantt (they are created 0666 & the default ACL).
-    setfacl -d -m "u:${RUN_USER}:r--" "${dec}"
-    find "${dec}" -maxdepth 1 -type f -exec setfacl -m "u:${RUN_USER}:r--" {} +
+    setfacl -P -d -m "u:${RUN_USER}:r--" "${dec}"
+    # -type f is regular files only (find does not follow a link it meets), and -P again.
+    find "${dec}" -maxdepth 1 -type f -exec setfacl -P -m "u:${RUN_USER}:r--" {} +
     echo "   ${dec}"
   done
 }
@@ -371,7 +383,15 @@ verify_access() {
 
 make_state() {
   step "state directory ${STATE} (0700, ${RUN_USER})"
-  install -d -o "${RUN_USER}" -g "${RUN_USER}" -m 700 "${STATE}"
+  # ROOT NEVER FOLLOWS A LINK INTO A PATH quantt OWNS (team lead 2026-11-26, "Yes, in Sunday's
+  # release"): `install -d` follows a symlink planted at ${STATE}, or at its parent, which quantt
+  # owns, so root would re-own and re-mode whatever it points to. own_dir.py opens the path one
+  # component at a time from "/" without following a link and owns and modes it through that
+  # descriptor; a link anywhere on the path is refused, named.
+  own="${PROD}/quantt/deploy/vm/own_dir.py"
+  [ -f "${own}" ] || die "${own} is missing; it ships in the same release as this installer"
+  python3 -I -B "${own}" "${STATE}" "${RUN_USER}" "${RUN_USER}" 700 >/dev/null \
+    || die "could not make ${STATE} without following a link (see the line above)"
   if as_shadow test -r "${STATE}"; then die "${SHADOW_USER} can read ${STATE}"; fi
   if as_shadow test -x "${STATE}"; then die "${SHADOW_USER} can enter ${STATE}"; fi
   if as_shadow test -w "${STATE}"; then die "${SHADOW_USER} can write ${STATE}"; fi
@@ -671,12 +691,13 @@ has_acl() {
 
 strip_acl() {
   [ -e "$1" ] || return 0
-  if has_acl "$1" ""; then setfacl -x "u:${RUN_USER}" "$1"; fi
-  if [ -d "$1" ] && has_acl "$1" "default:"; then setfacl -d -x "u:${RUN_USER}" "$1"; fi
+  no_link "$1"
+  if has_acl "$1" ""; then setfacl -P -x "u:${RUN_USER}" "$1"; fi
+  if [ -d "$1" ] && has_acl "$1" "default:"; then setfacl -P -d -x "u:${RUN_USER}" "$1"; fi
   # With no named entry left, drop the mask and the bare default entries too, so the path
   # is back to plain mode bits.
   if ! getfacl -cpE "$1" 2>/dev/null | grep -Eq '^(default:)?(user|group):[^:]+:'; then
-    setfacl -b "$1"
+    setfacl -P -b "$1"
   fi
 }
 
