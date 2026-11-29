@@ -6284,7 +6284,7 @@ that adds it does not exist when it is written.
 - supports: §5
 - status: supersedes, for the switch, E-2026-11-25-64's "1 clean session" (narrowed: the team lead rules)
 
-### E-2026-11-29-60 · Incident: the IBKR twin's first armed session stopped after its first order, and the events book planned nothing on 2026-11-27
+### E-2026-11-27-60 · Incident: the IBKR twin's first armed session stopped after its first order, and the events book planned nothing on 2026-11-27
 - kind: incident
 - era: ALPACA
 - date: 2026-11-27
@@ -6293,7 +6293,7 @@ that adds it does not exist when it is written.
   - the twin's verify at 17:45: FAIL; 1 symbol filled, at 113.0 bp from the official close; 3 bookings; the ledger reconciled with IBKR on every symbol [S]
   - the events plan refused at every slot that day ("NetError: no usable close for <symbol>, which the plan holds"); Alpaca had that symbol's daily bar for 2026-11-25. Cause: three sleeves held it in shares summing to zero, so the plan never asked for its close, every sleeve held, and the gross cap's truncation gave a non-zero net [S]
   - the core and C4 books at Alpaca sent 13 and 1 orders as normal [S]
-- source: `quantt/broker/ibkr.py` (`place_moc` docstring) and `quantt/sleeves/ledger.py` (`held_symbols` docstring), in the commit that carries this entry; the regression tests `quantt/twin/tests/test_send.py` and `quantt/sleeves/tests/test_run.py` in the same commit
+- source: `quantt/broker/ibkr.py` @ `64482a4` (`place_moc`: the open-order look only after a warning); `quantt/sleeves/net.py` @ `64482a4` (`apply_limits`); `quantt/sleeves/ledger.py` @ `e0c6274` (`held_symbols` docstring); `quantt/twin/tests/test_send.py` @ `e0c6274`; `quantt/sleeves/tests/test_run.py` @ `e0c6274`
 - supports: §5
 - status: current
 
@@ -6303,6 +6303,6 @@ that adds it does not exist when it is written.
 - date: 2026-11-29
 - figures:
   - none (a ruling): "Fix both, then release"; "Ask IBKR, then continue", as `docs/SYSTEM.md` §5 quotes them
-- source: `docs/SYSTEM.md` §5 "Friday's two failures, fixed before the Sunday release" (in the commit that carries this entry)
+- source: `docs/SYSTEM.md` @ `e0c6274` (§5 "Team lead, 2026-11-29 — Friday's two failures, fixed before the Sunday release")
 - supports: §5
 - status: supersedes, for the release hour only, E-2026-11-26-61's "sunday 4pm"

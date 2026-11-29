@@ -1141,7 +1141,7 @@ Asked in the team lead's session, through question prompts, after release-202611
 
 ### Team lead, 2026-11-29 — Friday's two failures, fixed before the Sunday release
 
-Asked in the team lead's session, through question prompts, after the twin's first armed session on Friday 2026-11-27 ended in verify FAIL and the events book planned nothing that day (`EVIDENCE_LOG` E-2026-11-29-60, E-2026-11-29-61).
+Asked in the team lead's session, through question prompts, after the twin's first armed session on Friday 2026-11-27 ended in verify FAIL and the events book planned nothing that day (`EVIDENCE_LOG` E-2026-11-27-60, E-2026-11-29-61).
 
 | question | ruling |
 |---|---|
