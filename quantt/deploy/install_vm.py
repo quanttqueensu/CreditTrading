@@ -1527,10 +1527,116 @@ class Plan:
     state: dict          # run-time facts main() reports, e.g. timers this run left stopped
 
 
-def _mkdir_owned(path: Path, uid: int, gid: int) -> None:
-    path.mkdir(exist_ok=True)
-    os.chmod(path, 0o700)
-    os.chown(path, uid, gid)
+# -- ROOT NEVER FOLLOWS A LINK INTO A PATH quantt OWNS (team lead 2026-11-26, "Yes, in Sunday's
+# release"). The installer runs as root, and the state folders, the data folders and seed.log sit
+# inside directories quantt can write. `chown`, `chmod`, `open` and `shutil.copyfile` on such a path
+# follow a symlink planted at ANY component of it, so quantt could have root re-own or write any file
+# at the next install. Every root write below opens the path one component at a time from "/" with
+# O_NOFOLLOW (the same walk as quantt/deploy/vm/own_dir.py, the twin's helper), and owns, modes and
+# writes through the descriptors it opened: whatever is planted, root acts on what it opened or
+# refuses, naming the path.
+
+def _open_dir_nofollow(path: Path) -> int:
+    """A descriptor on directory `path`, opened one component at a time from "/" with O_NOFOLLOW."""
+    if not path.is_absolute():
+        raise InstallRefused(f"{path} is not an absolute path")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:]:
+            nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+    except OSError as e:
+        os.close(fd)
+        raise InstallRefused(f"{path}: {type(e).__name__} opening it without following a link ({e.strerror}); "
+                             f"a symlink at any part of this path is refused, never followed: find out who "
+                             f"made it, remove it, and re-run") from None
+    return fd
+
+
+def _mkdir_owned(path: Path, uid: int, gid: int, mode: int | None = 0o700, *, only_if_absent=False) -> None:
+    """Make `path` if absent (0700), then own and mode it through a descriptor, never through a link.
+    `only_if_absent`: an existing directory is left exactly as it is (the data folders, which the
+    installer has only ever made and owned when they were missing). `mode` None keeps mkdir's mode."""
+    pfd = _open_dir_nofollow(path.parent)
+    try:
+        made = True
+        try:
+            os.mkdir(path.name, 0o700 if mode is not None else 0o755, dir_fd=pfd)
+        except FileExistsError:
+            made = False
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)
+        except OSError as e:
+            raise InstallRefused(f"{path} is not a real directory ({e.strerror}): a symlink in its place is "
+                                 f"refused, never followed; find out who made it, remove it, and re-run") from None
+    finally:
+        os.close(pfd)
+    try:
+        if not made and only_if_absent:
+            return
+        os.fchown(fd, uid, gid)
+        if mode is not None:
+            os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
+def _append_owned(path: Path, text: str, uid: int, gid: int) -> None:
+    """Append `text` to file `path` through a descriptor that refuses a link at any component, and own it."""
+    pfd = _open_dir_nofollow(path.parent)
+    try:
+        try:
+            fd = os.open(path.name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=pfd)
+        except OSError as e:
+            raise InstallRefused(f"{path}: {e.strerror}; a symlink in its place is refused, never followed") from None
+    finally:
+        os.close(pfd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise InstallRefused(f"{path} is not a regular file")
+        os.write(fd, text.encode())
+        os.fchown(fd, uid, gid)
+    finally:
+        os.close(fd)
+
+
+def _seed_copy_owned(src: Path, dest: Path, digest: str, uid: int, gid: int) -> bool:
+    """Copy `src` to `dest` via a temp name created exclusively in dest's folder (opened without
+    following a link), check its bytes, own it through its descriptor, then rename into place inside
+    that same folder. False, with nothing written, if `dest` exists (it appeared since planning).
+    The whole-or-nothing rename is install_prod._copy_verified's; only the root-safety is new."""
+    pfd = _open_dir_nofollow(dest.parent)
+    tmp = dest.name + ".installing"
+    try:
+        try:
+            os.lstat(dest.name, dir_fd=pfd)
+            return False
+        except FileNotFoundError:
+            pass
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=pfd)
+        except OSError as e:
+            raise InstallRefused(f"{dest.parent / tmp}: {e.strerror}; refused (a leftover or a planted "
+                                 f"file there is never written through)") from None
+        h = hashlib.sha256()
+        try:
+            with open(src, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+                    os.write(fd, chunk)
+            os.fsync(fd)
+            os.fchown(fd, uid, gid)
+        finally:
+            os.close(fd)
+        if h.hexdigest() != digest:
+            os.unlink(tmp, dir_fd=pfd)
+            raise InstallRefused(f"copy of {src} -> {dest.parent / tmp} has sha256 {h.hexdigest()}, "
+                                 f"source had {digest}")
+        os.replace(tmp, dest.name, src_dir_fd=pfd, dst_dir_fd=pfd)
+        return True
+    finally:
+        os.close(pfd)
 
 
 # -- the units' logs (THE LOGS ARE ROOT'S, at LOG_ROOT) -------------------------------
@@ -1764,19 +1870,14 @@ def _manifest_seed_steps(vb: VmBook, data_dir: Path, seed_from, git: "Git", comm
 
         def seed(src=src, dest=dest, digest=digest, size=size):
             for d in (data_dir.parent, data_dir):
-                if not d.exists():
-                    d.mkdir()
-                    os.chown(d, uid, gid)
-            if dest.exists():
+                _mkdir_owned(d, uid, gid, mode=None, only_if_absent=True)
+            if not _seed_copy_owned(src, dest, digest, uid, gid):
                 raise InstallRefused(f"{dest} appeared since planning; not completing a "
                                      f"half-seeded pair")
-            ip._copy_verified(src, dest, digest)
-            os.chown(dest, uid, gid)
-            with open(layout.seed_log, "a") as fh:
-                fh.write(f"{now_utc:%Y-%m-%dT%H:%M:%SZ} seeded {dest} from {src} "
-                         f"sha256={digest} bytes={size} release={tag} "
-                         f"manifest_sha256={man_sha} bar_rulings_sha256={ruling}\n")
-            os.chown(layout.seed_log, uid, gid)
+            _append_owned(layout.seed_log,
+                          f"{now_utc:%Y-%m-%dT%H:%M:%SZ} seeded {dest} from {src} "
+                          f"sha256={digest} bytes={size} release={tag} "
+                          f"manifest_sha256={man_sha} bar_rulings_sha256={ruling}\n", uid, gid)
         steps.append(Step(f"copy {src} -> {dest} ({size} bytes, sha256 {digest[:12]}..., as "
                           f"{vb.seed_manifest} records; built with {C4_SEED_RULINGS}), owner "
                           f"{SERVICE_USER}; record it in {layout.seed_log}", seed))
@@ -2042,19 +2143,14 @@ def build_plan(*, tag: str, vault: str, layout: Layout, python: Path, armed: boo
 
         def seed(src=src, dest=dest, digest=digest, size=size):
             for d in (data_dir.parent, data_dir):
-                if not d.exists():
-                    d.mkdir()
-                    os.chown(d, uid, gid)
-            if dest.exists():
+                _mkdir_owned(d, uid, gid, mode=None, only_if_absent=True)
+            if not _seed_copy_owned(src, dest, digest, uid, gid):
                 print(f"  {dest} appeared since planning; left untouched")
                 return
-            ip._copy_verified(src, dest, digest)
-            os.chown(dest, uid, gid)
             # Provenance (RUNBOOK section 8): where prod's first panels came from.
-            with open(layout.seed_log, "a") as fh:
-                fh.write(f"{now_utc:%Y-%m-%dT%H:%M:%SZ} seeded {dest} from {src} "
-                         f"sha256={digest} bytes={size} release={tag}\n")
-            os.chown(layout.seed_log, uid, gid)
+            _append_owned(layout.seed_log,
+                          f"{now_utc:%Y-%m-%dT%H:%M:%SZ} seeded {dest} from {src} "
+                          f"sha256={digest} bytes={size} release={tag}\n", uid, gid)
         steps.append(Step(f"copy {src} -> {dest} ({size} bytes, sha256 {digest[:12]}...), "
                           f"owner {SERVICE_USER}; record it in {layout.seed_log}", seed))
 
