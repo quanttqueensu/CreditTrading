@@ -269,6 +269,23 @@ def test_fridays_silent_first_order_listed_at_the_gateway_no_longer_stops_the_ba
     assert send["stopped"] is None and send["sent"] == len(placed)
 
 
+
+def test_a_stopped_batch_never_says_absent_unless_the_gateway_said_so():
+    """Release check of 2ad5fa9: every unsettled order was written up as "not among the Gateway's open
+    orders", though two of the three ways to get there leave it unknown. A wrong "absent" invites a
+    re-placement that doubles the order (rule 2)."""
+    base = {"status": "PendingSubmit", "accepted": None, "found_open": False}
+    absent = run._ambiguous_stop("PDI", {**base, "requeries": 1, "messages": []})
+    failed = run._ambiguous_stop("PDI", {**base, "requeries": 1, "messages": ["open-order query failed: X"]})
+    errored = run._ambiguous_stop("PDI", {**base, "requeries": 0, "error_after_submit": True,
+                                          "messages": ["after placeOrder: IBKRError: x; the order may be live"]})
+    assert "did not list it" in absent
+    for line in (failed, errored):
+        assert "may hold the order" in line and "did not list" not in line and "not among" not in line
+    for line in (absent, failed, errored):
+        assert "nothing is resent" in line
+
+
 def test_the_state_directory_must_be_the_twins(tmp_path):
     st, w, mk, d, out = world_and_books(tmp_path)
     d.state = st["cef"]

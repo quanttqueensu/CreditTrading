@@ -762,14 +762,33 @@ def _transmit(deps, client, state, day, F, close, t, orders, sha, record, epoch_
                     refused_close.add(o.symbol)
                 print(f"  REJECTED {o.symbol} {o.side} {o.qty}: {res['status']} {res['messages']}", file=out)
             else:
-                stopped = (f"{o.symbol}: no acknowledgement within the wait (status {res['status']!r}) and "
-                           "not among the Gateway's open orders; the batch stopped and nothing is resent (rule 2)")
+                stopped = _ambiguous_stop(o.symbol, res)
                 break
         record.update(sent=len(sent), rejected=rejected, stopped=stopped)
         print(f"  sent {len(sent)} of {len(orders)}; rejected {len(rejected)}"
               + (f"; STOPPED: {stopped}" if stopped else ""), file=out)
         return _finish(deps, state, day, record, EXIT_FAIL if stopped else EXIT_SENT, scheduled=True)
 
+
+
+def _ambiguous_stop(symbol: str, res: dict) -> str:
+    """The `stopped` line for an order `place_moc` could not settle (accepted None), saying only what
+    is KNOWN (release check of 2ad5fa9). Three cases give None: the Gateway did not list the order at
+    the deadline; the open-order look itself failed; an IBKR error came after placeOrder. Only the
+    first is "not among the open orders"; in the other two IBKR may hold the order. Whoever triages a
+    stopped batch reads this line, and re-placing on a wrong "absent" would double the order (rule 2),
+    so the line never says absent unless the Gateway's own answer said so."""
+    msgs = [str(m) for m in (res.get("messages") or [])]
+    if res.get("error_after_submit"):
+        known = "an IBKR error came after placeOrder, so IBKR may hold the order"
+    elif any("open-order query failed" in m for m in msgs):
+        known = "the Gateway's open orders could not be read, so IBKR may hold the order"
+    elif res.get("requeries"):
+        known = "the Gateway did not list it among its open orders at the deadline"
+    else:
+        known = "whether IBKR holds it is unknown"
+    return (f"{symbol}: no acknowledgement within the wait (status {res.get('status')!r}); {known}; the batch "
+            "stopped and nothing is resent (rule 2); check IBKR's open orders and executions before any new order")
 
 # ------------------------------------------------------------- the read-only tools
 

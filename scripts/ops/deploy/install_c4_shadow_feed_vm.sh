@@ -226,16 +226,17 @@ write_unit() {
 
 make_feed_dir() {
   step "feed directory ${FEED} (${RUN_USER}:${READER} 2750)"
+  # Root never follows a link into a path the trading user owns (team lead 2026-11-26, "Yes, in
+  # Sunday's release"; release check of 2ad5fa9). FEED_ROOT is root's, so only root can make
+  # FEED; a link at either is refused. The files INSIDE FEED are quantt's: root does not touch
+  # them. The exporter writes each one 0640 through fchmod (scripts/ops/c4_shadow_feed.py), and
+  # the setgid directory gives it the reader's group.
+  for d in "${FEED_ROOT}" "${FEED}"; do
+    if [ -L "${d}" ]; then die "${d} is a symbolic link; refusing to install through it"; fi
+  done
   act install -d -m 0755 -o root -g root "${FEED_ROOT}"
   act install -d -m 2750 -o "${RUN_USER}" -g "${READER}" "${FEED}"
   act chmod 2750 "${FEED}"
-  if [ -d "${FEED}" ]; then
-    for f in "${FEED}"/*.json; do
-      [ -f "${f}" ] || continue
-      act chgrp "${READER}" "${f}"
-      act chmod 0640 "${f}"
-    done
-  fi
 }
 
 verify_access() {

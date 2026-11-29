@@ -454,7 +454,14 @@ def render(page: dict) -> str:
             out.append("- Last session send: none recorded")
         if lv:
             out.append(f"- Last verify: {lv.get('session_date')} {'PASS' if lv.get('ok') else 'FAIL'}: {lv.get('reason')}")
+        # `quantt.twin.status.update` stamps every section with "at", the tally included; it is not a book
+        # (release check of 2ad5fa9: the VM's first tally, 2026-11-27).
         for b, x in t["tally"].items():
+            if b == "at":
+                continue
+            if not isinstance(x, dict):
+                out.append(f"- {b}: UNMEASURED (the tally entry is {type(x).__name__}, not a record)")
+                continue
             out.append(f"- {b}: {x.get('sessions')} session(s), both traded {x.get('both_traded')}; filled in full twin "
                        f"{x.get('twin_full')}/{x.get('twin_orders')}, Alpaca {x.get('alpaca_full')}/{x.get('alpaca_orders')}; "
                        f"fill vs close twin {x.get('twin_bp')}bp, Alpaca {x.get('alpaca_bp')}bp; reconciled "

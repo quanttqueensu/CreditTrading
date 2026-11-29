@@ -2725,6 +2725,15 @@ def run_session(book: Book, spec: dict, deps: Deps, *, preview: bool = False,
             # THE FIRST-SESSION GATE, armed: its own gate (a MISSED day in verify, not a
             # human's choice). Shown at a late-market DECIDE too: it judges the account.
             refusals.append(gt.Refusal("first_session", first_refusal))
+        if not late and not at_ibkr:
+            # THE REVERT BARRIER on the `cls` path too (release check of 2ad5fa9): this path
+            # transmits from here, so it must refuse as the late-market send does (`_send_late`,
+            # switch.revert_barrier) while the book's own record shows it trading at IBKR. The
+            # late-market DECIDE is left alone (its send refuses), and a switched book's gates are
+            # `_at_ibkr_gates`. No file for every book that never switched: nothing changes.
+            barrier = sw.revert_barrier(state, session_date)
+            if barrier is not None:
+                refusals.append(gt.Refusal("broker", barrier))
         record["refusals"] = [{"gate": r.gate, "detail": r.detail} for r in refusals]
 
         plan = {"book": book.name, "spec_id": p["spec_id"], "session_date": session_date,

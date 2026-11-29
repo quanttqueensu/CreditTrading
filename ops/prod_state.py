@@ -1276,7 +1276,14 @@ def twin_lines(tw: dict) -> list:
         v = s["last_verify"]
         lines.append(("  last verify", f"{v.get('session_date')} {'PASS' if v.get('ok') else 'FAIL'} "
                       f"{v.get('reason', '')[:160]}"))
+    # `quantt.twin.status.update` stamps every section with "at", the tally included; it is not a book
+    # (release check of 2ad5fa9: the VM's first tally, 2026-11-27, crashed orient here).
     for b, t in (s.get("tally") or {}).items():
+        if b == "at":
+            continue
+        if not isinstance(t, dict):
+            lines.append((f"  side-by-side {b}", f"UNMEASURED — the tally entry is {type(t).__name__}, not a record"))
+            continue
         lines.append((f"  side-by-side {b}", f"{t.get('sessions')} session(s), both traded {t.get('both_traded')}; "
                       f"full twin {t.get('twin_full')}/{t.get('twin_orders')} vs Alpaca {t.get('alpaca_full')}/"
                       f"{t.get('alpaca_orders')}; bp twin {t.get('twin_bp')} vs Alpaca {t.get('alpaca_bp')}; "

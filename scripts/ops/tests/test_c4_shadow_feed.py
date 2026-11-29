@@ -258,3 +258,15 @@ def test_the_installer_has_a_dry_run_and_writes_only_its_two_units():
     assert subprocess.run(["sh", "-n", str(INSTALLER)]).returncode == 0
     un = body.split("do_uninstall() {", 1)[1].split("\n}\n", 1)[0]
     assert 'if [ "${DRY}" -eq 1 ]; then\n    step "dry run: nothing was removed"' in un   # no "units removed" in a dry run
+
+
+def test_the_installer_never_touches_the_files_in_the_feed_as_root_and_refuses_a_link():
+    """Release check of 2ad5fa9: make_feed_dir ran chgrp/chmod as root over ${FEED}/*.json, files
+    in a directory quantt owns, and both follow a planted link ([ -f ] is true for one): root
+    writing through a quantt-owned path, which this release's installer fix forbids."""
+    from pathlib import Path
+    body = (Path(__file__).resolve().parents[1] / "deploy" / "install_c4_shadow_feed_vm.sh").read_text()
+    fn = body[body.index("make_feed_dir() {"):]
+    fn = fn[:fn.index("\n}\n")]
+    assert '"${FEED}"/' not in fn and "chgrp" not in fn and "for f in" not in fn
+    assert '[ -L "${d}" ]' in fn and 'for d in "${FEED_ROOT}" "${FEED}"' in fn

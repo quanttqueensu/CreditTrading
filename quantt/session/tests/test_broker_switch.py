@@ -556,6 +556,24 @@ def test_an_alpaca_send_refuses_while_the_books_own_record_shows_it_at_ibkr(tmp_
     assert results["no_record"][0] == rn.EXIT_SENT and results["no_record"][1]
 
 
+
+def test_a_cls_send_refuses_while_the_books_own_record_shows_it_at_ibkr(tmp_path):
+    """Release check of 2ad5fa9: the barrier guarded the late-market send only; the `cls` path,
+    which transmits from run_session itself, sent beside the twin. Without the segment the same
+    cls session sends, so the barrier is what stops it."""
+    results = {}
+    for case in ("open_segment", "no_record"):
+        c, deps, state, _, out = make(tmp_path / case)
+        assert deps.broker is None and (deps.execution or {}).get("mode", "cls") == "cls"
+        (state / "AUTO_ARMED").touch()
+        if case == "open_segment":
+            _open_ledger_segment(state)
+        results[case] = (rn.run_session(BOOK, SPEC, deps), c.submits(), text(out))
+    assert results["no_record"][0] == rn.EXIT_SENT and results["no_record"][1]
+    code, subs, out = results["open_segment"]
+    assert code == rn.EXIT_REFUSED and subs == [] and "trades at IBKR since" in out
+
+
 def test_default_deps_never_resolves_the_twin_dir(monkeypatch, tmp_path):
     """MINOR 5: the real `default_deps`, the key set, no QUANTT_TWIN_STATE_DIR: it builds the deps
     and leaves the twin's directory to run_session, which resolves it only from `from` on.
