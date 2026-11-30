@@ -6339,3 +6339,14 @@ that adds it does not exist when it is written.
 - source: `docs/SYSTEM.md` @ `eb26eab` (§5, the 2026-11-29 block that this commit extends)
 - supports: §5
 - status: current
+
+### E-2026-11-29-65 · Release: release-20261129-2 installed on the VM; the Gateway restarts on any exit and the C4 shadow feed writes; every book still armed
+- kind: release
+- era: ALPACA
+- date: 2026-11-29
+- figures:
+  - release-20261129-2 = afc68fb, merged through PR #133 after a release check GO; the order path is byte-identical to release-20261129-1 [S]
+  - core and C4 re-installed with --armed on the team lead's go ("Yes, keep all armed"); the twin re-installed and its send restored to DRY_RUN=0; quantt-ibgw.service reads Restart=always; the C4 feed's first run wrote 4 files readable by the shadow user and not writable by it; 0 failed units [S]
+- source: `quantt/deploy/install_twin_vm.sh` @ `afc68fb`; `scripts/ops/deploy/install_c4_shadow_feed_vm.sh` @ `afc68fb`
+- supports: §5
+- status: current
