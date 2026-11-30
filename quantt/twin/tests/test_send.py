@@ -271,7 +271,7 @@ def test_fridays_silent_first_order_listed_at_the_gateway_no_longer_stops_the_ba
 
 
 
-def test_a_first_order_listed_only_at_the_second_look_does_not_stop_the_batch(tmp_path):
+def test_a_first_order_listed_only_at_a_later_look_does_not_stop_the_batch(tmp_path):
     """Team lead 2026-11-29, "Second look at 30 s": Friday's shape with an order the Gateway lists
     late. The batch goes on, and every order is placed exactly once."""
     st, w, mk, d, out = world_and_books(tmp_path)

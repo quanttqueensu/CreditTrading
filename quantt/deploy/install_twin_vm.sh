@@ -483,8 +483,8 @@ UNIT
 # limit is TimeoutStartSec (systemd.service(5): RuntimeMaxSec has no effect on a oneshot); at it systemd
 # kills the job, which drops the socket and the flock with it.
 #   send     1080 s (quantt/twin/config.py SEND_RUN_LIMIT_S, pinned by a test): from the first slot,
-#            12:30 (15:30), the kill lands at 12:48 (15:48), a minute after the batch's own placement
-#            deadline (12:47 / 15:47) and before the freeze. A KILLED SEND CAN NEVER LEAD TO A SECOND SET:
+#            12:30 (15:30), the kill lands at 12:48 (15:48), 90 s after the batch's own placement
+#            deadline (12:46:30 / 15:46:30) and before the freeze. A KILLED SEND CAN NEVER LEAD TO A SECOND SET:
 #            while the first run is still going the backup's timer starts nothing (merged into the running
 #            start job; systemd.timer(5)); a backup that does start refuses on STARTED, written exclusively
 #            before the first order and never removed (rule 2), or on the order log's fsynced intent lines

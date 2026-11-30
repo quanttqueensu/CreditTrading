@@ -79,7 +79,7 @@ def test_a_hung_read_at_the_send_writes_a_record_and_sends_nothing(tmp_path):
 
 def test_on_a_13_00_close_the_batch_places_until_12_46_30_and_the_backup_refuses(tmp_path):
     """The placement deadline is the session's own (final check, 2026-11-25): a slow batch that began at
-    12:30:05 keeps placing past 12:37 (start + 420 s, the limit it replaces) and stops at 12:47."""
+    12:30:05 keeps placing past 12:37 (start + 420 s, the limit it replaces) and stops at 12:46:30."""
     st, w, mk, d, out = world_and_books(tmp_path)
     armed(st)
     day = st["twin"] / "2026-11-27"

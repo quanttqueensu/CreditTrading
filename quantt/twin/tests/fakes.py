@@ -86,6 +86,10 @@ class World:
         self.silent = set()             # symbols whose order is never acknowledged
         self.silent_open = set()        # never acknowledged, yet listed among the Gateway's open orders
         self.listed_from_look = {}      # {symbol: n}: unanswered, and listed only from the n-th open-order look
+        self.refused_after_listing = {} # {symbol: n}: listed at once, PendingSubmit for n status reads, then Inactive
+        self.listed_after_s = {}        # {symbol: s}: unanswered, listed only once `clock()` is s past placement
+        self.clock = None               # the test's monotonic clock, for listed_after_s
+        self._timed = []                # (trade, placed at) for listed_after_s
         self._looks = 0                 # reqAllOpenOrders calls so far (listed_from_look counts them)
         self._late = []                 # (trade, looks before it was placed): not yet listed
                                         # (2026-11-27's first order: PendingSubmit, permId 0, filled at the close)
@@ -209,6 +213,10 @@ def stub_module(world: World):
             if world.requery_error is not None:
                 raise world.requery_error
             world._looks += 1
+            for t, at in list(world._timed):
+                if world.clock() - at >= world.listed_after_s[t.contract.symbol]:
+                    world.open.append(t)
+                    world._timed.remove((t, at))
             for t, at in list(world._late):              # looks counted from the order's own placement
                 if world._looks - at >= world.listed_from_look[t.contract.symbol]:
                     world.open.append(t)
@@ -269,6 +277,16 @@ def stub_module(world: World):
                 return _Trade(con, order, "Inactive")
             if con.symbol in world.silent:
                 return _Trade(con, order, "PendingSubmit")
+            if con.symbol in world.refused_after_listing:
+                t = _Trade(con, order, "PendingSubmit")
+                t.orderStatus = _Later("PendingSubmit", "Inactive", after=world.refused_after_listing[con.symbol])
+                world.open.append(t)
+                return t
+            if con.symbol in world.listed_after_s:
+                order.permId = 0
+                t = _Trade(con, order, "PendingSubmit")
+                world._timed.append((t, world.clock()))
+                return t
             if con.symbol in world.listed_from_look:
                 order.permId = 0
                 t = _Trade(con, order, "PendingSubmit")

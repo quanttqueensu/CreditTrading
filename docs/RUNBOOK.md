@@ -1886,8 +1886,8 @@ asked for 2FA**: if it did, IBC cannot log in unattended and the stored login do
   directories, so hand runs (`run_twin.sh`) must be in the mode the installed units are in;
   `run_twin.sh` reads the installed send unit and refuses the other mode. Every hand run is bounded
   (`timeout`: 10 minutes, the feed 100), as every unit is (`TimeoutStartSec`: send 1080 s, so the
-  first slot's run is killed at 12:48 on a 13:00 close, a minute after the batch stops placing at
-  12:47; verify and probe 600 s). A killed send never leads to a second set: STARTED, written
+  first slot's run is killed at 12:48 on a 13:00 close, 90 s after the batch stops placing at
+  12:46:30; verify and probe 600 s). A killed send never leads to a second set: STARTED, written
   before the first order, refuses the backup, and a backup timer that fires while the first run is
   still going starts nothing.
 

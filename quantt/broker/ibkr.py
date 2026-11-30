@@ -54,12 +54,13 @@ WHAT IT WILL NOT DO
     for a read client, but it is not a lock at the Gateway: the Gateway's own Read-Only API setting
     is off (the send must place; quantt/deploy/ibc_config.py), and ib_async's `placeOrder` has no
     read-only check of its own [S: October §2.4].
-  * Retry a placement. One `placeOrder` per call. An order the Gateway has not acknowledged within
-    `ACK_WAIT_S` is looked for among the Gateway's open orders (`reqAllOpenOrders`), and if not
-    listed then, once more at `SECOND_LOOK_S`. Found at either look, it is live: `accepted=True`,
-    and the runner sends the rest (team lead 2026-11-29, below). Not found at the last look, it is
-    `accepted=None` (ambiguous) and the runner stops the batch. Either way it is never placed again
-    (CLAUDE.md order-path rule 2: the broker does not dedupe).
+  * Retry a placement. One `placeOrder` per call. An order without a definite status is looked for
+    among the Gateway's open orders (`reqAllOpenOrders`) from `LOOK_FROM_S` every `LOOK_EVERY_S`
+    until `ACK_WAIT_S`, and if not listed by then, once more at `SECOND_LOOK_S`. Once listed, its
+    status is watched until the caller's `watch_s` (a refusal then is a refusal), and then it is live:
+    `accepted=True`, and the runner sends the rest (team lead 2026-11-29 and 2026-11-30, below). Not
+    listed at the last look, it is `accepted=None` (ambiguous) and the runner stops the batch. Either
+    way it is never placed again (CLAUDE.md order-path rule 2: the broker does not dedupe).
 
     WHY THE DEADLINE LOOK (incident 2026-11-27, the twin's first armed session). The first of 31
     MOC orders, a new short, stayed `PendingSubmit` with permId 0 and no message or warning for
@@ -69,6 +70,15 @@ WHAT IT WILL NOT DO
     continue": at the deadline, ask the Gateway's open orders; there, it counts as live and the
     batch goes on; absent, stop as before. Later the same day, "Second look at 30 s": not listed at
     ACK_WAIT_S, it is asked about once more at SECOND_LOOK_S before the batch stops.
+
+    WHY THE LOOKS EVERY SECOND AND THE WATCH (2026-11-30). Two rehearsals on IBKR paper, on the team
+    lead's go: an MOC order keeps PendingSubmit until the close (ib_async sets that status itself at
+    placeOrder; IBKR's openOrder fills `trade.order.permId` but never the status), and the Gateway lists
+    it at the first look, 1.0 s. One look at 10 s an order fitted about 98 of that day's 223 orders
+    before place_by. The team lead ruled "Rush a fix for today": looks once a second from 1 s, and,
+    from the release check of 256e4b0, the status watched after the listing for a refusal: ACK_WAIT_S
+    for the closing leg of a change of side and for an opening short, REFUSAL_WATCH_S for the rest
+    (quantt/twin/run.py `watch_for`).
 
 THE LIBRARY. `ib_async` only, imported inside `connect` (CLAUDE.md landmine 10: bare `ib_insync`
 hangs forever on Python 3.12+). Tests pass a stub module as `ib_module`, so nothing imports the
@@ -138,10 +148,20 @@ FX_BAR_DURATION = "3 D"      # the USD rate bar's request (fx_daily_bar): the ne
 # would read as an unresponsive Gateway (release check of 6376a3a).
 FX_BAR_TIMEOUT_S = 15.0
 LOCK_POLL_S = 0.5            # how often a waiting client re-tries the session lock (no socket meanwhile)
-# How long `place_moc` waits for the Gateway to say what it did with an order. Measured on nothing
-# yet: the IBKR-era record kept no acknowledgement times. The read-only week and the first armed
-# sends measure it (`ack_s` in the runner's order log).
+# The deadline of the frequent looks, and the longest status watch after a listing. `ack_s` in the
+# runner's order log is the time to the listing plus the watch (measured 2026-11-30: listed at 1.0 s).
 ACK_WAIT_S = 10.0
+# The frequent looks before ACK_WAIT_S (2026-11-30): an MOC order on IBKR paper keeps PendingSubmit until
+# the close, so the open-order look is the acknowledgement; asked once a second from 1 s, a listed order
+# costs about a second instead of ten. Each look is one reqAllOpenOrders, bounded by REQUEST_TIMEOUT_S.
+LOOK_FROM_S = 1.0
+LOOK_EVERY_S = 1.0
+# After an order is listed, its status is still watched for a refusal until the caller's `watch_s` (release
+# check of 256e4b0: stopping at the listing let a refusal seconds later read as live). The twin passes
+# ACK_WAIT_S for the closing leg of a change of side and for an opening short, and this for the rest.
+# Measured 2026-11-30 (one BUY 1 PCN MOC on IBKR paper): listed at the first look, 1.0 s; permId at
+# 1.21 s; PendingSubmit for the whole 15 s. How soon IBKR sends a refusal is not measured [U].
+REFUSAL_WATCH_S = 3.0
 # The LAST open-order look for an order that is still unanswered (team lead 2026-11-29, "Second look at
 # 30 s"). Nobody has measured how soon the Gateway lists a PendingSubmit order [U]: on 2026-11-27 it
 # listed one ten minutes later, and whether a 10 s look finds it is unknown. Each unanswered order
@@ -857,18 +877,23 @@ class IBKRClient:
 
     # -------------------------------------------------------------- writes
 
-    def place_moc(self, symbol: str, qty: int, side: str, order_ref: str, on_submitted=None) -> dict:
+    def place_moc(self, symbol: str, qty: int, side: str, order_ref: str, on_submitted=None,
+                  watch_s: float = ACK_WAIT_S) -> dict:
         """Place ONE market-on-close order and wait for the Gateway to say what it did.
 
         Returns {"symbol", "side", "qty", "order_ref", "client_id", "order_id", "perm_id",
         "status", "accepted" (True | False | None), "messages", "ack_s"}. `accepted` is True for
-        PreSubmitted/Submitted/Filled, or for an order found among the Gateway's open orders when the
-        wait runs out (2026-11-27; team lead 2026-11-29); False for Cancelled/ApiCancelled/
-        Inactive (a rejection: the runner skips the symbol and sends the rest, team lead 2026-09-28);
-        and None when nothing arrived and the Gateway did not list the order at ACK_WAIT_S or at
-        SECOND_LOOK_S (ambiguous: the runner stops the batch and never resends)."""
+        PreSubmitted/Submitted/Filled, or for an order the Gateway lists among its open orders and that
+        no refusal follows within `watch_s` (2026-11-27; team lead 2026-11-29 and 2026-11-30); False for
+        Cancelled/ApiCancelled/Inactive, including one seen during the watch after a listing (a
+        rejection: the runner skips the symbol and sends the rest, team lead 2026-09-28); and None when
+        nothing arrived and the Gateway did not list the order by ACK_WAIT_S or at SECOND_LOOK_S
+        (ambiguous: the runner stops the batch and never resends). `watch_s` (0 to ACK_WAIT_S) defaults
+        to the full ACK_WAIT_S."""
         if self.mode != "trade":
             raise ReadOnlyClient("this client is read-only; it cannot place an order")
+        if isinstance(watch_s, bool) or not isinstance(watch_s, (int, float)) or not 0 <= watch_s <= ACK_WAIT_S:
+            raise ValueError(f"watch_s {watch_s!r} must be a number of seconds from 0 to ACK_WAIT_S")
         if side not in ("buy", "sell"):
             raise ValueError(f"side {side!r} must be buy|sell")
         if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
@@ -901,17 +926,30 @@ class IBKRClient:
             on_submitted(dict(ids))
         status, found, requeries, notes = self._status_of(trade), None, 0, []
         asked_at_deadline = asked_second = False
+        next_look, listed_at = LOOK_FROM_S, None
         try:
             # Wait for a definite status. A warning (ValidationError) is not one: the order may be live, so
-            # ask the Gateway's open orders at once (IB_WARNING_CODES). At ACK_WAIT_S ask once more, with or
-            # without a warning: a silent order may be resting at the Gateway (2026-11-27). Not listed then,
-            # keep waiting, and ask a last time at SECOND_LOOK_S (team lead 2026-11-29, "Second look at 30 s").
+            # ask the Gateway's open orders at once (IB_WARNING_CODES). Without one, ask from LOOK_FROM_S every
+            # LOOK_EVERY_S until ACK_WAIT_S: IBKR paper never gives an MOC order a definite status before the
+            # close (the rehearsal of 2026-11-30: a buy and a short both stayed PendingSubmit, and both were
+            # listed among the Gateway's open orders by the look at 10 s), so waiting the whole 10 s for each
+            # order fits only about 98 of a 223-order batch before place_by. Not listed by ACK_WAIT_S, keep
+            # waiting and ask a last time at SECOND_LOOK_S (team lead 2026-11-29, "Second look at 30 s").
             while status not in ACCEPTED_STATUSES | REJECTED_STATUSES:
                 warned = status == VALIDATION_ERROR or bool(self._warnings_of(trade))
                 elapsed = self._monotonic() - t0
+                if listed_at is not None:
+                    # Listed: no more looks. Its status is watched for a refusal until `watch_s` (release
+                    # check of 256e4b0), then it counts as live; a refusal in that time is a refusal.
+                    if elapsed >= watch_s:
+                        break
+                    self._wait(ACK_POLL_S)
+                    status = self._status_of(trade)
+                    continue
                 timed_out, final = elapsed >= ACK_WAIT_S, elapsed >= SECOND_LOOK_S
                 in_time = elapsed <= SECOND_LOOK_S + LOOK_SLACK_S       # a look may still start (ACK_BUDGET_S)
-                if in_time and ((warned and requeries == 0) or (timed_out and not asked_at_deadline)
+                early = not timed_out and elapsed >= next_look         # the frequent looks before ACK_WAIT_S
+                if in_time and ((warned and requeries == 0) or early or (timed_out and not asked_at_deadline)
                                 or (final and not asked_second)):
                     asked_at_deadline = asked_at_deadline or timed_out
                     asked_second = asked_second or final
@@ -920,12 +958,16 @@ class IBKRClient:
                     if note:
                         notes.append(note)
                     status = self._status_of(trade)      # a re-query refreshes ib_async's own status
-                    if found is not None and timed_out and not warned \
+                    if found is not None and not warned \
                             and status not in ACCEPTED_STATUSES | REJECTED_STATUSES:
-                        notes.append(f"no reply within {elapsed:.0f} s (status {status!r}); found among the "
-                                     "Gateway's open orders, so counted live (team lead 2026-11-29)")
-                    if found is not None or status in ACCEPTED_STATUSES | REJECTED_STATUSES:
+                        notes.append(f"no definite status after {elapsed:.1f} s (status {status!r}); found among "
+                                     "the Gateway's open orders, so counted live (team lead 2026-11-29)")
+                    if status in ACCEPTED_STATUSES | REJECTED_STATUSES:
                         break
+                    if found is not None:
+                        listed_at = elapsed                  # watch its status from here to `watch_s`
+                        continue
+                    next_look = (self._monotonic() - t0) + LOOK_EVERY_S
                     continue                                 # re-read the clock: the look itself took time
                 if final:
                     break

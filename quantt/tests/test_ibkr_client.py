@@ -172,7 +172,7 @@ def test_a_silent_order_the_gateway_lists_as_open_is_live_and_one_it_does_not_is
     assert r["requeries"] == 1 and r["perm_id"] == 0
     assert any("found among the Gateway's open orders" in m for m in r["messages"])
     r = c.place_moc("MHD", 1, "buy", "b")                      # silent and NOT at the Gateway
-    assert r["accepted"] is None and r["found_open"] is False and r["requeries"] == 2   # 10 s and 30 s
+    assert r["accepted"] is None and r["found_open"] is False and r["requeries"] >= 2   # every look, to 30 s
     assert [s for _, s, _ in w.placed] == ["PDI", "MHD"]       # one placeOrder each, never a retry
 
 
@@ -194,24 +194,42 @@ def test_a_failed_deadline_look_stays_ambiguous():
 
 
 
-def test_an_order_the_gateway_lists_only_at_the_second_look_is_live():
-    """Team lead 2026-11-29, "Second look at 30 s": nobody has measured how soon the Gateway lists an
-    unanswered order. Not listed at ACK_WAIT_S, it is asked about once more at SECOND_LOOK_S, and
-    listed then it is live. One placeOrder, never a retry (rule 2)."""
+def test_an_order_the_gateway_lists_only_at_a_later_look_is_live():
+    """Team lead 2026-11-29 ("Ask IBKR, then continue"; "Second look at 30 s"), and the frequent looks of
+    2026-11-30: an order not listed at the first look is asked about again, and listed then it is live.
+    One placeOrder, never a retry (rule 2)."""
     w = F.World()
-    w.listed_from_look = {"PDI": 2}                            # absent at the 10 s look, there at the 30 s one
+    w.listed_from_look = {"PDI": 3}
     t = [0.0]
 
     def mono():
-        t[0] += 1.0
+        t[0] += 0.05
         return t[0]
     c = I.IBKRClient(cfg(), mode="trade", ib_module=F.stub_module(w), sleep=lambda s: None, monotonic=mono)
     c.connect()
     c.qualify(["PDI"])
     r = c.place_moc("PDI", 7, "sell", "twin-20261130-PDI-1")
-    assert r["accepted"] is True and r["found_open"] is True and r["requeries"] == 2
-    assert r["ack_s"] >= I.SECOND_LOOK_S and I.SECOND_LOOK_S == 30.0 and I.ACK_WAIT_S == 10.0
+    assert r["accepted"] is True and r["found_open"] is True and r["requeries"] == 3
     assert [s for _, s, _ in w.placed] == ["PDI"]
+
+
+def test_an_order_the_gateway_lists_at_once_costs_about_a_second_not_ten():
+    """The rehearsal of 2026-11-30 (a buy and a short on IBKR paper): an MOC order keeps PendingSubmit
+    until the close, and the Gateway lists it among its open orders. Waiting ACK_WAIT_S for each order
+    would fit about 98 of that day's 223 before place_by; the first look comes at LOOK_FROM_S."""
+    w = F.World()
+    w.silent_open = {"PDI"}                                    # PendingSubmit, listed at once (the rehearsal)
+    t = [0.0]
+
+    def mono():
+        t[0] += 0.05
+        return t[0]
+    c = I.IBKRClient(cfg(), mode="trade", ib_module=F.stub_module(w), sleep=lambda s: None, monotonic=mono)
+    c.connect()
+    c.qualify(["PDI"])
+    r = c.place_moc("PDI", 7, "buy", "twin-20261130-PDI-1", watch_s=I.REFUSAL_WATCH_S)
+    assert r["accepted"] is True and r["status"] == "PendingSubmit" and r["requeries"] == 1
+    assert I.REFUSAL_WATCH_S <= r["ack_s"] < I.REFUSAL_WATCH_S + 1.0 < I.ACK_WAIT_S   # listed ~1 s, then the watch
 
 
 
@@ -246,6 +264,59 @@ def test_slow_looks_never_outlast_the_budget_and_a_late_look_is_skipped(warn):
     assert r["ack_s"] <= I.ACK_BUDGET_S
     assert all(at <= I.SECOND_LOOK_S + I.LOOK_SLACK_S for at in looks), looks
     assert [s for _, s, _ in w.placed] == ["PDI"]
+
+
+
+def _clocked(w, step=0.05):
+    t = [0.0]
+
+    def mono():
+        t[0] += step
+        return t[0]
+    w.clock = lambda: t[0]
+    c = I.IBKRClient(cfg(), mode="trade", ib_module=F.stub_module(w), sleep=lambda s: None, monotonic=mono)
+    return c.connect()
+
+
+def test_a_refusal_after_the_listing_is_a_refusal():
+    """Release check of 256e4b0: once the Gateway listed an order the wait stopped, so an IBKR refusal a
+    few seconds later read as live. The status is now watched until `watch_s`."""
+    w = F.World()
+    w.refused_after_listing = {"PDI": 40}                     # listed at once; Inactive about 2 s later
+    c = _clocked(w)
+    c.qualify(["PDI"])
+    r = c.place_moc("PDI", 7, "sell", "twin-20261130-PDI-1", watch_s=I.ACK_WAIT_S)
+    assert r["accepted"] is False and r["status"] == "Inactive" and r["found_open"] is True
+    assert [s for _, s, _ in w.placed] == ["PDI"]
+
+
+def test_an_order_listed_only_after_the_deadline_is_caught_by_the_30_s_look():
+    """Team lead 2026-11-29, "Second look at 30 s": not listed by ACK_WAIT_S, the order is asked about at
+    SECOND_LOOK_S, and listed then it is live (the release check of 256e4b0 found no test of it)."""
+    w = F.World()
+    w.listed_after_s = {"PDI": 20.0}
+    c = _clocked(w)
+    c.qualify(["PDI"])
+    r = c.place_moc("PDI", 7, "buy", "twin-20261130-PDI-1", watch_s=I.REFUSAL_WATCH_S)
+    assert r["accepted"] is True and r["found_open"] is True and r["ack_s"] >= I.SECOND_LOOK_S
+    assert r["requeries"] <= 12
+
+
+def test_an_order_never_listed_gets_a_bounded_number_of_looks():
+    w = F.World()
+    w.silent = {"PDI"}
+    c = _clocked(w)
+    c.qualify(["PDI"])
+    r = c.place_moc("PDI", 7, "buy", "x", watch_s=I.REFUSAL_WATCH_S)
+    assert r["accepted"] is None and 2 <= r["requeries"] <= 12 and r["ack_s"] <= I.ACK_BUDGET_S
+
+
+@pytest.mark.parametrize("bad", [-1, I.ACK_WAIT_S + 1, True, "3"])
+def test_the_watch_is_a_number_of_seconds_up_to_the_deadline(bad):
+    c = _clocked(F.World())
+    c.qualify(["PDI"])
+    with pytest.raises(ValueError):
+        c.place_moc("PDI", 1, "buy", "x", watch_s=bad)
 
 
 # -- reads ----------------------------------------------------------------------

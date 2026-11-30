@@ -6381,3 +6381,41 @@ that adds it does not exist when it is written.
 - source: `src/deploy/sleeves/cef_discount.py` @ `afc68fb` (the weight targets' reason line); `quantt/session/decide.py` @ `afc68fb` (`plan_sha`)
 - supports: §5
 - status: current
+
+### E-2026-11-30-60 · Release: release-20261129-3 installed for the twin and the site on Monday morning; the shared Alpaca clone stays at release-20261129-2
+- kind: release
+- era: ALPACA
+- date: 2026-11-30
+- figures:
+  - release-20261129-3 = bf9bb7e, merged through PR #134 after a release check GO (the check of 2d358c8 was NO-GO on the twin's placement bound and is fixed in bf9bb7e) [S]
+  - the twin re-installed from its own clone at 09:27 New York and its send restored to DRY_RUN=0 with AUTO_ARMED present; the live code reads SEND_PLACE_MARGIN_S 90, ACK_BUDGET_S 61, SECOND_LOOK_S 30; the Gateway logged in [S]
+  - the site's clone moved from release-20261124-20 and rebuilt: the latest-session capital sums to the AUM and each book's P&L is its record's 27 Nov row; the Event Book's positions are dated 25 Nov [S]
+  - the shared Alpaca clone (core, C4, events) was left at release-20261129-2 on a trading morning: its only change in this release is C4's reason text [S]
+- source: `quantt/twin/config.py` @ `bf9bb7e`; `quantt/broker/ibkr.py` @ `bf9bb7e`; `dashboard/build.py` @ `bf9bb7e`
+- supports: §5
+- status: current
+
+### E-2026-11-30-61 · Result: on IBKR paper an MOC order stays PendingSubmit until the close and is listed among the Gateway's open orders, so waiting 10 s per order fits only part of a day's batch; the twin now asks once a second
+- kind: result
+- era: ALPACA
+- date: 2026-11-30
+- figures:
+  - the team lead's rulings, by question prompt: of four reliability steps, "Watch today's 15:30 send" and "Ack rehearsal order"; then, shown the exact list, "Yes, send these two" [S]
+  - the rehearsal at 10:07 New York, on the twin's IBKR paper account, client 77, through the production `place_moc`: a 1-share MOC buy and a 1-share MOC short, both PendingSubmit for the whole 10 s with no warning, both listed among the Gateway's open orders with a permanent id at the 10 s look and counted live; both cancelled (error 202, order canceled) and 0 open orders left [V]
+  - the twin's dry run for 2026-11-30: 223 MOC orders; at about 10 s an order, about 98 fit before the 15:46:30 place-by [V]
+  - the fix: from 1 s the client asks the Gateway's open orders once a second until 10 s, then a last time at 30 s; the 61 s bound and never a resend are unchanged [S]
+- source: `quantt/broker/ibkr.py` @ `bf9bb7e` (`place_moc`, ACK_WAIT_S); `quantt/twin/config.py` @ `bf9bb7e` (SEND_PLACE_MARGIN_S)
+- supports: §5
+- status: current
+
+### E-2026-11-30-62 · Result and ruling: IBKR paper lists an MOC order at the first look, 1.0 s; the twin asks once a second and then watches the listed order for a refusal
+- kind: result
+- era: ALPACA
+- date: 2026-11-30
+- figures:
+  - the team lead's rulings, by question prompt: "Rush a fix for today" (after the release check of 256e4b0 was NO-GO on a refusal arriving after the listing) and "Yes, send the 1 test order" [S]
+  - one BUY 1 PCN MOC on IBKR paper at 11:23 New York (client 77), timed every 0.2 s: listed among the Gateway's open orders at the first look, 1.0 s; permanent id at 1.21 s; PendingSubmit for the whole 15 s, no message; cancelled (error 202), 0 open orders after [V]
+  - the design shipped for the twin: looks once a second from 1 s to 10 s, a last look at 30 s; a listed order's status watched for a refusal, 10 s for the closing leg of a change of side and an opening short, 3 s otherwise; one placeOrder, never a resend [S]
+- source: `quantt/broker/ibkr.py` @ `256e4b0` (`place_moc`, the version this fixes); `docs/SYSTEM.md` @ `256e4b0` (§5, the block this commit extends)
+- supports: §5
+- status: current
