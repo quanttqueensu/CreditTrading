@@ -525,3 +525,23 @@ def test_the_live_spec_validates_and_none_of_its_keys_is_a_near_miss():
     registry.validate_spec(noted)
     with pytest.raises(ValueError, match=floor_note):
         registry.validate_spec(_with(_live_like(), **{floor_note: "a note"}))
+
+
+
+def test_a_held_name_without_todays_signal_says_why_the_band_moves_it(tmp_path, monkeypatch):
+    """2026-11-29: C4's Monday plan read "cef discount z=+nan w=+0.0605" for a held fund whose NAV
+    repeated on the signal date. The mask took it out of the day, its target was zero, and the band
+    traded it to the edge, which is the researched policy; the line printed a z the name did not have.
+    The reason now says the band moves it and why it is out. The weight is the band edge, unchanged."""
+    from src.deploy.tests.test_group_cap import BAND
+    asof, close = _write_panel(tmp_path, monkeypatch)
+    P, N = _frames()
+    _set(N, "TAX3", asof, "nav", _prev_nav(N, "TAX3", asof))
+    _rewrite(P, N)
+    held = {"TAX3": 20000.0}                                    # far above any target: the gap exceeds the band
+    spec = _with(_spec(), nav_repeat_mask=True)                # band on, as the book runs
+    t = _by(_run(spec, asof, held))["TAX3"]
+    assert t.side == LONG and t.weight is not None
+    assert t.reason.startswith("cef band toward target 0: no signal today (no discount today (nav_repeat_mask)) w=")
+    assert "z=" not in t.reason and "nan" not in t.reason
+    assert abs(abs(float(t.weight)) - BAND) < 1e-12           # the band edge: what the old line also carried

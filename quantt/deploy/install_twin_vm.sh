@@ -129,7 +129,11 @@ SHADOW_USER="quantt-shadow"
 # install (feed_hidden) and these, but never the core's /run/quantt (the feed reads Alpaca's calendar with that
 # market-data key, as the twin does). One that appears later is caught at run time: the feed's own check
 # (--require-sandbox) refuses while any /run/quantt-* directory is reachable, until this script is re-run.
-FEED_HIDDEN_FIXED="/run/quantt-twin /run/quantt-ibgw /run/quantt-ibgw-ibc /run/quantt-shadow"
+# Every runtime folder any installer here can make (release check of afc68fb, 2026-11-29: the list lacked
+# -ibgw-status and -site, and the reports' folders exist only while their key units run, so a feed run
+# would refuse once one appeared). quantt/deploy/tests/test_install_twin_vm.py fails when an installer
+# names a /run/quantt-* folder missing here. A "-" prefix in the unit lets an absent one pass.
+FEED_HIDDEN_FIXED="/run/quantt-twin /run/quantt-ibgw /run/quantt-ibgw-ibc /run/quantt-ibgw-status /run/quantt-shadow /run/quantt-c4 /run/quantt-events /run/quantt-reports /run/quantt-reports-cef-pnl /run/quantt-reports-c4-pnl /run/quantt-site"
 
 MODE="install"; VAULT=""; PRECAUTIONS=""; STAGING=""; TREE=""; PY=""; TAG=""
 die() { echo "REFUSED: $*" >&2; exit 2; }

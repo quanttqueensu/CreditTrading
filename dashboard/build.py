@@ -86,6 +86,34 @@ def pending_reading(b: dict, rows: list) -> tuple:
     return {"date": v["date"], "equity": e["equity"], "change_usd": e["change_usd"]}, None
 
 
+def daily_record(b: dict) -> dict:
+    """A book's daily record, the one series every figure of the book is read from:
+    {"rows", "kind" ("official" or "after-close"), "pending" (the joined reading or None), "unjoined" (why a
+    reading could not join, or None)}; or {"blocked": why} when the record could not be read; or
+    {"absent": why} when it has none yet.
+
+    The record is the official end-of-day history (eod_equity.csv, the P&L of record) plus its newest
+    session's after-close reading until the official figure lands (pending_reading); or, for a book with no
+    official history, its after-close readings. WHY ONE FUNCTION (team lead, 2026-11-29, "Record's newest
+    row"): the portfolio and the positioning chose a book's record apart, and the positioning took the
+    Event Book's P&L and capital from its newest verify day (25 Nov 2026) while the headline took the
+    record (27 Nov), so its capital column did not sum to the AUM. Both read this now. A book whose record
+    cannot be read is blocked, never replaced by another reading."""
+    o, ac = b["official"], b.get("after_close", {})
+    if "value" in o:
+        rows = o["value"]["rows"]
+        pending, why = pending_reading(b, rows)
+        return {"rows": rows + [pending] if pending else rows, "kind": "official", "pending": pending,
+                "unjoined": why}
+    if S.UNMEASURED in o:
+        return {"blocked": "its official history could not be read"}
+    if "value" in ac:
+        return {"rows": ac["value"]["rows"], "kind": "after-close", "pending": None, "unjoined": None}
+    if S.UNMEASURED in ac:
+        return {"blocked": "its after-close readings could not be read"}
+    return {"absent": o.get("absent") or "no daily record yet"}
+
+
 def portfolio(snap: dict) -> dict:
     """The books that trade and their composite, from RECORD_START (a book that starts later, from its
     first traded session).
@@ -102,26 +130,16 @@ def portfolio(snap: dict) -> dict:
     the record.)"""
     books, excluded, blocked, unjoined = [], [], [], []
     for b in snap["books"]:
-        o, ac, st = b["official"], b.get("after_close", {}), b.get("start", {})
-        pending = None
-        if "value" in o:
-            rows, kind = o["value"]["rows"], "official"
-            pending, why = pending_reading(b, rows)
-            if pending:
-                rows = rows + [pending]
-            elif why:
-                unjoined.append((b, why))
-        elif S.UNMEASURED in o:
-            blocked.append((b, "its official history could not be read"))
+        rec, st = daily_record(b), b.get("start", {})
+        if "blocked" in rec:
+            blocked.append((b, rec["blocked"]))
             continue
-        elif "value" in ac:
-            rows, kind = ac["value"]["rows"], "after-close"
-        elif S.UNMEASURED in ac:
-            blocked.append((b, "its after-close readings could not be read"))
+        if "absent" in rec:
+            excluded.append((b, rec["absent"]))
             continue
-        else:
-            excluded.append((b, o.get("absent") or "no daily record yet"))
-            continue
+        rows, kind, pending = rec["rows"], rec["kind"], rec["pending"]
+        if rec["unjoined"]:
+            unjoined.append((b, rec["unjoined"]))
         if S.UNMEASURED in st:
             blocked.append((b, "the start of its trading could not be read"))
             continue
@@ -237,99 +255,116 @@ def stats_table(cols: list, first: str) -> str:
             f'<tbody>{"".join(body)}</tbody></table></div>')
 
 
-def session_pnl(b: dict, date: str) -> tuple:
-    """(P&L of one session, its kind) as every figure on the page shows it: Alpaca's official change when
-    it has landed; else, for a book whose daily record is its after-close readings, that record's change
-    (the move between readings, export.after_close); else the session's own after-close reading. None
-    when none exists. WHY (release-check review of 596ba7f): the event book's tile and its row took
-    Alpaca's change while its record took the move between readings, so the same session read twice."""
-    off = {r["date"]: r for r in b["official"]["value"]["rows"]} if "value" in b["official"] else {}
-    if date in off and off[date]["change_usd"] is not None:
-        return off[date]["change_usd"], "official"
-    ac = b.get("after_close", {})
-    if "value" in ac:
-        row = next((r for r in ac["value"]["rows"] if r["date"] == date), None)
-        if row is not None and row["change_usd"] is not None:
-            return row["change_usd"], "after-close reading"
-    e = (b["session"].get("value") or {}).get("equity_snapshot") if "value" in b["session"] else None
-    if e and e.get("change_usd") is not None and not ("value" in ac):
-        return e["change_usd"], "after-close reading"
-    return None, None
+def newest_row(b: dict) -> tuple:
+    """(row, kind, None): the newest row of a book's daily record (daily_record) and its kind, "official"
+    (Alpaca's end-of-day figure) or "after-close reading"; or (None, None, why) when the book has no record
+    row to read. Never a session's snapshot in its place: a book with no record row is not measured
+    (team lead, 2026-11-29)."""
+    rec = daily_record(b)
+    if "rows" not in rec:
+        return None, None, rec.get("blocked") or rec["absent"]
+    if not rec["rows"]:
+        return None, None, "its daily record has no row yet"
+    # A joined reading is always the record's last row (daily_record appends it).
+    kind = "after-close reading" if rec["kind"] == "after-close" or rec["pending"] else "official"
+    return rec["rows"][-1], kind, None
 
 
-def session_equity(b: dict, date: str):
-    """A book's equity at the close of one session, from the same record as session_pnl and the portfolio:
-    Alpaca's official end-of-day equity when it has landed, else the after-close reading. None when
-    neither exists. WHY (team lead, 2026-11-24: "the portfolio numbers on the site also dont match and
-    arnt uniform"): the positioning's capital took the after-close snapshot even after the official
-    figure landed, so the morning page's AUM and its capital column read two different totals."""
-    off = {r["date"]: r for r in b["official"]["value"]["rows"]} if "value" in b["official"] else {}
-    if date in off:
-        return off[date]["equity"]
-    ac = b.get("after_close", {})
-    if "value" in ac:
-        row = next((r for r in ac["value"]["rows"] if r["date"] == date), None)
-        if row is not None:
-            return row["equity"]
-    e = (b["session"].get("value") or {}).get("equity_snapshot") if "value" in b["session"] else None
-    return e["equity"] if e else None
+def _and(parts: list) -> str:
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _no_total(rows: list, pf: dict, date) -> str | None:
+    """Why the positioning has no portfolio row, the first reason that holds, or None when it can have one:
+    every book has a record row with its P&L, every record ends on the same session, and that session is
+    the portfolio's newest with every book in it (so its P&L is the chart's and its capital the AUM)."""
+    for r in rows:
+        if r["equity"] is None:
+            return f"the {r['b']['title']}'s P&L and capital are not measured ({r['unmeasured']})"
+    for r in rows:
+        if r["pnl"] is None:
+            return f"the {r['b']['title']}'s record has no P&L for {fmt_short(r['date'])}"
+    if date is None:
+        return "the books' records do not end on the same session"
+    last = pf["comp"][-1] if pf["comp"] else None
+    if last is None:
+        return "the portfolio's record has no session yet"
+    if last[0] != date:
+        return f"the portfolio's newest session is {fmt_short(last[0])}, not {fmt_short(date)}"
+    # Every book outside the portfolio is in its excluded or blocked list, with the reason (portfolio).
+    reasons = {b["name"]: w for b, w in pf["excluded"] + pf["blocked"]}
+    out = [r["b"] for r in rows if r["b"]["name"] not in last[4]]
+    if out:
+        return "; ".join(f"the {b['title']} is not in the portfolio's record yet ({reasons[b['name']]})" for b in out)
+    return None
+
+
+def _no_position_total(rows: list) -> str | None:
+    """Why the portfolio row has no positions or exposure, or None: every book's positions read, priced and
+    from the session of its record's newest row. A sum over readings of two sessions would be a figure of
+    neither, so it is not made."""
+    for r in rows:
+        if r["pos"] is None:
+            return f"the {r['b']['title']}'s session was not read"
+    for r in rows:
+        if not r["priced"]:
+            return f"the {r['b']['title']}'s positions could not all be priced"
+    if any(r["as_of"] for r in rows):
+        return "they are not all from one session"
+    return None
 
 
 def positioning(snap: dict, pf: dict) -> dict:
-    """Each book's newest verified session in aggregates, and the portfolio's totals:
-    {rows: [...], total: {...} or None, date: str or None, why: str or None}.
+    """Each book's latest session in aggregates, and the portfolio's totals: {rows: [...], total: {...} or
+    None, date: the session every book's record ends on, or None, why: why there is no total, or None,
+    pos_why: why the total has no positions or exposure, or None}.
 
-    ONE SOURCE (team lead, 2026-11-24: "we have 2 different pnl for portfolio", then "the performance tab
-    should always be consistent numbers throughout (even when alpaca numbers replace them), always"). A
-    book's capital and P&L for a session the portfolio counts are read from the portfolio's own rows
-    (pf), so they are the numbers in the headline, the key figures and the charts, official or
-    after-close exactly as those are. Only a session the portfolio does not count falls back to the
-    book's record (session_pnl, session_equity). The portfolio's row and bars are shown only when every
-    book's latest session is the portfolio's newest session with every book in it: then its P&L is that
-    session's P&L in the chart above, and its capital is the AUM. Otherwise there is no total, and the
-    page says why."""
-    in_pf = {x["b"]["name"]: x for x in pf["books"]}
-    last = pf["comp"][-1] if pf["comp"] else None
-    rows, complete, dates = [], True, set()
+    P&L AND CAPITAL ARE THE RECORD'S NEWEST ROW (team lead, 2026-11-29: "Record's newest row"). Each book's
+    latest-session P&L and capital are the newest row of its daily record (newest_row): the series the
+    headline figures, the key figures and the charts use, official or after-close exactly as those are
+    (team lead, 2026-11-24: "the performance tab should always be consistent numbers throughout"). They
+    were the newest day with a verify or reconcile file, and on 27 Nov 2026 the Event Book, which did not
+    trade that day (its plan refused), showed its 25 Nov P&L and capital beside the other books' 27 Nov,
+    so the capital column did not sum to the AUM above it. A book with no record row is not measured, and
+    the page says why; no session snapshot stands in for it.
+
+    POSITIONS AND EXPOSURE KEEP THEIR OWN READING, the newest verify or reconcile day (export.session_core,
+    session_sleeves). When it is not the record's newest session, the page says "positions and exposure as
+    of <date>" for that book (as_of), and its exposure is the reading's own, over the equity read with
+    those positions: over another session's capital it would be a ratio of two dates. On the record's
+    session it is over the capital column, so the row and the total agree.
+
+    THE TOTAL. The portfolio's row and bars are shown when every book's record ends on one session that is
+    the portfolio's newest, with every book in it: its P&L is then that session's P&L in the chart above
+    and its capital the AUM. Its positions and exposure are shown only when every book's are read, priced
+    and from that session. Otherwise the page states the reason (_no_total, _no_position_total)."""
+    rows = []
     for b in snap["books"]:
-        sess = b["session"]
-        if "value" not in sess:
-            complete = False
-            continue
-        v = sess["value"]
-        d = v["date"]
-        dates.add(d)
-        x = in_pf.get(b["name"])
-        hit = next((t for t in x["dated"] if t[0] == d), None) if x else None
-        if hit:
-            ch = hit[2]
-            eq = next(r["equity"] for r in x["rows"] if r["date"] == d)
-            kind = "after-close reading" if x["kind"] == "after-close" or x["pending"] == d else "official"
-        else:
-            ch, kind = session_pnl(b, d)
-            eq = session_equity(b, d)
-        pos = v["positions"]
-        priced = not pos["n"] or (not pos["n_unpriced"] and pos["gross_x"] is not None)
-        if priced and pos["n"] and eq:
-            # Exposure over the same equity the capital column shows, so a book's row and the total agree.
+        row, kind, why = newest_row(b)
+        v = b["session"].get("value")
+        pos = v["positions"] if v else None
+        priced = pos is not None and (not pos["n"] or (not pos["n_unpriced"] and pos["gross_x"] is not None))
+        as_of = v["date"] if v and (row is None or v["date"] != row["date"]) else None
+        eq = row["equity"] if row else None
+        if priced and pos["n"] and eq and not as_of:
             pos = dict(pos, gross_x=pos["gross_usd"] / eq, net_x=pos["net_usd"] / eq)
-        rows.append({"b": b, "date": d, "pnl": ch, "kind": kind, "equity": eq, "pos": pos, "priced": priced})
-        complete = complete and ch is not None and eq is not None and priced
-    total, why = None, None
-    names = {r["b"]["name"] for r in rows}
-    if not rows:
-        why = None
-    elif not complete:
-        why = "a book's latest session could not be read or priced"
-    elif last is None or dates != {last[0]} or names != set(last[4]) or len(rows) != len(snap["books"]):
-        why = "the books' latest sessions are not all in the portfolio's record yet"
-    else:
-        eq = pf["aum"][1]
-        total = {"pnl": last[2], "equity": eq,
-                 "gross_x": sum(r["pos"]["gross_usd"] or 0.0 for r in rows) / eq,
-                 "net_x": sum(r["pos"]["net_usd"] or 0.0 for r in rows) / eq,
-                 "n_long": sum(r["pos"]["n_long"] for r in rows), "n_short": sum(r["pos"]["n_short"] for r in rows)}
-    return {"rows": rows, "total": total, "date": next(iter(dates)) if len(dates) == 1 else None, "why": why}
+        rows.append({"b": b, "date": row["date"] if row else None, "pnl": row["change_usd"] if row else None,
+                     "kind": kind, "equity": eq, "unmeasured": why, "pos": pos, "priced": priced, "as_of": as_of})
+    dates = {r["date"] for r in rows if r["date"]}
+    date = next(iter(dates)) if len(dates) == 1 else None
+    why = _no_total(rows, pf, date) if rows else None
+    total, pos_why = None, None
+    if rows and why is None:
+        last = pf["comp"][-1]
+        total = {"pnl": last[2], "equity": pf["aum"][1], "positions": None}
+        pos_why = _no_position_total(rows)
+        if pos_why is None:
+            eq = total["equity"]
+            total["positions"] = {"gross_x": sum(r["pos"]["gross_usd"] for r in rows) / eq,
+                                  "net_x": sum(r["pos"]["net_usd"] for r in rows) / eq,
+                                  "n_long": sum(r["pos"]["n_long"] for r in rows),
+                                  "n_short": sum(r["pos"]["n_short"] for r in rows)}
+    return {"rows": rows, "total": total, "date": date, "why": why, "pos_why": pos_why}
 
 
 def _x(v: float, signed: bool = False) -> str:
@@ -368,51 +403,69 @@ def positioning_table(snap: dict, ps: dict) -> str:
     for r in ps["rows"]:
         b, p = r["b"], r["pos"]
         risk = b.get("risk", {}).get("value") or {}
-        long_usd = short_usd = None
-        if r["priced"] and p["gross_usd"] is not None:
-            long_usd, short_usd = (p["gross_usd"] + p["net_usd"]) / 2, (p["gross_usd"] - p["net_usd"]) / 2
-        rows.append([f'<span class="dot" style="background:{BOOK_COLOURS.get(b["name"], COMBINED_COLOUR)}"></span>'
-                     f'{escape(b["title"])}',
-                     usd(r["equity"]) if r["equity"] is not None else nm,
-                     f'{p["n"]} <span class="meta">({p["n_long"]} long, {p["n_short"]} short)</span>' if p["n"] else "none",
+        name = (f'<span class="dot" style="background:{BOOK_COLOURS.get(b["name"], COMBINED_COLOUR)}"></span>'
+                f'{escape(b["title"])}')
+        cap = usd(r["equity"]) if r["equity"] is not None else nm
+        if p is None:                                    # the session was not read: its positions are a gap
+            cells = [nm] * 5
+        else:
+            long_usd = short_usd = None
+            if r["priced"] and p["gross_usd"] is not None:
+                long_usd, short_usd = (p["gross_usd"] + p["net_usd"]) / 2, (p["gross_usd"] - p["net_usd"]) / 2
+            cells = [f'{p["n"]} <span class="meta">({p["n_long"]} long, {p["n_short"]} short)</span>' if p["n"] else "none",
                      usd(long_usd) if long_usd is not None else (nm if p["n"] else "none"),
                      usd(short_usd) if short_usd is not None else (nm if p["n"] else "none"),
                      _x(p["gross_x"]) if r["priced"] and p["n"] else (nm if p["n"] else "none"),
-                     _x(p["net_x"], True) if r["priced"] and p["n"] else (nm if p["n"] else "none"),
+                     _x(p["net_x"], True) if r["priced"] and p["n"] else (nm if p["n"] else "none")]
+        rows.append([name, cap, *cells,
                      pct(risk["largest_share"], dp=0) if "largest_share" in risk else '<span class="meta">no report</span>',
                      pct(risk["top3_share"], dp=0) if "top3_share" in risk else '<span class="meta">no report</span>'])
     t = ps["total"]
     if t:
-        g, n = t["gross_x"] * t["equity"], t["net_x"] * t["equity"]
-        rows.append(["<b>Portfolio</b>", usd(t["equity"]),
-                     f'{t["n_long"] + t["n_short"]} <span class="meta">({t["n_long"]} long, {t["n_short"]} short)</span>',
-                     usd((g + n) / 2), usd((g - n) / 2), _x(t["gross_x"]), _x(t["net_x"], True), "", ""])
+        tp = t["positions"]
+        if tp:
+            g, n = tp["gross_x"] * t["equity"], tp["net_x"] * t["equity"]
+            cells = [f'{tp["n_long"] + tp["n_short"]} <span class="meta">({tp["n_long"]} long, {tp["n_short"]} short)</span>',
+                     usd((g + n) / 2), usd((g - n) / 2), _x(tp["gross_x"]), _x(tp["net_x"], True)]
+        else:                                            # the note above the table says why
+            cells = [""] * 5
+        rows.append(["<b>Portfolio</b>", usd(t["equity"]), *cells, "", ""])
     return tbl(["Book", "Capital", "Positions", "Long", "Short", "Gross", "Net", "Largest position", "Top 3"],
                rows, right=(1, 2, 3, 4, 5, 6, 7, 8))
 
 
 def positioning_section(snap: dict, pf: dict) -> str:
-    """Positioning after each book's newest session (team lead, 2026-11-24: "the position could also be more
+    """Positioning after each book's latest session (team lead, 2026-11-24: "the position could also be more
     detailed"): a table of capital, positions, long and short value, exposure and concentration; bar charts
     of each book's session P&L, positions, gross and net exposure; the core books' exposure by fund group
     (their risk reports); the event book's capital and names by strategy (its sleeve reading); and
     concentration. Books whose session could not be read are named; a book with an unpriced position has
-    no exposure bar. Aggregates only, never a holding."""
+    no exposure bar. Aggregates only, never a holding.
+
+    The line under the heading names the session of the P&L and capital: each book's record's newest row
+    (positioning). When the books' records end on different sessions it names each. A book whose positions
+    are from another session gets one line, "positions and exposure as of <date>", above the table and the
+    charts, which both show them (2026-11-29: the Event Book's 25 Nov positions sat under "27 Nov"); the
+    event book's capital by strategy, its ledger's own reading, is dated the same way."""
     ps = positioning(snap, pf)
     colour = lambda b: BOOK_COLOURS.get(b["name"], COMBINED_COLOUR)                        # noqa: E731
     t = ps["total"]
+    tp = t["positions"] if t else None
     pnl, gross, net, held = [], [], [], []
     if t:
         pnl.append(("Portfolio", PORTFOLIO_COLOUR, [(t["pnl"], 1.0)], usd(t["pnl"], True)))
-        gross.append(("Portfolio", PORTFOLIO_COLOUR, [(t["gross_x"], 1.0)], _x(t["gross_x"])))
-        net.append(("Portfolio", PORTFOLIO_COLOUR, [(t["net_x"], 1.0)], _x(t["net_x"], True)))
-        held.append(("Portfolio", PORTFOLIO_COLOUR, [(t["n_long"], 1.0), (-t["n_short"], 0.45)],
-                     f'{t["n_long"]} long · {t["n_short"]} short'))
+    if tp:
+        gross.append(("Portfolio", PORTFOLIO_COLOUR, [(tp["gross_x"], 1.0)], _x(tp["gross_x"])))
+        net.append(("Portfolio", PORTFOLIO_COLOUR, [(tp["net_x"], 1.0)], _x(tp["net_x"], True)))
+        held.append(("Portfolio", PORTFOLIO_COLOUR, [(tp["n_long"], 1.0), (-tp["n_short"], 0.45)],
+                     f'{tp["n_long"]} long · {tp["n_short"]} short'))
     for r in ps["rows"]:
         b, p = r["b"], r["pos"]
         if r["pnl"] is not None:
             note = "" if r["kind"] == "official" else " (after close)"
             pnl.append((b["title"], colour(b), [(r["pnl"], 1.0)], usd(r["pnl"], True) + note))
+        if p is None:
+            continue
         if r["priced"] and p["n"]:
             gross.append((b["title"], colour(b), [(p["gross_x"], 1.0)], _x(p["gross_x"])))
             net.append((b["title"], colour(b), [(p["net_x"], 1.0)], _x(p["net_x"], True)))
@@ -443,19 +496,38 @@ def positioning_section(snap: dict, pf: dict) -> str:
         last = max(r["date"] for r in srows)
         strat = sorted((r for r in srows if r["date"] == last and r["slug"] != "_book" and r["capital_usd"] is not None),
                        key=lambda r: -r["capital_usd"])
+        # The ledger's split of capital is its own reading, like the positions: dated when it is not from
+        # the session of the book's record row (2026-11-29: the Event Book did not trade on 27 Nov).
+        ev_date = next(r["date"] for r in ps["rows"] if r["b"] is ev)
         if strat:
-            cells.append(cell("Event Book: capital by strategy",
+            cells.append(cell("Event Book: capital by strategy"
+                              + (f", as of {fmt_short(last)}" if last != ev_date else ""),
                               [(_name(STRATEGY_NAMES, r["slug"]), colour(ev), [(r["capital_usd"], 1.0)],
                                 f'{usd(r["capital_usd"])} · {r["n_names"]:.0f} {"name" if r["n_names"] == 1 else "names"}') for r in strat],
                               "Event Book capital and names held by strategy"))
     if conc:
         cells.append(cell("Concentration, share of gross", conc, "Largest position and top three as a share of gross"))
-    missing = [b for b in snap["books"] if "value" not in b["session"]]
-    gap_txt = "".join(f'<p class="gap">{escape(b["title"])}: session not read.</p>' for b in missing)
-    when_txt = fmt_short(ps["date"]) if ps["date"] else "each book's latest session"
+    gap_txt = "".join(f'<p class="gap">{escape(r["b"]["title"])}: P&amp;L and capital not measured '
+                      f'({escape(r["unmeasured"])}).</p>' for r in ps["rows"] if r["unmeasured"])
+    gap_txt += "".join(f'<p class="gap">{escape(b["title"])}: session not read.</p>'
+                       for b in snap["books"] if "value" not in b["session"])
+    as_of_txt = "".join(f'<p class="meta">{escape(r["b"]["title"])}: positions and exposure as of '
+                        f'{fmt_short(r["as_of"])}.</p>' for r in ps["rows"] if r["as_of"])
+    by_date = {}
+    for r in ps["rows"]:
+        if r["date"]:
+            by_date.setdefault(r["date"], []).append(r["b"]["title"])
+    if len(by_date) == 1:
+        when_txt = fmt_short(next(iter(by_date)))
+    elif by_date:
+        when_txt = _and([f"{fmt_short(d)} ({', '.join(ts)})" for d, ts in sorted(by_date.items())])
+    else:
+        when_txt = "each book's latest session"
+    note = (f'No portfolio total: {ps["why"]}' if ps["why"] else
+            f'No portfolio total for positions and exposure: {ps["pos_why"]}' if ps["pos_why"] else "")
     return ('<section class="section soft"><div class="wrap">'
-            f'<h2>Positioning</h2><p class="meta">After the close of {when_txt}.</p>{gap_txt}'
-            + (f'<p class="meta">No portfolio total: {escape(ps["why"])}.</p>' if ps["why"] else "")
+            f'<h2>Positioning</h2><p class="meta">After the close of {escape(when_txt)}.</p>{as_of_txt}{gap_txt}'
+            + (f'<p class="meta">{escape(note)}.</p>' if note else "")
             + positioning_table(snap, ps)
             + f'<div class="chart-grid">{"".join(cells)}</div></div></section>')
 

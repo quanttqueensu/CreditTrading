@@ -751,7 +751,8 @@ books run byte-identically, and the twin only imports their checks and the ledge
   labelled difference from the Alpaca books, which scale.
 - **Rule 2 and rejections.** STARTED is written exclusively before the first order and holds the
   whole plan; an `intent` line is fsynced before each `placeOrder`. A rejection skips that symbol
-  (a refused short is named); an order not acknowledged within `ACK_WAIT_S` stops the batch, and
+  (a refused short is named); an order not acknowledged and not among the Gateway's open orders at
+  `ACK_WAIT_S` (10 s) or at `SECOND_LOOK_S` (30 s) stops the batch (team lead 2026-11-29), and
   nothing is ever resent; the backup slot then refuses (STARTED without DONE).
 - **When an opening leg fails (re-review 3).** For a change-of-side symbol, the slugs opening the
   new side get only what filled beyond the closing: a refused, skipped or unfilled leg 2 leaves them
@@ -799,8 +800,9 @@ books run byte-identically, and the twin only imports their checks and the ledge
 - **Nothing waits for ever (final review 1).** Every blocking IBKR request has
   `REQUEST_TIMEOUT_S` (30 s; ib_async's default 0 waits indefinitely); at it the client drops the
   session, which frees the Gateway lock, and raises `RequestTimedOut` (the send records an
-  `ibkr_read` refusal). The batch places nothing from the session's batch stop less 60 s (12:47 on
-  a 13:00 close, 15:47 on a 16:00 close; `config.times()["place_by"]`), recorded as a cut-off. The
+  `ibkr_read` refusal). The batch places nothing from the session's batch stop less 90 s (12:46:30 on
+  a 13:00 close, 15:46:30 on a 16:00 close; `config.times()["place_by"]`), recorded as a cut-off; 90 s
+  exceeds one order's longest placement, `ibkr.ACK_BUDGET_S` (61 s). The
   units have `TimeoutStartSec` (a oneshot ignores `RuntimeMaxSec`): send 1080 s
   (`config.SEND_RUN_LIMIT_S`), so from the first slot the kill lands at 12:48 / 15:48, the backstop;
   verify and probe 600 s. A killed or stopped send never leads to a second set: while it runs, the

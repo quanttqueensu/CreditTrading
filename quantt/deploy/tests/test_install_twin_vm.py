@@ -403,3 +403,24 @@ def test_the_gateway_comes_back_after_ibcs_clean_sunday_exit():
     unit = unit[:unit.index("UNIT\n")]
     assert "\nRestart=always\n" in unit and "Restart=on-failure" not in unit.replace("# Restart=on-failure", "")
     assert "\nRestartSec=300\n" in unit
+
+
+def test_the_ibkr_feed_hides_every_runtime_folder_an_installer_can_make():
+    """Release check of afc68fb (2026-11-29): FEED_HIDDEN_FIXED lacked /run/quantt-ibgw-status and
+    /run/quantt-site, and the reports' key folders exist only while their units run, so the feed's own
+    --require-sandbox check (quantt/twin/feed.py KEY_GLOB /run/quantt-*) would refuse once one appeared.
+    Every /run/quantt-* folder an installer names is in the fixed list; the core's /run/quantt is not
+    (the feed reads Alpaca's calendar with that market-data key, as the twin does)."""
+    import re as _re
+    fixed = set(_re.search(r'^FEED_HIDDEN_FIXED="([^"]+)"', INSTALL.read_text(), _re.M).group(1).split())
+    named = set()
+    for f in [*REPO.glob("quantt/**/*.sh"), *REPO.glob("quantt/**/*.py"), *REPO.glob("scripts/ops/deploy/*.sh"),
+              *REPO.glob("shadow/deploy/*.sh"), *REPO.glob("dashboard/deploy/*.sh"), *REPO.glob("ops/*.py")]:
+        if "/tests/" in str(f):
+            continue
+        t = f.read_text(errors="replace")
+        named |= set(_re.findall(r"/run/(quantt-[a-z0-9]+(?:-[a-z0-9]+)*)\b(?![-{$])", t))
+        named |= set(_re.findall(r"^RuntimeDirectory=(quantt-[a-z0-9]+(?:-[a-z0-9]+)*)\s*$", t, _re.M))
+    missing = sorted(f"/run/{n}" for n in named if f"/run/{n}" not in fixed)
+    assert not missing, missing
+    assert "/run/quantt" not in fixed

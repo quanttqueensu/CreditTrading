@@ -270,6 +270,29 @@ def test_fridays_silent_first_order_listed_at_the_gateway_no_longer_stops_the_ba
 
 
 
+
+def test_a_first_order_listed_only_at_the_second_look_does_not_stop_the_batch(tmp_path):
+    """Team lead 2026-11-29, "Second look at 30 s": Friday's shape with an order the Gateway lists
+    late. The batch goes on, and every order is placed exactly once."""
+    st, w, mk, d, out = world_and_books(tmp_path)
+    armed(st)
+    t = [0.0]
+
+    def mono():
+        t[0] += 1.0
+        return t[0]
+    from quantt.broker.ibkr import IBKRClient, IBKRConfig
+    mod = F.stub_module(w)
+    c = IBKRConfig("127.0.0.1", 4002, 31, F.ACCOUNT)
+    d.ibkr = lambda mode: IBKRClient(c, mode=mode, ib_module=mod, sleep=lambda s: None, monotonic=mono)
+    w.listed_from_look = {"PDI": 2}
+    assert run.send(d) == run.EXIT_SENT, out.getvalue()
+    send = run.latest_send_record(st["twin"] / "2026-11-27")
+    placed = [s for _, s, _ in w.placed]
+    assert placed.count("PDI") == 1 and len(placed) == len(set(placed))
+    assert send["stopped"] is None and send["sent"] == len(placed)
+
+
 def test_a_stopped_batch_never_says_absent_unless_the_gateway_said_so():
     """Release check of 2ad5fa9: every unsettled order was written up as "not among the Gateway's open
     orders", though two of the three ways to get there leave it unknown. A wrong "absent" invites a

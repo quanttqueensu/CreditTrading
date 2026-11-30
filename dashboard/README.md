@@ -48,6 +48,12 @@ event-driven.quantt.ca  =  Cloudflare Worker `quantt-event-driven`, deployed fro
   reaches the page within half an hour. The books trade once a day at the close; the page
   shows each session's after-close reading as soon as verify records it, labelled, until
   Alpaca's official end-of-day point arrives in the night.
+- **Every P&L and capital figure is the book's record**, the Positioning section's latest
+  session included: the newest row of `eod_equity.csv` (or of the evening's reading joined to
+  it), the series the headline uses, so the capital column sums to the AUM (team lead,
+  2026-11-29, "Record's newest row"). The newest `reconcile.json` or `verify.json` gives only
+  positions and exposure, marked "as of <date>" when it is older than the record, as on a day
+  a book did not trade. A book with no record row shows as not measured, never as a snapshot.
 - **Snapshots stay on the VM.** The 2026-10-26 plan to commit a nightly snapshot to
   `dashboard/snapshots/` is superseded (team lead, 2026-11-23): the page is built where the
   records are, and nothing about positions or P&L is committed to the repository.

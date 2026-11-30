@@ -6339,3 +6339,45 @@ that adds it does not exist when it is written.
 - source: `docs/SYSTEM.md` @ `eb26eab` (§5, the 2026-11-29 block that this commit extends)
 - supports: §5
 - status: current
+
+### E-2026-11-29-65 · Release: release-20261129-2 installed on the VM; the Gateway restarts on any exit and the C4 shadow feed writes; every book still armed
+- kind: release
+- era: ALPACA
+- date: 2026-11-29
+- figures:
+  - release-20261129-2 = afc68fb, merged through PR #133 after a release check GO; the order path is byte-identical to release-20261129-1 [S]
+  - core and C4 re-installed with --armed on the team lead's go ("Yes, keep all armed"); the twin re-installed and its send restored to DRY_RUN=0; quantt-ibgw.service reads Restart=always; the C4 feed's first run wrote 4 files readable by the shadow user and not writable by it; 0 failed units [S]
+- source: `quantt/deploy/install_twin_vm.sh` @ `afc68fb`; `scripts/ops/deploy/install_c4_shadow_feed_vm.sh` @ `afc68fb`
+- supports: §5
+- status: current
+
+### E-2026-11-29-66 · Rulings: everything is fixed in release-20261129-3 with every book kept armed; the site's latest-session row reads the record; the twin looks a second time at 30 s
+- kind: ruling
+- era: ALPACA
+- date: 2026-11-29
+- figures:
+  - none (a ruling): "fix it all now, we need our stratgey deployed properlu"; then "Yes, keep all armed", "Record's newest row" and "Second look at 30 s", as `docs/SYSTEM.md` §5 quotes them
+- source: `docs/SYSTEM.md` @ `afc68fb` (§5, the 2026-11-29 block that this commit extends)
+- supports: §5
+- status: current
+
+### E-2026-11-29-67 · Incident: the site's latest-session row showed the Event Book's last traded session beside the other books' newest, so its capital column did not sum to the AUM
+- kind: incident
+- era: ALPACA
+- date: 2026-11-29
+- figures:
+  - the events book traded no session on 2026-11-27, so its newest verify day was 2026-11-25 while the other books' was 2026-11-27; the headline and key figures, read from the record, were unaffected [S]
+- source: `dashboard/build.py` @ `afc68fb` (`positioning`, `session_pnl`, `session_equity`); `dashboard/export.py` @ `afc68fb` (`session_sleeves`)
+- supports: §5
+- status: current
+
+### E-2026-11-29-68 · Result: C4's "z=+nan" reason line was a held fund the NAV-repeat mask took out of the day, which the band traded to its edge; the line now says so, with every target unchanged
+- kind: result
+- era: ALPACA
+- date: 2026-11-29
+- figures:
+  - the fund's NAV on 2026-11-27 equalled its previous NAV row, so `nav_repeat_mask` gave it no discount that day; its target was zero and the band traded the held position to the band edge, the researched policy (M1) [S]
+  - the reason text changed only: on a synthetic panel every target's side, weight and quantity is identical before and after, and `decide.plan_sha` reads the wire fields only [S]
+- source: `src/deploy/sleeves/cef_discount.py` @ `afc68fb` (the weight targets' reason line); `quantt/session/decide.py` @ `afc68fb` (`plan_sha`)
+- supports: §5
+- status: current

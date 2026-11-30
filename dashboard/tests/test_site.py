@@ -2,8 +2,10 @@
 the swap atomic, a dirty snapshot refused with nothing published."""
 import datetime as dt
 import json
+import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -174,6 +176,51 @@ def test_every_daemon_reload_in_the_site_installer_is_guarded():
             assert "--no-reload" in line, line
     for refusal in ('|| die "cannot list the running quantt units"', '|| die "cannot list the quantt units"'):
         assert refusal in guard, "a failed query must refuse, never read as nothing running"
+
+
+def _running_check(tmp_path, running: str):
+    """Run the site installer's running-units check (the lines of check_safe_to_reload from the
+    `systemctl list-units --type=service` query to its refusal) under `sh -eu`, with a fake systemctl
+    that prints `running` as `list-units --no-legend --plain` does: unit, load, active, sub, description.
+    Only that part is run: the rest of the guard reads the clock and the machine's systemd folders."""
+    guard = (DASH / "deploy" / "install_site_vm.sh").read_text().split("check_safe_to_reload() {", 1)[1]
+    guard = guard.split("\n}\n", 1)[0]
+    start = guard.index('  running="$(systemctl list-units --type=service')
+    end = guard.index("\n", guard.index("run this between the books' jobs"))
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (tmp_path / "running.txt").write_text(running)
+    fake = bin_ / "systemctl"
+    fake.write_text(f'#!/bin/sh\ncat "{tmp_path / "running.txt"}"\n')
+    fake.chmod(0o755)
+    script = ('set -eu\ndie() { echo "REFUSED: $*" >&2; exit 2; }\n' + guard[start:end] + '\necho "PASSED"\n')
+    return subprocess.run(["sh", "-c", script], capture_output=True, text=True,
+                          env={**os.environ, "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}"})
+
+
+def _unit(name: str) -> str:
+    return f"{name} loaded active running {name.split('.')[0]}\n"
+
+
+@pytest.mark.parametrize("running", ["", _unit("quantt-ibgw.service"),
+                                     _unit("quantt-ibgw.service") + _unit("quantt-site.service")])
+def test_the_always_on_gateway_does_not_stop_a_site_install(tmp_path, running):
+    """2026-11-29: the site installer refused while any quantt-* service ran, and quantt-ibgw.service,
+    the IBKR Gateway, now runs all the time by design, so every site install refused. The Gateway is
+    skipped, as in scripts/ops/deploy/install_c4_shadow_feed_vm.sh, and the site's own build still is."""
+    r = _running_check(tmp_path, running)
+    assert r.returncode == 0 and r.stdout.strip() == "PASSED", (r.returncode, r.stdout, r.stderr)
+
+
+@pytest.mark.parametrize("other", ["quantt-session-cef.service", "quantt-ibgw-vnc.service",
+                                   "quantt-ibgw-secret.service", "quantt-ibgw-firewall.service",
+                                   "quantt-ibgwx.service", "quantt-twin-send.service"])
+def test_only_the_gateway_by_its_exact_name_is_skipped_every_other_running_service_refuses(tmp_path, other):
+    """The exemption is the one unit name: a book's job, the Gateway's own VNC, key and firewall units, or
+    any name that only begins like the Gateway's, running beside it, still refuses the install."""
+    r = _running_check(tmp_path, _unit("quantt-ibgw.service") + _unit(other))
+    assert r.returncode == 2 and "PASSED" not in r.stdout, (r.returncode, r.stdout, r.stderr)
+    assert f"a quantt job is running: {other} ;" in r.stderr and "quantt-ibgw.service" not in r.stderr, r.stderr
 
 
 def test_the_stylesheet_and_script_urls_change_with_their_content(snap, tmp_path, content):

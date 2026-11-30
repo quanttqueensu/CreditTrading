@@ -85,6 +85,9 @@ class World:
         self.reject = set()             # symbols whose order the Gateway rejects
         self.silent = set()             # symbols whose order is never acknowledged
         self.silent_open = set()        # never acknowledged, yet listed among the Gateway's open orders
+        self.listed_from_look = {}      # {symbol: n}: unanswered, and listed only from the n-th open-order look
+        self._looks = 0                 # reqAllOpenOrders calls so far (listed_from_look counts them)
+        self._late = []                 # (trade, looks before it was placed): not yet listed
                                         # (2026-11-27's first order: PendingSubmit, permId 0, filled at the close)
         self.nlv, self.bp, self.base = 1_000_000.0, 4_000_000.0, "USD"
         self.usd_rate = None            # base per USD, for a non-USD base (accountValues)
@@ -205,6 +208,11 @@ def stub_module(world: World):
         def reqAllOpenOrders(self):
             if world.requery_error is not None:
                 raise world.requery_error
+            world._looks += 1
+            for t, at in list(world._late):              # looks counted from the order's own placement
+                if world._looks - at >= world.listed_from_look[t.contract.symbol]:
+                    world.open.append(t)
+                    world._late.remove((t, at))
             if world.blind_all_open:
                 return [t for t in world.open if t.order.clientId == self.client_id]
             return list(world.open)
@@ -261,6 +269,11 @@ def stub_module(world: World):
                 return _Trade(con, order, "Inactive")
             if con.symbol in world.silent:
                 return _Trade(con, order, "PendingSubmit")
+            if con.symbol in world.listed_from_look:
+                order.permId = 0
+                t = _Trade(con, order, "PendingSubmit")
+                world._late.append((t, world._looks))
+                return t
             if con.symbol in world.silent_open:
                 order.permId = 0                     # as on 2026-11-27: no permanent id yet
                 t = _Trade(con, order, "PendingSubmit")

@@ -140,7 +140,13 @@ check_safe_to_reload() {
   [ -z "${jobs}" ] || die "a quantt job is queued or running: ${jobs}"
   running="$(systemctl list-units --type=service --state=activating,running --no-legend --plain 'quantt-*')" \
     || die "cannot list the running quantt units"
-  active="$(printf '%s\n' "${running}" | awk 'NF {print $1}' | grep -v '^quantt-site\.service$' | tr '\n' ' ')"
+  # quantt-ibgw.service is the IBKR Gateway, which runs all the time by design (the twin); it is not a book's
+  # job, and counting it refused every site install (2026-11-29, the same fix as
+  # scripts/ops/deploy/install_c4_shadow_feed_vm.sh). It is skipped by its exact name only: every other
+  # running quantt service, the Gateway's VNC, key and firewall units included, still refuses.
+  # dashboard/tests/test_site.py runs this check against a fake systemctl to pin that.
+  active="$(printf '%s\n' "${running}" | awk 'NF && $1 != "quantt-ibgw.service" {print $1}' \
+    | grep -v '^quantt-site\.service$' | tr '\n' ' ')"
   [ -z "$(echo "${active}" | tr -d ' ')" ] || die "a quantt job is running: ${active}; run this between the books' jobs"
   loaded="$(systemctl list-units --all --no-legend --plain 'quantt-*')" || die "cannot list the quantt units"
   stale=""

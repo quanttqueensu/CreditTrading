@@ -48,7 +48,8 @@ def test_without_the_file_the_event_book_counts_on_its_readings_after_the_close(
     assert snap["books"][0]["official"] == {"absent": "no end-of-day equity history is recorded for this account yet"}
     x = event_book(B.portfolio(snap))
     assert x["kind"] == "after-close" and x["dated"][-1][2] == 10.0
-    assert B.session_pnl(snap["books"][0], "2026-11-23") == (10.0, "after-close reading")
+    row, kind, _ = B.newest_row(snap["books"][0])                 # the positioning's latest session
+    assert (row["date"], row["change_usd"], kind) == ("2026-11-23", 10.0, "after-close reading")
 
 
 def test_once_the_collector_has_written_it_the_event_book_is_on_its_official_history(tmp_path):
@@ -59,7 +60,8 @@ def test_once_the_collector_has_written_it_the_event_book_is_on_its_official_his
     x = event_book(B.portfolio(snap))
     assert x["kind"] == "official" and x["pending"] is None
     assert x["dated"][-1][2] == 5.0, "the official change, not the after-close reading's +10"
-    assert B.session_pnl(snap["books"][0], "2026-11-23") == (5.0, "official")
+    row, kind, _ = B.newest_row(snap["books"][0])
+    assert (row["date"], row["change_usd"], kind) == ("2026-11-23", 5.0, "official")
 
 
 def test_until_the_newest_point_lands_the_evenings_reading_joins_the_official_record(tmp_path):

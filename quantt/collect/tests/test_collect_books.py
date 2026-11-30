@@ -282,7 +282,13 @@ def test_only_the_installers_opt_in_book_schedules_a_c4_collect():
     named = []
     for p in sorted((REPO / "quantt" / "deploy").rglob("*")):
         if p.is_file() and "tests" not in p.parts and p.suffix != ".pyc":
-            if re.search(r"\bc4\b|cef_c4", p.read_text(errors="replace"), re.I):
+            text = p.read_text(errors="replace")
+            if p.name == "install_twin_vm.sh":
+                # Its FEED_HIDDEN_FIXED line names C4's runtime folders to HIDE them from the twin's data
+                # feed (2026-11-29); it schedules nothing. Only that one line is skipped: any other C4
+                # mention in the twin's installer still fails here.
+                text = "\n".join(ln for ln in text.splitlines() if not ln.startswith("FEED_HIDDEN_FIXED="))
+            if re.search(r"\bc4\b|cef_c4", text, re.I):
                 named.append(str(p.relative_to(REPO)))
     c4_templates = sorted(f"{iv.TEMPLATE_DIR}/{u}.tmpl" for u in iv.C4_VM.unit_files)
     assert named == sorted(["quantt/deploy/install_vm.py", *c4_templates])

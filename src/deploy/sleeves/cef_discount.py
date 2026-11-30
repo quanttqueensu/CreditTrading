@@ -1705,8 +1705,15 @@ class CEFDiscountSleeve(Sleeve):
                 # auction instead, which is what the research measured.
                 meta={"order_type": str(
                     self._req("order_type")).upper()},
-                reason=f"cef discount z={row.get(tk, float('nan')):+.2f} "
-                       f"w={wt_out:+.4f} volscal={scal:.2f}{cap_tag}"))
+                reason=(f"cef discount z={row[tk]:+.2f} " if tk in row else
+                        # NOT IN TODAY'S SIGNAL ROW (2026-11-29: C4's IGR read "z=+nan w=+0.0605"). Only
+                        # the band reaches here with such a name: it is held, today's target is zero, and
+                        # the band trades it to the edge. Say so and why it is out, rather than print a
+                        # z it does not have. Text only: weights, quantities and the plan sha (the wire
+                        # fields, decide.plan_sha) are unchanged.
+                        f"cef band toward target 0: no signal today "
+                        f"({dict(dropped).get(tk, 'no z-score on the signal date')}) ")
+                       + f"w={wt_out:+.4f} volscal={scal:.2f}{cap_tag}"))
         # te4's record says `reduced` HERE, on the one return the reduced build
         # produces, and nowhere earlier (review of f1d9f62): set at the min_names
         # test, it read True on the band's "sleeve NAV unknown" FLAT refusals
