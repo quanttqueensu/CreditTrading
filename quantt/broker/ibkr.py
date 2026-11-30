@@ -148,6 +148,14 @@ ACK_WAIT_S = 10.0
 # costs at most this long against the send's place-by time; an order the Gateway never lists still
 # stops the batch.
 SECOND_LOOK_S = 30.0
+# No open-order look STARTS later than this after placeOrder (release check of 2d358c8): a look is a
+# blocking request that may take REQUEST_TIMEOUT_S, so one that started late (behind a slow 10 s look)
+# could outlast the send's place-by margin and be killed with the order's fate unrecorded. A look that
+# cannot start in time is skipped, and the order is ambiguous (the batch stops, never a resend).
+LOOK_SLACK_S = 1.0
+# The longest `place_moc` can take: the last look starts by SECOND_LOOK_S + LOOK_SLACK_S and ends within
+# REQUEST_TIMEOUT_S. quantt/twin/config.py SEND_PLACE_MARGIN_S must exceed it (pinned by a test).
+ACK_BUDGET_S = SECOND_LOOK_S + LOOK_SLACK_S + REQUEST_TIMEOUT_S
 ACK_POLL_S = 0.1
 
 # ib_async 2.1.0's OrderStatus.DoneStates, measured 2026-09-13 and again on this machine 2026-11-25:
@@ -902,8 +910,9 @@ class IBKRClient:
                 warned = status == VALIDATION_ERROR or bool(self._warnings_of(trade))
                 elapsed = self._monotonic() - t0
                 timed_out, final = elapsed >= ACK_WAIT_S, elapsed >= SECOND_LOOK_S
-                if (warned and requeries == 0) or (timed_out and not asked_at_deadline) \
-                        or (final and not asked_second):
+                in_time = elapsed <= SECOND_LOOK_S + LOOK_SLACK_S       # a look may still start (ACK_BUDGET_S)
+                if in_time and ((warned and requeries == 0) or (timed_out and not asked_at_deadline)
+                                or (final and not asked_second)):
                     asked_at_deadline = asked_at_deadline or timed_out
                     asked_second = asked_second or final
                     found, note = self._find_open(trade)
@@ -917,6 +926,7 @@ class IBKRClient:
                                      "Gateway's open orders, so counted live (team lead 2026-11-29)")
                     if found is not None or status in ACCEPTED_STATUSES | REJECTED_STATUSES:
                         break
+                    continue                                 # re-read the clock: the look itself took time
                 if final:
                     break
                 self._wait(ACK_POLL_S)

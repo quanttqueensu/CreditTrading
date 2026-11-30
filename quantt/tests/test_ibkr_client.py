@@ -214,6 +214,40 @@ def test_an_order_the_gateway_lists_only_at_the_second_look_is_live():
     assert [s for _, s, _ in w.placed] == ["PDI"]
 
 
+
+@pytest.mark.parametrize("warn", [False, True])
+def test_slow_looks_never_outlast_the_budget_and_a_late_look_is_skipped(warn):
+    """Release check of 2d358c8: every open-order look may take up to REQUEST_TIMEOUT_S. Here each takes
+    29 s. place_moc must end within ACK_BUDGET_S, and a look that could only start after
+    SECOND_LOOK_S + LOOK_SLACK_S is skipped: the order is ambiguous and the batch stops (never resent)."""
+    w = F.World()
+    if warn:
+        w.warn = {"PDI": (404, "absent")}
+    else:
+        w.silent = {"PDI"}
+    t = [0.0]
+
+    def mono():
+        t[0] += 0.1
+        return t[0]
+    c = I.IBKRClient(cfg(), mode="trade", ib_module=F.stub_module(w), sleep=lambda s: None, monotonic=mono)
+    c.connect()
+    c.qualify(["PDI"])
+    looks = []
+    real = c.ib.reqAllOpenOrders
+
+    def slow():
+        looks.append(round(t[0], 1))
+        t[0] += 29.0
+        return real()
+    c.ib.reqAllOpenOrders = slow
+    r = c.place_moc("PDI", 7, "sell", "x")
+    assert r["accepted"] is None and r["found_open"] is False
+    assert r["ack_s"] <= I.ACK_BUDGET_S
+    assert all(at <= I.SECOND_LOOK_S + I.LOOK_SLACK_S for at in looks), looks
+    assert [s for _, s, _ in w.placed] == ["PDI"]
+
+
 # -- reads ----------------------------------------------------------------------
 
 def test_open_orders_union_both_calls_across_client_ids():

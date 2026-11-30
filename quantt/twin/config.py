@@ -55,12 +55,13 @@ TWIN_LOCK_WAIT_S = 90.0
 
 # THE SEND'S PLACEMENT DEADLINE AND RUN LIMIT (final check, 2026-11-25; replaces a limit counted from the
 # run's start, which would have cut a slow but healthy batch of 200-300 orders short at 12:37).
-#   place_by  = stop_batch - SEND_PLACE_MARGIN_S: 12:47 on a 13:00 close, 15:47 on a 16:00 close. The
+#   place_by  = stop_batch - SEND_PLACE_MARGIN_S: 12:46:30 on a 13:00 close, 15:46:30 on a 16:00 close. The
 #               batch places nothing from then on, and records the rest as a cut-off (times()).
 #   the kill  = SEND_RUN_LIMIT_S after the unit starts (install_twin_vm.sh TimeoutStartSec, pinned to
 #               this by a test): from the first slot that is stop_batch itself, 12:48 / 15:48, a minute
-#               after place_by and two before the freeze. It is the backstop only: every IBKR request is
-#               bounded by REQUEST_TIMEOUT_S, and an order's acknowledgement by ACK_WAIT_S (10 s).
+#               90 s after place_by and two minutes before the freeze. It is the backstop only: every IBKR
+#               request is bounded by REQUEST_TIMEOUT_S, and one order's placement by ibkr.ACK_BUDGET_S (61 s:
+#               the open-order looks at ACK_WAIT_S and SECOND_LOOK_S, the last starting by SECOND_LOOK_S + 1 s).
 # WHY THIS NEVER SENDS TWICE. While the first slot's run is still going, the backup slot's timer starts
 # nothing: a timer that fires on a oneshot that is still activating is merged into its running start job,
 # and "if the unit is already active when the timer elapses, it is not restarted" [S: systemd.timer(5);
@@ -68,7 +69,10 @@ TWIN_LOCK_WAIT_S = 90.0
 # wrote exclusively before its first order and never removes, or on the order log's intent lines and any
 # order resting at IBKR (quantt/twin/guard.py). A first run that ended before STARTED sent nothing.
 # A backup that starts at 12:40 is killed at 12:58; it places nothing after 12:47 all the same.
-SEND_PLACE_MARGIN_S = 60
+# 90 s since 2026-11-29 (release check of 2d358c8): it must exceed broker.ibkr.ACK_BUDGET_S (61 s), the
+# longest one order's placement can take, so an order placed just before place_by is settled before
+# the kill. Pinned by quantt/twin/tests/test_hung_gateway.py.
+SEND_PLACE_MARGIN_S = 90
 # The port filter's verdict, written by root's check (quantt/deploy/vm/ibgw_check_firewall.sh --status)
 # into root's own directory, never into the twin's state, which quantt owns (final check, 2026-11-25).
 FIREWALL_STATUS = Path("/run/quantt-ibgw-status/firewall.json")
