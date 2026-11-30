@@ -6407,3 +6407,15 @@ that adds it does not exist when it is written.
 - source: `quantt/broker/ibkr.py` @ `bf9bb7e` (`place_moc`, ACK_WAIT_S); `quantt/twin/config.py` @ `bf9bb7e` (SEND_PLACE_MARGIN_S)
 - supports: §5
 - status: current
+
+### E-2026-11-30-62 · Result and ruling: IBKR paper lists an MOC order at the first look, 1.0 s; the twin asks once a second and then watches the listed order for a refusal
+- kind: result
+- era: ALPACA
+- date: 2026-11-30
+- figures:
+  - the team lead's rulings, by question prompt: "Rush a fix for today" (after the release check of 256e4b0 was NO-GO on a refusal arriving after the listing) and "Yes, send the 1 test order" [S]
+  - one BUY 1 PCN MOC on IBKR paper at 11:23 New York (client 77), timed every 0.2 s: listed among the Gateway's open orders at the first look, 1.0 s; permanent id at 1.21 s; PendingSubmit for the whole 15 s, no message; cancelled (error 202), 0 open orders after [V]
+  - the design shipped for the twin: looks once a second from 1 s to 10 s, a last look at 30 s; a listed order's status watched for a refusal, 10 s for the closing leg of a change of side and an opening short, 3 s otherwise; one placeOrder, never a resend [S]
+- source: `quantt/broker/ibkr.py` @ `256e4b0` (`place_moc`, the version this fixes); `docs/SYSTEM.md` @ `256e4b0` (§5, the block this commit extends)
+- supports: §5
+- status: current

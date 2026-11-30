@@ -751,9 +751,12 @@ books run byte-identically, and the twin only imports their checks and the ledge
   labelled difference from the Alpaca books, which scale.
 - **Rule 2 and rejections.** STARTED is written exclusively before the first order and holds the
   whole plan; an `intent` line is fsynced before each `placeOrder`. A rejection skips that symbol
-  (a refused short is named); an order not acknowledged and not among the Gateway's open orders at
-  `ACK_WAIT_S` (10 s) or at `SECOND_LOOK_S` (30 s) stops the batch (team lead 2026-11-29), and
-  nothing is ever resent; the backup slot then refuses (STARTED without DONE).
+  (a refused short is named). An order without a definite status is looked for among the Gateway's
+  open orders once a second from 1 s to `ACK_WAIT_S` (10 s), then once more at `SECOND_LOOK_S`
+  (30 s); once listed, its status is watched for a refusal (10 s for the closing leg of a change of
+  side and an opening short, 3 s otherwise; `run.watch_for`), then it is live. One never listed
+  stops the batch (team lead 2026-11-29 and 2026-11-30), and nothing is ever resent; the backup slot
+  then refuses (STARTED without DONE).
 - **When an opening leg fails (re-review 3).** For a change-of-side symbol, the slugs opening the
   new side get only what filled beyond the closing: a refused, skipped or unfilled leg 2 leaves them
   at their current shares (or at zero, if they held the old side), and only the closing side shares

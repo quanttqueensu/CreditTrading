@@ -722,6 +722,7 @@ def _transmit(deps, client, state, day, F, close, t, orders, sha, record, epoch_
         log = day / "orders.jsonl"
         sent, rejected, stopped = [], [], None
         refused_close = set()
+        flips = {o.symbol for o in orders if o.leg == 2}     # a change of side: its leg 1 is the closing leg
         for i, o in enumerate(orders):
             if o.leg == 2 and o.symbol in refused_close:
                 rec.append_jsonl(log, {"event": "skipped_open_leg", "order_ref": o.order_ref, "symbol": o.symbol,
@@ -744,7 +745,8 @@ def _transmit(deps, client, state, day, F, close, t, orders, sha, record, epoch_
                 # 6376a3a), so its fills are the twin's even if nothing after that comes back.
                 res = client.place_moc(o.symbol, o.qty, o.side, o.order_ref,
                                        on_submitted=lambda ids: rec.append_jsonl(
-                                           log, {"event": "submitted", **ids, "at": deps.utcnow()}))
+                                           log, {"event": "submitted", **ids, "at": deps.utcnow()}),
+                                       watch_s=watch_for(o, flips))
             except Exception as e:  # noqa: BLE001 -- recorded; the batch stops; never resent
                 rec.append_jsonl(log, {"event": "error", "order_ref": o.order_ref, "symbol": o.symbol,
                                        "error": f"{type(e).__name__}: {e}", "at": deps.utcnow()})
@@ -769,6 +771,16 @@ def _transmit(deps, client, state, day, F, close, t, orders, sha, record, epoch_
               + (f"; STOPPED: {stopped}" if stopped else ""), file=out)
         return _finish(deps, state, day, record, EXIT_FAIL if stopped else EXIT_SENT, scheduled=True)
 
+
+
+def watch_for(o, flips: set) -> float:
+    """How long `place_moc` watches a listed order's status for a refusal (release check of 256e4b0; team
+    lead 2026-11-30, "Rush a fix for today"). The full ACK_WAIT_S where a refusal changes what the twin
+    does next: the closing leg of a change of side (refused, its opening leg is not sent; combine.py) and
+    an opening short (a refused short is named). REFUSAL_WATCH_S for the rest, so a day's batch fits
+    before place_by: about 1 s to be listed (measured 2026-11-30) plus the watch."""
+    from quantt.broker.ibkr import ACK_WAIT_S, REFUSAL_WATCH_S
+    return ACK_WAIT_S if (o.leg == 1 and o.symbol in flips) or o.opens_short else REFUSAL_WATCH_S
 
 
 def _ambiguous_stop(symbol: str, res: dict) -> str:

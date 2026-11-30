@@ -107,6 +107,40 @@ def test_a_warned_then_cancelled_first_leg_sends_no_second_leg(tmp_path):
     assert placed[0]["accepted"] is False and placed[0]["warnings"] == [321]
 
 
+
+def test_a_first_leg_refused_after_its_listing_sends_no_second_leg(tmp_path):
+    """Release check of 256e4b0: leg 1 of a change of side listed at once and refused a few seconds later
+    read as live, so leg 2 went (combine.py: "if leg 1 is refused leg 2 is not sent"). A closing leg is
+    watched for the full ACK_WAIT_S (run.watch_for)."""
+    st, w, mk, d, out = world_and_books(tmp_path, legacy={"NAD": 40})     # NAD: +40 now, -30 wanted
+    armed(st)
+    w.refused_after_listing = {"NAD": 40}
+    t = [0.0]
+
+    def mono():
+        t[0] += 0.05
+        return t[0]
+    w.clock = lambda: t[0]
+    mod = F.stub_module(w)
+    c = I.IBKRConfig("127.0.0.1", 4002, 31, F.ACCOUNT)
+    d.ibkr = lambda mode: I.IBKRClient(c, mode=mode, ib_module=mod, sleep=lambda s: None, monotonic=mono)
+    run.send(d)
+    nad = [o for _, sym, o in w.placed if sym == "NAD"]
+    assert len(nad) == 1, out.getvalue()                     # leg 1 only
+    events = [json.loads(x) for x in (st["twin"] / DAY / "orders.jsonl").read_text().splitlines()]
+    assert any(e["event"] == "skipped_open_leg" and e["symbol"] == "NAD" for e in events)
+
+
+def test_the_watch_is_long_for_a_closing_leg_and_an_opening_short_and_short_otherwise():
+    from types import SimpleNamespace as NS
+    flips = {"NAD"}
+    assert run.watch_for(NS(symbol="NAD", leg=1, opens_short=False), flips) == I.ACK_WAIT_S
+    assert run.watch_for(NS(symbol="PDI", leg=1, opens_short=True), flips) == I.ACK_WAIT_S
+    assert run.watch_for(NS(symbol="NAD", leg=2, opens_short=True), flips) == I.ACK_WAIT_S
+    assert run.watch_for(NS(symbol="NAD", leg=2, opens_short=False), flips) == I.REFUSAL_WATCH_S
+    assert run.watch_for(NS(symbol="PDI", leg=1, opens_short=False), flips) == I.REFUSAL_WATCH_S
+
+
 def test_the_open_order_query_never_reads_the_clients_own_cache():
     w = F.World()
     w.warn = {"PDI": (404, "open")}
