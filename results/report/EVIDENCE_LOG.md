@@ -6381,3 +6381,16 @@ that adds it does not exist when it is written.
 - source: `src/deploy/sleeves/cef_discount.py` @ `afc68fb` (the weight targets' reason line); `quantt/session/decide.py` @ `afc68fb` (`plan_sha`)
 - supports: §5
 - status: current
+
+### E-2026-11-30-60 · Release: release-20261129-3 installed for the twin and the site on Monday morning; the shared Alpaca clone stays at release-20261129-2
+- kind: release
+- era: ALPACA
+- date: 2026-11-30
+- figures:
+  - release-20261129-3 = bf9bb7e, merged through PR #134 after a release check GO (the check of 2d358c8 was NO-GO on the twin's placement bound and is fixed in bf9bb7e) [S]
+  - the twin re-installed from its own clone at 09:27 New York and its send restored to DRY_RUN=0 with AUTO_ARMED present; the live code reads SEND_PLACE_MARGIN_S 90, ACK_BUDGET_S 61, SECOND_LOOK_S 30; the Gateway logged in [S]
+  - the site's clone moved from release-20261124-20 and rebuilt: the latest-session capital sums to the AUM and each book's P&L is its record's 27 Nov row; the Event Book's positions are dated 25 Nov [S]
+  - the shared Alpaca clone (core, C4, events) was left at release-20261129-2 on a trading morning: its only change in this release is C4's reason text [S]
+- source: `quantt/twin/config.py` @ `bf9bb7e`; `quantt/broker/ibkr.py` @ `bf9bb7e`; `dashboard/build.py` @ `bf9bb7e`
+- supports: §5
+- status: current
