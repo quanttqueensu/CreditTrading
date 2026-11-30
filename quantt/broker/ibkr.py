@@ -148,16 +148,20 @@ FX_BAR_DURATION = "3 D"      # the USD rate bar's request (fx_daily_bar): the ne
 # would read as an unresponsive Gateway (release check of 6376a3a).
 FX_BAR_TIMEOUT_S = 15.0
 LOCK_POLL_S = 0.5            # how often a waiting client re-tries the session lock (no socket meanwhile)
-# The deadline of the frequent looks, and the longest status watch after a listing. `ack_s` in the
-# runner's order log is the time to the listing plus the watch (measured 2026-11-30: listed at 1.0 s).
+# The deadline of the frequent looks, and the longest status watch, both counted from placement. `ack_s`
+# in the runner's order log is about the larger of the time to the listing and the watch (measured
+# 2026-11-30: listed at 1.0 s), not their sum.
 ACK_WAIT_S = 10.0
 # The frequent looks before ACK_WAIT_S (2026-11-30): an MOC order on IBKR paper keeps PendingSubmit until
 # the close, so the open-order look is the acknowledgement; asked once a second from 1 s, a listed order
 # costs about a second instead of ten. Each look is one reqAllOpenOrders, bounded by REQUEST_TIMEOUT_S.
 LOOK_FROM_S = 1.0
 LOOK_EVERY_S = 1.0
-# After an order is listed, its status is still watched for a refusal until the caller's `watch_s` (release
-# check of 256e4b0: stopping at the listing let a refusal seconds later read as live). The twin passes
+# After an order is listed, its status is still watched for a refusal until the caller's `watch_s` after
+# PLACEMENT (release check of 256e4b0: stopping at the listing let a refusal seconds later read as live;
+# team lead 2026-11-30, "From placement"). An order listed at 1 s on a 3 s watch is watched about 2 s;
+# one listed only after `watch_s` (the 10 s or 30 s look) is not watched at all, a gap ruled to be
+# fixed (release check of 7f310aa). The twin passes
 # ACK_WAIT_S for the closing leg of a change of side and for an opening short, and this for the rest.
 # Measured 2026-11-30 (one BUY 1 PCN MOC on IBKR paper): listed at the first look, 1.0 s; permId at
 # 1.21 s; PendingSubmit for the whole 15 s. How soon IBKR sends a refusal is not measured [U].
@@ -939,8 +943,9 @@ class IBKRClient:
                 warned = status == VALIDATION_ERROR or bool(self._warnings_of(trade))
                 elapsed = self._monotonic() - t0
                 if listed_at is not None:
-                    # Listed: no more looks. Its status is watched for a refusal until `watch_s` (release
-                    # check of 256e4b0), then it counts as live; a refusal in that time is a refusal.
+                    # Listed: no more looks. Its status is watched for a refusal until `watch_s` after
+                    # placement (release check of 256e4b0; team lead 2026-11-30, "From placement"), then
+                    # it counts as live; a refusal in that time is a refusal.
                     if elapsed >= watch_s:
                         break
                     self._wait(ACK_POLL_S)

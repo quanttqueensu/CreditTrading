@@ -753,8 +753,10 @@ books run byte-identically, and the twin only imports their checks and the ledge
   whole plan; an `intent` line is fsynced before each `placeOrder`. A rejection skips that symbol
   (a refused short is named). An order without a definite status is looked for among the Gateway's
   open orders once a second from 1 s to `ACK_WAIT_S` (10 s), then once more at `SECOND_LOOK_S`
-  (30 s); once listed, its status is watched for a refusal (10 s for the closing leg of a change of
-  side and an opening short, 3 s otherwise; `run.watch_for`), then it is live. One never listed
+  (30 s); once listed, its status is watched for a refusal until 10 s after placement for the
+  closing leg of a change of side and an opening or added short, and until 3 s after placement
+  otherwise (`run.watch_for`; team lead 2026-11-30, "From placement"), then it is live. An order
+  listed only after its watch has ended counts as live at once (a fix is ruled). One never listed
   stops the batch (team lead 2026-11-29 and 2026-11-30), and nothing is ever resent; the backup slot
   then refuses (STARTED without DONE).
 - **When an opening leg fails (re-review 3).** For a change-of-side symbol, the slugs opening the

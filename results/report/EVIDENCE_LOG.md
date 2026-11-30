@@ -6419,3 +6419,17 @@ that adds it does not exist when it is written.
 - source: `quantt/broker/ibkr.py` @ `256e4b0` (`place_moc`, the version this fixes); `docs/SYSTEM.md` @ `256e4b0` (§5, the block this commit extends)
 - supports: §5
 - status: current
+
+### E-2026-11-30-63 · Release and ruling: release-20261130-1 (7f310aa) for today's IBKR twin send; the refusal watch is counted from placement
+- kind: release
+- era: ALPACA
+- date: 2026-11-30
+- figures:
+  - the release check of 7f310aa (run of 11:35 New York) was cut off at its decision step by a laptop reboot at about 12:04; its finished parts: pytest exit 0, doc audit 0 DRIFT, orient exit 0, the cef preview 4 orders matching the VM's decided plan, and two independent reviews (quant-reviewer, execution-engineer) with no blocking order-path defect [S]
+  - both reviewers: the watch ends `watch_s` after placement, not after the listing, so an order listed only at the 10 s or 30 s look is not watched after its listing (the release it replaces counted such an order live at once too); one reviewer: a refused order's note says "counted live" and the last-5 message list can drop IBKR's refusal text [S]
+  - the twin's dry run at 12:08 New York (release-20261129-3, nothing sent): 223 MOC orders, est. $424,518 traded, 205 buys and 18 sells; 18 orders on the 10 s watch (17 opening or added shorts, and MHD's closing leg); est. about 14 minutes from the first order, against the 15:46:30 place-by [V]
+  - the team lead's rulings, by question prompt, shown that list: "Ship, keep twin armed" and "From placement; fix late case tonight" [S]
+  - merged through PR #135 (merge 9746c0b); release-20261130-1 tags 7f310aa [V]
+- source: `quantt/broker/ibkr.py` @ `7f310aa` (`place_moc`, REFUSAL_WATCH_S); `quantt/twin/run.py` @ `7f310aa` (`watch_for`)
+- supports: §5
+- status: current
