@@ -72,7 +72,7 @@ kill -0 "${XVFB_PID}" 2>/dev/null || { echo "REFUSED: Xvfb did not start" >&2; e
 export DISPLAY="${DISPLAY_NUM}"
 
 # --on2fatimeout=exit: a two-factor prompt nobody answers ends the run; systemd restarts it later
-# (Restart=on-failure, RestartSec), and meanwhile the twin's probe reads "logged out".
+# (Restart=always since 2026-11-29, RestartSec), and meanwhile the twin's probe reads "logged out".
 exec "${IBC}/scripts/ibcstart.sh" "${MAJOR}" --gateway --mode=paper \
   "--tws-path=${JTS}" "--tws-settings-path=${JTS}" "--ibc-path=${IBC}" "--ibc-ini=${INI}" \
   "--java-path=${JAVA_BIN}" \

@@ -47,7 +47,12 @@ SERVICE="quantt-c4-shadow-feed.service"
 TIMER="quantt-c4-shadow-feed.timer"
 # every runtime directory a book's key or settings live in (quantt/deploy/install_vm.py, the events and shadow
 # installers); the script's check refuses if one it does not know about is reachable
-KEY_DIRS="/run/quantt /run/quantt-c4 /run/quantt-events /run/quantt-shadow /run/quantt-reports /run/quantt-reports-cef-pnl /run/quantt-reports-c4-pnl /run/quantt-site"
+# The IBKR twin's runtime folders too (release-20261129-1 install, 2026-11-29: the exporter refused, correctly,
+# because /run/quantt-ibgw and /run/quantt-twin were reachable). /run/quantt-ibgw-ibc holds the Gateway's
+# rendered IBC config, with the paper login, mode 0700 to quantt, the user this unit runs as: only the sandbox
+# keeps it out. scripts/ops/tests/test_c4_shadow_feed.py fails when an installer names a /run/quantt* folder
+# missing here.
+KEY_DIRS="/run/quantt /run/quantt-c4 /run/quantt-events /run/quantt-shadow /run/quantt-reports /run/quantt-reports-cef-pnl /run/quantt-reports-c4-pnl /run/quantt-site /run/quantt-ibgw /run/quantt-ibgw-ibc /run/quantt-ibgw-status /run/quantt-twin"
 CALENDARS="*-*-* 22,23,00:15,45:00|*-*-* 01:15:00|*-*-* 06:15,45:00|*-*-* 07:15:00"
 
 MODE="install"
@@ -127,7 +132,9 @@ check_safe_to_reload() {
   [ -z "${jobs}" ] || die "a quantt job is queued or running: ${jobs}"
   running="$(systemctl list-units --type=service --state=activating,running --no-legend --plain 'quantt-*')" \
     || die "cannot list the running quantt units"
-  active="$(printf '%s\n' "${running}" | awk 'NF {print $1}' | tr '\n' ' ')"
+  # quantt-ibgw.service is the IBKR Gateway, which runs all the time by design (the twin); it is not a book's
+  # job, and counting it refused every install (2026-11-29). Every other running quantt service still refuses.
+  active="$(printf '%s\n' "${running}" | awk 'NF && $1 != "quantt-ibgw.service" {print $1}' | tr '\n' ' ')"
   [ -z "$(echo "${active}" | tr -d ' ')" ] || die "a quantt job is running: ${active}; run this between the books' jobs"
   loaded="$(systemctl list-units --all --no-legend --plain 'quantt-*')" || die "cannot list the quantt units"
   stale=""

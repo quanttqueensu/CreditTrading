@@ -652,11 +652,14 @@ RuntimeDirectory=quantt-ibgw-ibc
 RuntimeDirectoryMode=0700
 WorkingDirectory=${JTS}
 Environment=HOME=${RUN_HOME}
+# Restart=always (2026-11-29): IBC's Sunday 03:00 restart ENDS the process with status 0, and under
+# Restart=on-failure systemd left the Gateway down all Sunday (release-20261129-1's install found it).
+# A person's `systemctl stop` still stops it: systemd never restarts a unit stopped by hand.
 # Re-review N2: the Gateway does not start unless the port filter is loaded (as root: the "+").
 ExecStartPre=+/bin/sh ${BIN}/ibgw_check_firewall.sh $(id -u "${RUN_USER}") $(id -u "${SHADOW_USER}")
 ExecStartPre=/usr/bin/python3 -I -B ${BIN}/ibc_config.py --login-env ${LOGIN_RUN}/login.env --out ${IBC_RUN}/config.ini --api-port ${GW_PORT} --order-precautions ${PRECAUTIONS}
 ExecStart=/bin/sh ${BIN}/ibgw_run.sh ${GW_MAJOR} ${JTS} ${IBC_DIR} ${IBC_RUN}/config.ini
-Restart=on-failure
+Restart=always
 RestartSec=300
 MemoryHigh=${MEM_HIGH}
 MemoryMax=${MEM_MAX}

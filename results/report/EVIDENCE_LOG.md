@@ -6306,3 +6306,36 @@ that adds it does not exist when it is written.
 - source: `docs/SYSTEM.md` @ `e0c6274` (§5 "Team lead, 2026-11-29 — Friday's two failures, fixed before the Sunday release")
 - supports: §5
 - status: supersedes, for the release hour only, E-2026-11-26-61's "sunday 4pm"
+
+### E-2026-11-29-62 · Release: release-20261129-1 installed on the VM; the core, C4, events and twin books all armed after it
+- kind: release
+- era: ALPACA
+- date: 2026-11-29
+- figures:
+  - release-20261129-1 = eb26eab, merged to main through PR #132 after a release check GO (the checks re-run with a copy of the VM's panel; the two reviews of the same commit reused), after two NO-GO checks whose findings were fixed [S]
+  - the preview at the tag built the same 4-order core plan for 2026-11-30 as the VM's own, plan_sha f06f4b7a…; the replay of the VM's day records refused 0 runs now (core 104 replayed, C4 32) [S]
+  - after the installs every send unit reads DRY_RUN=0 with AUTO_ARMED present (core, C4, events, twin); the VM rebooted first; the Gateway logged in by itself [S]
+- source: `docs/SYSTEM.md` @ `eb26eab` (§5, the 2026-11-29 block); `quantt/deploy/install_vm.py` @ `eb26eab`
+- supports: §5
+- status: current
+
+### E-2026-11-29-63 · Incident: the IBKR Gateway was down all Sunday after IBC's 03:00 exit, and the C4 shadow feed refused at its first install
+- kind: incident
+- era: ALPACA
+- date: 2026-11-29
+- figures:
+  - the Gateway unit exited with status 0 at 03:00 on Sunday 2026-11-29 and, under Restart=on-failure, was not restarted until the release's reboot [S]
+  - the C4 feed installer refused while the Gateway ran (it counted it as a book's job); run with the Gateway stopped, the exporter refused, correctly, because the twin's runtime folders were reachable from its unit; no feed file was written [S]
+- source: `quantt/deploy/install_twin_vm.sh` @ `eb26eab` (Restart=on-failure); `scripts/ops/deploy/install_c4_shadow_feed_vm.sh` @ `eb26eab` (KEY_DIRS and the running-job check)
+- supports: §5
+- status: current
+
+### E-2026-11-29-64 · Rulings: the core and C4 books stay armed through the install; the Gateway and C4 feed fixes ship tonight as release-20261129-2
+- kind: ruling
+- era: ALPACA
+- date: 2026-11-29
+- figures:
+  - none (a ruling): "Yes, keep both armed"; "Fix (1) and (2) tonight", as `docs/SYSTEM.md` §5 quotes them
+- source: `docs/SYSTEM.md` @ `eb26eab` (§5, the 2026-11-29 block that this commit extends)
+- supports: §5
+- status: current

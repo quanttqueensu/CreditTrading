@@ -494,3 +494,9 @@ from a named source; [doc] copied from a named note.
 - **Earnings drift in smaller stocks** (E-2026-11-15-15). On stocks ranked 1,501 to 4,000, buying the top tenth by analyst surprise for 40 sessions against IWM is 1.27 gross (t 6.42), positive in every era; the same rule on the 1,500 largest was 0.21. An independent review re-derived it and found no lookahead. It is about 1.1 with conservative release timing and 0.7 with the surprise a free feed supplies. Not on shadow: needs a small-stock panel and an earnings feed [V: `results/ideas/2026-11-15_pead_small.md`].
 - **Merger targets too small for funds** (E-2026-11-15-14). Wider spread per deal, more breaks, a worse book (0.32 over bills). Set aside.
 
+
+## 2026-11-29 (Sun)
+
+- **Friday's IBKR twin session stopped after its first order and the events book planned nothing** (E-2026-11-27-60). Both fixed before the release (team lead: "Fix both, then release"; E-2026-11-29-61).
+- **release-20261129-1 installed** (E-2026-11-29-62), after two NO-GO release checks whose findings were fixed. The VM rebooted first. Core and C4 stayed armed ("Yes, keep both armed"); events and the twin were restored to armed as ruled on 2026-11-26.
+- **Found at the install** (E-2026-11-29-63): the Gateway had been down since IBC's Sunday 03:00 exit, and the C4 shadow feed refused. Both fixed in release-20261129-2 the same evening (E-2026-11-29-64).
