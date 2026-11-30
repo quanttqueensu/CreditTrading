@@ -6394,3 +6394,16 @@ that adds it does not exist when it is written.
 - source: `quantt/twin/config.py` @ `bf9bb7e`; `quantt/broker/ibkr.py` @ `bf9bb7e`; `dashboard/build.py` @ `bf9bb7e`
 - supports: §5
 - status: current
+
+### E-2026-11-30-61 · Result: on IBKR paper an MOC order stays PendingSubmit until the close and is listed among the Gateway's open orders, so waiting 10 s per order fits only part of a day's batch; the twin now asks once a second
+- kind: result
+- era: ALPACA
+- date: 2026-11-30
+- figures:
+  - the team lead's rulings, by question prompt: of four reliability steps, "Watch today's 15:30 send" and "Ack rehearsal order"; then, shown the exact list, "Yes, send these two" [S]
+  - the rehearsal at 10:07 New York, on the twin's IBKR paper account, client 77, through the production `place_moc`: a 1-share MOC buy and a 1-share MOC short, both PendingSubmit for the whole 10 s with no warning, both listed among the Gateway's open orders with a permanent id at the 10 s look and counted live; both cancelled (error 202, order canceled) and 0 open orders left [V]
+  - the twin's dry run for 2026-11-30: 223 MOC orders; at about 10 s an order, about 98 fit before the 15:46:30 place-by [V]
+  - the fix: from 1 s the client asks the Gateway's open orders once a second until 10 s, then a last time at 30 s; the 61 s bound and never a resend are unchanged [S]
+- source: `quantt/broker/ibkr.py` @ `bf9bb7e` (`place_moc`, ACK_WAIT_S); `quantt/twin/config.py` @ `bf9bb7e` (SEND_PLACE_MARGIN_S)
+- supports: §5
+- status: current

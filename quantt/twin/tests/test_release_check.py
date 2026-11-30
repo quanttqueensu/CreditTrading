@@ -65,8 +65,8 @@ def test_validation_error_with_the_order_absent_is_ambiguous_never_refused():
     w = F.World()
     w.warn = {"PDI": (404, "absent")}
     r = trade_client(w).place_moc("PDI", 10, "sell", "twin-20261127-PDI-1")
-    # three looks: at once (the warning), at ACK_WAIT_S and at SECOND_LOOK_S (team lead 2026-11-29)
-    assert r["accepted"] is None and not r["found_open"] and r["requeries"] == 3
+    # at once (the warning), then until ACK_WAIT_S and at SECOND_LOOK_S (team lead 2026-11-29; 2026-11-30)
+    assert r["accepted"] is None and not r["found_open"] and r["requeries"] >= 3
 
 
 def test_a_real_rejection_is_refused():

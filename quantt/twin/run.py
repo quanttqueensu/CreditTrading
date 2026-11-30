@@ -730,7 +730,7 @@ def _transmit(deps, client, state, day, F, close, t, orders, sha, record, epoch_
             now = (deps.utcnow() + skew).astimezone(gt.ET)
             if now >= t["place_by"]:
                 # The session's own deadline (config.SEND_PLACE_MARGIN_S before the batch stop), never a
-                # count from the run's start; the unit's kill a minute later is the backstop.
+                # count from the run's start; the unit's kill 90 s later is the backstop.
                 stopped = (f"cutoff: {now:%H:%M:%S} ET is at or after {t['place_by']:%H:%M:%S} ET "
                            f"(the batch stop {t['stop_batch']:%H:%M} less {config.SEND_PLACE_MARGIN_S} s)")
                 for o2 in orders[i:]:

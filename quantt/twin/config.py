@@ -58,7 +58,7 @@ TWIN_LOCK_WAIT_S = 90.0
 #   place_by  = stop_batch - SEND_PLACE_MARGIN_S: 12:46:30 on a 13:00 close, 15:46:30 on a 16:00 close. The
 #               batch places nothing from then on, and records the rest as a cut-off (times()).
 #   the kill  = SEND_RUN_LIMIT_S after the unit starts (install_twin_vm.sh TimeoutStartSec, pinned to
-#               this by a test): from the first slot that is stop_batch itself, 12:48 / 15:48, a minute
+#               this by a test): from the first slot that is stop_batch itself, 12:48 / 15:48,
 #               90 s after place_by and two minutes before the freeze. It is the backstop only: every IBKR
 #               request is bounded by REQUEST_TIMEOUT_S, and one order's placement by ibkr.ACK_BUDGET_S (61 s:
 #               the open-order looks at ACK_WAIT_S and SECOND_LOOK_S, the last starting by SECOND_LOOK_S + 1 s).
@@ -68,7 +68,7 @@ TWIN_LOCK_WAIT_S = 90.0
 # not tried on the VM]. A backup that does start (the first run ended) refuses on STARTED, which the first
 # wrote exclusively before its first order and never removes, or on the order log's intent lines and any
 # order resting at IBKR (quantt/twin/guard.py). A first run that ended before STARTED sent nothing.
-# A backup that starts at 12:40 is killed at 12:58; it places nothing after 12:47 all the same.
+# A backup that starts at 12:40 is killed at 12:58; it places nothing after 12:46:30 all the same.
 # 90 s since 2026-11-29 (release check of 2d358c8): it must exceed broker.ibkr.ACK_BUDGET_S (61 s), the
 # longest one order's placement can take, so an order placed just before place_by is settled before
 # the kill. Pinned by quantt/twin/tests/test_hung_gateway.py.

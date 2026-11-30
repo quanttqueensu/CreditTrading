@@ -142,6 +142,11 @@ LOCK_POLL_S = 0.5            # how often a waiting client re-tries the session l
 # yet: the IBKR-era record kept no acknowledgement times. The read-only week and the first armed
 # sends measure it (`ack_s` in the runner's order log).
 ACK_WAIT_S = 10.0
+# The frequent looks before ACK_WAIT_S (2026-11-30): an MOC order on IBKR paper keeps PendingSubmit until
+# the close, so the open-order look is the acknowledgement; asked once a second from 1 s, a listed order
+# costs about a second instead of ten. Each look is one reqAllOpenOrders, bounded by REQUEST_TIMEOUT_S.
+LOOK_FROM_S = 1.0
+LOOK_EVERY_S = 1.0
 # The LAST open-order look for an order that is still unanswered (team lead 2026-11-29, "Second look at
 # 30 s"). Nobody has measured how soon the Gateway lists a PendingSubmit order [U]: on 2026-11-27 it
 # listed one ten minutes later, and whether a 10 s look finds it is unknown. Each unanswered order
@@ -901,17 +906,22 @@ class IBKRClient:
             on_submitted(dict(ids))
         status, found, requeries, notes = self._status_of(trade), None, 0, []
         asked_at_deadline = asked_second = False
+        next_look = LOOK_FROM_S
         try:
             # Wait for a definite status. A warning (ValidationError) is not one: the order may be live, so
-            # ask the Gateway's open orders at once (IB_WARNING_CODES). At ACK_WAIT_S ask once more, with or
-            # without a warning: a silent order may be resting at the Gateway (2026-11-27). Not listed then,
-            # keep waiting, and ask a last time at SECOND_LOOK_S (team lead 2026-11-29, "Second look at 30 s").
+            # ask the Gateway's open orders at once (IB_WARNING_CODES). Without one, ask from LOOK_FROM_S every
+            # LOOK_EVERY_S until ACK_WAIT_S: IBKR paper never gives an MOC order a definite status before the
+            # close (the rehearsal of 2026-11-30: a buy and a short both stayed PendingSubmit, and both were
+            # listed among the Gateway's open orders by the look at 10 s), so waiting the whole 10 s for each
+            # order fits only about 98 of a 223-order batch before place_by. Not listed by ACK_WAIT_S, keep
+            # waiting and ask a last time at SECOND_LOOK_S (team lead 2026-11-29, "Second look at 30 s").
             while status not in ACCEPTED_STATUSES | REJECTED_STATUSES:
                 warned = status == VALIDATION_ERROR or bool(self._warnings_of(trade))
                 elapsed = self._monotonic() - t0
                 timed_out, final = elapsed >= ACK_WAIT_S, elapsed >= SECOND_LOOK_S
                 in_time = elapsed <= SECOND_LOOK_S + LOOK_SLACK_S       # a look may still start (ACK_BUDGET_S)
-                if in_time and ((warned and requeries == 0) or (timed_out and not asked_at_deadline)
+                early = not timed_out and elapsed >= next_look         # the frequent looks before ACK_WAIT_S
+                if in_time and ((warned and requeries == 0) or early or (timed_out and not asked_at_deadline)
                                 or (final and not asked_second)):
                     asked_at_deadline = asked_at_deadline or timed_out
                     asked_second = asked_second or final
@@ -920,12 +930,13 @@ class IBKRClient:
                     if note:
                         notes.append(note)
                     status = self._status_of(trade)      # a re-query refreshes ib_async's own status
-                    if found is not None and timed_out and not warned \
+                    if found is not None and not warned \
                             and status not in ACCEPTED_STATUSES | REJECTED_STATUSES:
-                        notes.append(f"no reply within {elapsed:.0f} s (status {status!r}); found among the "
-                                     "Gateway's open orders, so counted live (team lead 2026-11-29)")
+                        notes.append(f"no definite status after {elapsed:.1f} s (status {status!r}); found among "
+                                     "the Gateway's open orders, so counted live (team lead 2026-11-29)")
                     if found is not None or status in ACCEPTED_STATUSES | REJECTED_STATUSES:
                         break
+                    next_look = (self._monotonic() - t0) + LOOK_EVERY_S
                     continue                                 # re-read the clock: the look itself took time
                 if final:
                     break
