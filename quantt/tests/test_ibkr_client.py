@@ -172,7 +172,7 @@ def test_a_silent_order_the_gateway_lists_as_open_is_live_and_one_it_does_not_is
     assert r["requeries"] == 1 and r["perm_id"] == 0
     assert any("found among the Gateway's open orders" in m for m in r["messages"])
     r = c.place_moc("MHD", 1, "buy", "b")                      # silent and NOT at the Gateway
-    assert r["accepted"] is None and r["found_open"] is False and r["requeries"] == 1
+    assert r["accepted"] is None and r["found_open"] is False and r["requeries"] == 2   # 10 s and 30 s
     assert [s for _, s, _ in w.placed] == ["PDI", "MHD"]       # one placeOrder each, never a retry
 
 
@@ -191,6 +191,27 @@ def test_a_failed_deadline_look_stays_ambiguous():
     r = c.place_moc("PDI", 7, "sell", "x")
     assert r["accepted"] is None and r["found_open"] is False
     assert any("open-order query failed" in m for m in r["messages"])
+
+
+
+def test_an_order_the_gateway_lists_only_at_the_second_look_is_live():
+    """Team lead 2026-11-29, "Second look at 30 s": nobody has measured how soon the Gateway lists an
+    unanswered order. Not listed at ACK_WAIT_S, it is asked about once more at SECOND_LOOK_S, and
+    listed then it is live. One placeOrder, never a retry (rule 2)."""
+    w = F.World()
+    w.listed_from_look = {"PDI": 2}                            # absent at the 10 s look, there at the 30 s one
+    t = [0.0]
+
+    def mono():
+        t[0] += 1.0
+        return t[0]
+    c = I.IBKRClient(cfg(), mode="trade", ib_module=F.stub_module(w), sleep=lambda s: None, monotonic=mono)
+    c.connect()
+    c.qualify(["PDI"])
+    r = c.place_moc("PDI", 7, "sell", "twin-20261130-PDI-1")
+    assert r["accepted"] is True and r["found_open"] is True and r["requeries"] == 2
+    assert r["ack_s"] >= I.SECOND_LOOK_S and I.SECOND_LOOK_S == 30.0 and I.ACK_WAIT_S == 10.0
+    assert [s for _, s, _ in w.placed] == ["PDI"]
 
 
 # -- reads ----------------------------------------------------------------------

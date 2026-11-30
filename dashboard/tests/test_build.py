@@ -4,13 +4,15 @@ Carried over from 0.1-draft (Lucy, PR #62): provenance on every figure, gaps nev
 numbers, markup from a record escaped, a dirty snapshot refused with no page written, and the
 AST checks that the dashboard code has no route to a broker or the network."""
 import ast
+import datetime as dt
 import json
 import re
 from pathlib import Path
 
 import pytest
 
-from dashboard import build as B
+from dashboard import build as B, export as E
+from dashboard.tests import synth
 
 DASH = Path(__file__).resolve().parents[1]
 FIXTURE = DASH / "fixtures" / "sample_snapshot.json"
@@ -127,9 +129,12 @@ def test_an_unreadable_book_is_left_out_of_the_portfolio_and_named(snap):
 
 
 def test_the_newest_session_shows_its_after_close_reading_until_the_official_point_lands(snap):
+    """The reading joins the record because it follows the last official close (20 Nov, $100,050): equity
+    minus change is that close. One that does not follow it is not the record and is not shown as the
+    latest session (test_a_book_with_no_joinable_reading_shows_its_records_newest_row)."""
     s = book(snap, "cef")["session"]["value"]
     s["date"] = "2026-11-23"
-    s["equity_snapshot"]["change_usd"] = 123.0
+    s["equity_snapshot"]["equity"], s["equity_snapshot"]["change_usd"] = 100050.0 + 123.0, 123.0
     pnl = page(snap).split("P&amp;L of the latest session", 1)[1].split("</svg>", 1)[0]
     assert "+$123 (after close)" in pnl
     s["date"] = "2026-11-20"                                 # official already covers it: Alpaca's figure, unmarked
@@ -262,15 +267,19 @@ def test_before_its_first_session_closes_the_record_says_when_it_starts(snap, mo
 
 def test_the_positioning_totals_only_when_every_book_is_read_and_priced(snap):
     """The portfolio's bar in each positioning chart is the books' sum, or absent; never a sum over part of
-    the portfolio. A book whose session could not be read is named."""
+    the portfolio. A book whose session could not be read is named. Its P&L and capital are its record's
+    (team lead, 2026-11-29: "Record's newest row"), which was read, so the portfolio's P&L bar and capital
+    stay; only its positions and exposure are not totalled, and the page says why."""
     _evening_of_the_23rd(snap)                                   # every book's latest session on one date
     gross = page(snap).split("Gross exposure, x equity", 1)[1].split("</svg>", 1)[0]
     assert ">Portfolio</text>" in gross
     book(snap, "events")["session"] = {"UNMEASURED": "events/2026-11-23/verify.json: not JSON"}
     h = page(snap)
-    for chart in ("P&amp;L of the latest session", "Gross exposure, x equity", "Positions, long and short"):
+    for chart in ("Gross exposure, x equity", "Net exposure, x equity", "Positions, long and short"):
         assert ">Portfolio</text>" not in h.split(chart, 1)[1].split("</svg>", 1)[0], chart
+    assert ">Portfolio</text>" in h.split("P&amp;L of the latest session", 1)[1].split("</svg>", 1)[0]
     assert "Event Book: session not read." in h
+    assert "No portfolio total for positions and exposure: the Event Book&#x27;s session was not read." in h
 
 
 def test_with_no_portfolio_every_book_left_out_is_named(snap, monkeypatch):
@@ -461,8 +470,13 @@ def _states():
         evening(s)
         book(s, "cef")["official"]["value"]["rows"].pop()
 
+    def event_did_not_trade(s):                              # 27 Nov 2026's case: no verify on the record's newest day
+        event_official(s)
+        book(s, "events")["session"]["value"]["date"] = "2026-11-20"
+
     return {"evening": evening, "morning": morning, "half_morning": half_morning, "event_official": event_official,
-            "event_session_unread": event_session_unread, "core_reading_off_base": core_reading_off_base}
+            "event_session_unread": event_session_unread, "core_reading_off_base": core_reading_off_base,
+            "event_did_not_trade": event_did_not_trade}
 
 
 @pytest.mark.parametrize("state", list(_states()))
@@ -485,6 +499,8 @@ def test_every_figure_of_the_portfolio_agrees_in_every_state(snap, state):
         assert cap == aum == B.usd(pf["aum"][1])
         assert bars["Portfolio"] == B.usd(pf["dated"][-1][2], True)
         assert ps["total"]["pnl"] == pytest.approx(sum(r["pnl"] for r in ps["rows"]))
+        # The capital column sums to the AUM (team lead, 2026-11-29: "Record's newest row").
+        assert ps["total"]["equity"] == pytest.approx(sum(r["equity"] for r in ps["rows"]))
     # Each book's latest-session bar is the same session's figure in its own record on the page.
     for x in pf["books"]:
         r = next((r for r in ps["rows"] if r["b"]["name"] == x["b"]["name"]), None)
@@ -501,3 +517,138 @@ def test_the_states_cover_a_total_and_its_absence(snap):
         f(s)
         seen.add(B.positioning(s, B.portfolio(s))["total"] is None)
     assert seen == {True, False}
+
+
+# ------------------------------------------------- the latest session is the record's newest row --
+# Team lead, 2026-11-29, "Record's newest row": on 27 Nov 2026 the Event Book did not trade (its plan
+# refused all day), so it had no verify.json for that day, and the positioning took its P&L and capital
+# from its newest verify day, 25 Nov, beside the other books' 27 Nov. Every book's latest-session P&L and
+# capital are now its record's newest row; positions keep their own reading, dated when older.
+
+NOW_25 = dt.datetime(2026, 11, 25, 13, 20, tzinfo=dt.timezone.utc)
+
+
+def _did_not_trade_on_the_24th(tmp_path):
+    """The exporter on the runners' file formats (dashboard/tests/synth.py; every number invented): the
+    core books traded and reconciled 24 Nov; the Event Book's official history has 24 Nov, but its newest
+    verify.json is 23 Nov's, because it sent nothing on 24 Nov."""
+    st, sb = synth.make_state(tmp_path)
+    for b, rows in (("cef", synth.CEF_EOD + [("2026-11-23", 100100.0, 50.0), ("2026-11-24", 100080.0, -20.0)]),
+                    ("c4", synth.C4_EOD + [("2026-11-23", 100350.0, 50.0), ("2026-11-24", 100330.0, -20.0)])):
+        (st / b / "eod_equity.csv").write_text(synth.eod(rows))
+        rec = json.loads(json.dumps(synth.RECONCILE))
+        rec["verdict"] = f"2026-11-24 PASS {b} traded 1 order(s), 1 filled; official PENDING"
+        rec["snapshot"] = {"change_usd": -20.0, "equity": rows[-1][1], "last_equity": rows[-2][1]}
+        (st / b / "2026-11-24" / "reconcile.json").write_text(json.dumps(rec))
+    (st / "events" / "eod_equity.csv").write_text(synth.eod(
+        [("2026-11-20", 100000.0, None), ("2026-11-23", 100010.0, 10.0), ("2026-11-24", 100004.0, -6.0)]))
+    (st / "events" / "2026-11-24").mkdir()                  # the session's directory, no verify.json
+    snap = E.export(st, sb, NOW_25)
+    assert E.check(snap) == [], E.check(snap)
+    assert book(snap, "events")["session"]["value"]["date"] == "2026-11-23"     # the defect's input
+    return snap
+
+
+def _positioning_html(h):
+    return h.split("<h2>Positioning</h2>", 1)[1].split("</section>", 1)[0]
+
+
+def _capital_column(pos):
+    """{book title or "Portfolio": the capital cell as printed} from the positioning table."""
+    out = {}
+    for tr in re.findall(r"<tr>(.*?)</tr>", pos.split("<tbody>", 1)[1].split("</tbody>", 1)[0]):
+        tds = re.findall(r"<td[^>]*>(.*?)</td>", tr)
+        name = re.sub(r"<br>.*", "", tds[0])
+        out[re.sub(r"<[^>]+>", "", name)] = tds[1]
+    return out
+
+
+def test_a_book_that_did_not_trade_shows_its_records_newest_row_and_its_positions_as_of(tmp_path):
+    snap = _did_not_trade_on_the_24th(tmp_path)
+    pf = B.portfolio(snap)
+    ps = B.positioning(snap, pf)
+    assert pf["aum"] == ("2026-11-24", 100080.0 + 100330.0 + 100004.0)
+    # The capital column sums to the AUM: every book's capital is its record's 24 Nov row.
+    assert sum(r["equity"] for r in ps["rows"]) == pytest.approx(pf["aum"][1])
+    assert {r["b"]["name"]: (r["date"], r["pnl"], r["equity"], r["kind"]) for r in ps["rows"]} == {
+        "cef": ("2026-11-24", -20.0, 100080.0, "official"), "c4": ("2026-11-24", -20.0, 100330.0, "official"),
+        "events": ("2026-11-24", -6.0, 100004.0, "official")}
+    assert {r["b"]["name"]: r["as_of"] for r in ps["rows"]} == {"cef": None, "c4": None, "events": "2026-11-23"}
+    # Every record ends on 24 Nov, the portfolio's newest session: the total is shown, its P&L the
+    # session's in the chart above and its capital the AUM. The positions are not summed across two days.
+    assert ps["date"] == "2026-11-24" and ps["why"] is None
+    assert ps["total"]["pnl"] == pytest.approx(pf["dated"][-1][2]) == pytest.approx(-46.0)
+    assert ps["total"]["positions"] is None and ps["pos_why"] == "they are not all from one session"
+    pos = _positioning_html(B.render(snap))
+    assert pos.startswith('<p class="meta">After the close of 24 Nov 2026.</p>'
+            '<p class="meta">Event Book: positions and exposure as of 23 Nov 2026.</p>'
+            '<p class="meta">No portfolio total for positions and exposure: they are not all from one session.</p>'
+            '<div class="tbl-wrap">')
+    # Its ledger's capital by strategy is dated too; nothing of the core books is.
+    assert re.findall(r"[^>]*as of [^<]*", pos) == ["Event Book: positions and exposure as of 23 Nov 2026.",
+                                                     "Event Book: capital by strategy, as of 23 Nov 2026"]
+    cap = _capital_column(pos)
+    assert cap == {"Fixed Income Book": "$100,080", "Equity Cross-Asset Book": "$100,330", "Event Book": "$100,004",
+                   "Portfolio": B.usd(pf["aum"][1])}
+    assert "No portfolio total:" not in pos and "not all in the portfolio" not in pos
+    bars = pos.split("P&amp;L of the latest session", 1)[1].split("</svg>", 1)[0]
+    assert "<title>Event Book: −$6</title>" in bars and "+$10" not in bars
+    assert "<title>Portfolio: −$46</title>" in bars
+
+
+def test_a_book_with_no_record_row_is_not_measured_never_its_snapshot(snap):
+    """The Event Book's daily record could not be read: its P&L and capital are not measured and the page
+    says why. Its verify's account snapshot ($100,010, +$10) is not shown in their place."""
+    book(snap, "events")["after_close"] = {"UNMEASURED": "events after-close readings: 2026-11-23 has no verify.json"}
+    ps = B.positioning(snap, B.portfolio(snap))
+    ev = next(r for r in ps["rows"] if r["b"]["name"] == "events")
+    assert (ev["date"], ev["pnl"], ev["equity"]) == (None, None, None)
+    assert ev["unmeasured"] == "its after-close readings could not be read"
+    pos = _positioning_html(B.render(snap))
+    assert _capital_column(pos)["Event Book"] == '<span class="meta">not measured</span>'
+    assert ('<p class="gap">Event Book: P&amp;L and capital not measured (its after-close readings could not '
+            'be read).</p>') in pos
+    assert "$100,010" not in pos and "+$10" not in pos
+    assert "Event Book:" not in pos.split("P&amp;L of the latest session", 1)[1].split("</svg>", 1)[0]
+    assert ("No portfolio total: the Event Book&#x27;s P&amp;L and capital are not measured (its after-close "
+            "readings could not be read).") in pos
+
+
+def test_a_book_with_no_joinable_reading_shows_its_records_newest_row(snap):
+    """20 Nov's official row has not landed, so the Fixed Income Book's 23 Nov reading does not follow its
+    last official close and is not joined (pending_reading). Its latest session is the record's newest
+    row, 19 Nov's official +$200, never the reading's +$100; its positions, from 23 Nov, are dated."""
+    _evening_of_the_23rd(snap)
+    book(snap, "cef")["official"]["value"]["rows"].pop()
+    ps = B.positioning(snap, B.portfolio(snap))
+    cef = next(r for r in ps["rows"] if r["b"]["name"] == "cef")
+    assert (cef["date"], cef["pnl"], cef["equity"]) == ("2026-11-19", 200.0, 100100.0)
+    assert (cef["kind"], cef["as_of"]) == ("official", "2026-11-23")
+    pos = _positioning_html(B.render(snap))
+    assert ('<p class="meta">After the close of 19 Nov 2026 (Fixed Income Book) and 23 Nov 2026 '
+            '(Equity Cross-Asset Book, Event Book).</p>') in pos
+    bars = pos.split("P&amp;L of the latest session", 1)[1].split("</svg>", 1)[0]
+    assert "<title>Fixed Income Book: +$200</title>" in bars and "+$100" not in bars
+    assert '<p class="meta">Fixed Income Book: positions and exposure as of 23 Nov 2026.</p>' in pos
+    assert "No portfolio total: the books&#x27; records do not end on the same session." in pos
+
+
+@pytest.mark.parametrize("case", ["records_end_apart", "book_outside_the_portfolio"])
+def test_the_note_gives_the_true_reason_a_total_is_withheld(snap, case):
+    """The page said "the books' latest sessions are not all in the portfolio's record yet" whatever the
+    reason; on 27 Nov 2026 every session was in the record and the reason was the positioning's own."""
+    if case == "records_end_apart":                 # the fixture: the core records end 20 Nov, the Event Book's 23 Nov
+        want = "No portfolio total: the books&#x27; records do not end on the same session."
+        head = ("After the close of 20 Nov 2026 (Fixed Income Book, Equity Cross-Asset Book) and 23 Nov 2026 "
+                "(Event Book).")
+    else:                                            # every record ends 23 Nov; one book has not sent an order
+        for name, eq, ch in (("cef", 100170.0, 120.0), ("c4", 100230.0, -70.0)):
+            _official(snap, name, "2026-11-23", eq, ch)
+        book(snap, "c4")["start"] = {"absent": "no session has sent an order yet"}
+        want = ("No portfolio total: the Equity Cross-Asset Book is not in the portfolio&#x27;s record yet "
+                "(it has not sent an order yet).")
+        head = "After the close of 23 Nov 2026."
+    pos = _positioning_html(B.render(snap))
+    assert f'<p class="meta">{want}</p>' in pos
+    assert f'<p class="meta">{head}</p>' in pos
+    assert "not all in the portfolio" not in pos
