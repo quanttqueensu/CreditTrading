@@ -4,6 +4,12 @@
 > `CLAUDE.md` points every session at it. The rulings in §1, and the team lead's three answers on the release path,
 > alpha-only and `CLAUDE.md`, are recorded in `docs/SYSTEM.md` §5, "Team lead, 2026-11-09". Where the two differ,
 > `docs/SYSTEM.md` §5 is the record. Work in a fresh worktree of `origin/main`.
+> *2026-12-01:* §8's item 2, the IBKR paper adapter, became the IBKR twin (`quantt/twin/`,
+> `quantt/broker/ibkr.py`); the shared broker interface is still open (`docs/ROADMAP.md` 7.28). From the session of 2026-12-02
+> every paper book (the core, C4 and the events book) sends its orders to IBKR paper through it, as MOC
+> orders, and Alpaca stays the market-data source (team lead, 2026-11-30 and 2026-12-01; `docs/SYSTEM.md`
+> §4.1 and §5). IBKR paper does not run the closing auction either, so the go-live gaps in §7 still
+> include it. The brief below is unchanged.
 
 ---
 

@@ -778,7 +778,8 @@ def watch_for(o, flips: set) -> float:
     lead 2026-11-30, "Rush a fix for today"). The full ACK_WAIT_S where a refusal changes what the twin
     does next: the closing leg of a change of side (refused, its opening leg is not sent; combine.py) and
     an opening short (a refused short is named). REFUSAL_WATCH_S for the rest, so a day's batch fits
-    before place_by: about 1 s to be listed (measured 2026-11-30) plus the watch."""
+    before place_by. Both are counted from placement (team lead 2026-11-30, "From placement"), so an
+    order costs about the larger of its time to be listed (1.0 s, measured 2026-11-30) and its watch."""
     from quantt.broker.ibkr import ACK_WAIT_S, REFUSAL_WATCH_S
     return ACK_WAIT_S if (o.leg == 1 and o.symbol in flips) or o.opens_short else REFUSAL_WATCH_S
 

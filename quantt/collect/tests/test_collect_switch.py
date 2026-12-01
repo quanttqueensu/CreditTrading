@@ -297,20 +297,25 @@ def test_pnl_report_reads_no_alpaca_account_for_a_switched_book(switched_state):
 
 
 def test_the_site_shows_a_stand_down_session_as_unmeasured_not_empty_holdings(tmp_path):
+    """The book's own verify stands down at IBKR and records no holdings; the site reads the session from
+    the twin's verify (dashboard/export.py twin_session, team lead 2026-12-01 "Yes, same release"), and
+    until that record exists the session is UNMEASURED naming it, never an empty book."""
     from dashboard import export as ex
+    twin = tmp_path / "twin"                          # the twin has not verified the session yet
     book = tmp_path / "cef"
     (book / S.isoformat()).mkdir(parents=True)
     (book / S.isoformat() / "reconcile.json").write_text(json.dumps(
         {"verdict": f"{S} PASS cef AT IBKR: ...", "broker": {"name": "ibkr", "from": S.isoformat()},
          "read_at": "2026-10-01T17:30:00-04:00"}))
-    r = ex.session_core("cef", book)
-    assert "UNMEASURED" in r and "trades at IBKR from 2026-10-01" in r["UNMEASURED"]
+    r = ex.session_core("cef", book, twin)
+    assert r == {"UNMEASURED": "cef/2026-10-01 at IBKR: twin/2026-10-01/verify.json is not there"}
     ev = tmp_path / "events"
     (ev / S.isoformat()).mkdir(parents=True)
     (ev / S.isoformat() / "verify.json").write_text(json.dumps(
-        {"session_date": S.isoformat(), "ok": True, "broker": {"name": "ibkr", "from": S.isoformat()}}))
-    r = ex.session_sleeves("events", ev)
-    assert "UNMEASURED" in r and "IBKR twin's verify record" in r["UNMEASURED"]
+        {"session_date": S.isoformat(), "ok": True, "problems": [],
+         "broker": {"name": "ibkr", "from": S.isoformat()}}))
+    r = ex.session_sleeves("events", ev, twin)
+    assert r == {"UNMEASURED": "events/2026-10-01 at IBKR: twin/2026-10-01/verify.json is not there"}
 
 
 def test_orient_labels_the_switch_from_the_vms_record_and_keeps_that_days_return_out_of_the_vol(
@@ -383,7 +388,13 @@ def test_the_daily_page_and_the_site_run_over_the_newest_source_and_say_so(switc
             "shadow": {"unmeasured": "x"}}
     assert "Source since 2026-10-01" in dp.render(page)
     r = ex.official("cef", switched_state)
-    assert [x["date"] for x in r["value"]["rows"]] == ["2026-10-01", "2026-10-02"]
+    # The site's record starts at the switch, on a base row the exporter derives from the first IBKR row
+    # the collector wrote above (equity less change: the ledger's value at the close of 2026-09-30,
+    # capital 100,000 plus the twin's 100), dated on the Alpaca segment's last session; the Alpaca rows
+    # are the earlier record and are not joined (dashboard/export.py newest_source, team lead 2026-12-01).
+    assert [(x["date"], x["equity"]) for x in r["value"]["rows"]] == [
+        ("2026-09-30", 100100.0), ("2026-10-01", 100250.0), ("2026-10-02", 100200.0)]
+    assert r["value"]["rows"][0]["change_usd"] is None and r["value"]["since"] == "2026-10-01"
     assert "from 2026-10-01" in r["source"] and "3 earlier row(s)" in r["source"]
     # a book that never switched reads exactly as before: no sources file, every row
     (switched_state / sw.SOURCES_FILE).unlink()

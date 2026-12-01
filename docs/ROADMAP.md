@@ -5,6 +5,11 @@ VM, in order, with who does it. Update the status column in the same commit as t
 work. Figures are never written here: `python3 -m ops.orient` measures them. The
 decisions behind this plan are `docs/SYSTEM.md` §5 (team lead, 2026-09-28).
 
+*2026-12-01: phases 1 to 6 built and ran the Alpaca books, which sent their own
+orders until 2026-12-01. From the session of 2026-12-02 every paper book's orders go
+to IBKR paper through the IBKR twin (phase 8; team lead, 2026-11-30 and 2026-12-01,
+`docs/SYSTEM.md` §5 and §4.1).*
+
 **Who:** **TL** = the team lead (anything involving a credential or a broker
 account). **A** = an agent. An agent transmits an order only when the team lead
 asks in the session and says "go" to the concrete order list (`CLAUDE.md`,
@@ -169,6 +174,32 @@ live path follows `docs/TEAM.md` §2 and reaches the VM only in a release.
 | # | work order | checks | rank | who | status |
 |---|---|---|---|---|---|
 | 7.34 | Merge PR #99 (`ops/checkout.py`, `ops/branch_inventory.py`); then archive-tag and delete the "none" rows on the team lead's go for the list | A1.1, A1.2 | 34 | TL merges; A deletes on go | done 2026-11-23: PR #99 merged; 116 worktrees, 147 local and 88 GitHub branches removed, each merged into `main` (E-2026-11-23-04). Left for a decision: 10 local and 3 GitHub branches holding commits not on `main` |
+
+## Phase 8 — the paper books move to IBKR paper (team lead, 2026-11-25)
+
+The design, the bar and the build contract are `results/ops/IBKR_PAPER_MOVE_2026-11-25.md`;
+the rulings are `docs/SYSTEM.md` §5, 2026-11-25 to 2026-12-01; the switch is
+`docs/RUNBOOK.md` §8.16, the twin and its Gateway §9. The IBKR twin (`quantt/twin/`) trades
+every book in the team lead's one IBKR paper account, netted per symbol, as MOC orders
+(order type MOC, time in force DAY), with a per-book ledger. Each book still decides on the
+VM. Alpaca stays the market-data source. IBKR paper does not run the closing auction either:
+it filled the twin's MOC orders of 2026-11-30 from the quote between 15:59:30 and 16:04:25
+(E-2026-11-30-67), so a live account is where MOC reaches the real auction.
+
+| # | step | who | status |
+|---|---|---|---|
+| 8.1 | Build the twin (contract B1–B8), independent review, release check; install from its own clone, not armed | A | done 2026-11-26: release-20261126-1, after four NO-GO checks, each fixed (E-2026-11-26-60) |
+| 8.2 | The paper login in the vault; the Gateway logs in by itself (IBC) | TL | done by 2026-11-26: IBC logged in with no 2FA (E-2026-11-26-60). Its daily and Sunday restarts are 8.8 |
+| 8.3 | Arm the twin, its last dry run shown | TL | done 2026-11-26: "Yes, auto-arm from Friday"; the first armed send was 2026-11-27 (`docs/SYSTEM.md` §5) |
+| 8.4 | Side-by-side sessions beside the Alpaca books; the comparison to the team lead | A | done. 2026-11-27: verify FAIL, the batch stopped after the first order (E-2026-11-27-60); fixed in release-20261129-1 to release-20261130-1. 2026-11-30: the first clean full send, 223 of 223 MOC orders placed (E-2026-11-30-65), verify PASS, reconciled with IBKR on every symbol (E-2026-12-01-60) |
+| 8.5 | The switch (contract B9, `quantt/session/switch.py`), shipped dormant | A | done: in release-20261129-1 and every release since |
+| 8.6 | **Cut-over: every book switched** (the core `cef`, C4 `c4`, the events book), its Alpaca send standing down and its P&L of record from the twin's ledger | TL rules; A releases and installs | **scheduled for the session of 2026-12-02.** Ruled 2026-11-30 ("Tue 1 Dec"), moved on 2026-12-01 to "Wed 2 Dec" (E-2026-12-01-60). Each settings file carries `broker` from 2026-12-02; the events book's capital is 170,500 USD. The release check, the release and the install from its tag land before the books decide the 2026-12-02 plans, every book kept armed ("Yes, keep all armed"); the twin's clone stays on release-20261130-1. Until 2026-12-01 inclusive the Alpaca books trade as before with the twin alongside. After the first session, `docs/RUNBOOK.md` §8.16 steps 4 to 6 are read back |
+| 8.7 | The public site on IBKR's numbers: each book's P&L of record from the twin's ledger, and the latest-session panel from the twin's records | A | ruled 2026-11-30 ("Yes, same release"). Built in the switch's release (E-2026-12-01-61): the exporter starts each book's IBKR record from a base row (the ledger's value at the last Alpaca session's close), and reads each book's latest session from the twin's verify, ledger and STARTED for the book's own slugs, aggregates only. Open: the events book's capital-by-strategy chart still reads `sleeve_scores.csv`, which stops at the switch, and the Alpaca record before 2026-12-02 is labelled but not shown (the page has had no earlier-record table since 2026-11-24) |
+| 8.8 | The IBKR fixes ruled 2026-11-30: confirm refusals, the lost-connection guard, the login check and restart, the Sunday restart order; and the watch for a late-listed order | A; TL's go on the release | open: the release checks of 7b27144 and 796df79 were NO-GO (E-2026-11-30-66, -67); "Keep fixing tonight". They reach the twin's clone only after a check passes |
+| 8.9 | Flatten the Alpaca paper accounts, which keep their positions after the switch | TL: a go on the order list, shown first | open. Not before 2026-12-02 (`docs/RUNBOOK.md` §8.16 step 7) |
+| 8.10 | The comparison toward a live account: each book's IBKR fills scored against the official close, beside its Alpaca record up to 2026-12-01, for a go-live proposal, which also carries the MOC cap design, a live test of our impact on the print and the account structure (`docs/SYSTEM.md` §5, 2026-11-25) | A; the team decides | open. One session so far, and not like-for-like order sets (E-2026-12-01-60) |
+| 8.11 | The twin's record: IBKR sent no commission reports for the 2026-11-30 executions; official closes are unmapped for six symbols listed on TXSE (E-2026-12-01-60); the after-close market-data feed (16:20) exited 11 on 2026-11-27 and 2026-11-30 (E-2026-11-30-67) | A | open |
+| 8.12 | The read-only forward record of would-be MOC size reads the core's orders from Alpaca and needs an IBKR read path from the switch (`results/ops/IBKR_PAPER_MOVE_2026-11-25.md` §7) | A | open |
 
 ## Later
 

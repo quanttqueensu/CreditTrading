@@ -61,8 +61,8 @@ TWIN_LOCK_WAIT_S = 90.0
 #               this by a test): from the first slot that is stop_batch itself, 12:48 / 15:48,
 #               90 s after place_by and two minutes before the freeze. It is the backstop only: every IBKR
 #               request is bounded by REQUEST_TIMEOUT_S, and one order's placement by ibkr.ACK_BUDGET_S (61 s:
-#               open-order looks every second from 1 s to ACK_WAIT_S, a status watch up to ACK_WAIT_S after a
-#               listing, and a last look at SECOND_LOOK_S, starting by SECOND_LOOK_S + 1 s).
+#               open-order looks every second from 1 s to ACK_WAIT_S, a status watch ending at most
+#               ACK_WAIT_S after placement, and a last look at SECOND_LOOK_S, starting by SECOND_LOOK_S + 1 s).
 # WHY THIS NEVER SENDS TWICE. While the first slot's run is still going, the backup slot's timer starts
 # nothing: a timer that fires on a oneshot that is still activating is merged into its running start job,
 # and "if the unit is already active when the timer elapses, it is not restarted" [S: systemd.timer(5);

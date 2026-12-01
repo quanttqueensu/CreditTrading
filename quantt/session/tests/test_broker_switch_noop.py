@@ -105,6 +105,8 @@ def _c4_pins(work: Path, mp) -> dict:
 def _verify_pins(work: Path, mp) -> dict:
     from quantt.session import verify as vf
     from quantt.session.tests import test_verify as tv
+    from quantt.session.tests.unswitched import unswitched
+    unswitched(mp, work.parent / f"{work.name}_settings")  # the released files less the key
     out = {}
     for case in ("traded", "refused", "holiday"):
         state = work / case

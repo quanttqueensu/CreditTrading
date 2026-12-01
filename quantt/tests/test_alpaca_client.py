@@ -757,7 +757,7 @@ def test_primary_sip_code_maps_nyse_through_the_live_exchange_table(env_file, sl
 
 
 @pytest.mark.parametrize("exch,table,match", [
-    ("ARCA", {"N": "New York Stock Exchange"}, "no verified SIP name"),
+    ("BATS", {"N": "New York Stock Exchange"}, "no verified SIP name"),
     ("NYSE", {"P": "NYSE Arca"}, "0 SIP codes"),
     ("NYSE", {"N": "New York Stock Exchange", "X": "New York Stock Exchange"}, "2 SIP codes"),
 ])
@@ -869,11 +869,25 @@ def test_amex_and_nasdaq_resolve_to_the_verified_codes(env_file, sleeps, sym, ex
     assert al.ASSET_EXCHANGE_SIP_NAME[exch] == LIVE_EXCHANGES_2026_10_29[code]
 
 
+@pytest.mark.parametrize("sym,exch,code", [("IWM", "ARCA", "P"), ("ET", "TXSE", "F")])
+def test_arca_and_txse_resolve_to_their_measured_codes(env_file, sleeps, sym, exch, code):
+    """Release check of 18cba9b (team lead 2026-12-01, "Fix now, twin by 15:20"): the IBKR twin's
+    official closes went through this map, which knew no ARCA or TXSE row, so IWM (the event sleeves'
+    hedge) and the names Alpaca lists on TXSE had none, and a switched book's P&L of record was null.
+    The rows are the shadow books' measured ones (shadow/sources.py EXTRA_EXCHANGE_SIP_NAME)."""
+    from shadow import sources as ss
+    c, _ = client(env_file, sleeps, route({
+        "/v2/stocks/meta/exchanges": FakeResp(200, LIVE_EXCHANGES_2026_10_29),
+        f"/v2/assets/{sym}": FakeResp(200, asset_row(symbol=sym, exchange=exch))}))
+    assert c.primary_sip_code(sym, c.stock_exchanges()) == code
+    assert al.ASSET_EXCHANGE_SIP_NAME[exch] == ss.EXTRA_EXCHANGE_SIP_NAME[exch] == LIVE_EXCHANGES_2026_10_29[code]
+
+
 def test_unmapped_exchanges_still_raise_and_a_drifted_name_is_never_guessed(env_file, sleeps):
-    """Arca, BZX and OTC listings stay unmapped. And if Alpaca ever renames the
-    Nasdaq or NYSE American row, the lookup raises: it never falls to another
+    """BZX and OTC listings stay unmapped (Arca and TXSE were added 2026-12-01, measured). And if
+    Alpaca ever renames the Nasdaq or NYSE American row, the lookup raises: it never falls to another
     Nasdaq-named row ("NASDAQ Small Cap", "NASDAQ Int", "NASDAQ OMX BX")."""
-    for exch in ("ARCA", "BATS", "OTC"):
+    for exch in ("BATS", "OTC"):
         c, _ = client(env_file, sleeps, route({"/v2/assets/PDI": FakeResp(200, asset_row(exchange=exch))}))
         with pytest.raises(al.UnmappedExchange, match="no verified SIP name"):
             c.primary_sip_code("PDI", LIVE_EXCHANGES_2026_10_29)

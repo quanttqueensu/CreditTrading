@@ -122,7 +122,11 @@ def test_the_c4_book_json_validates_through_every_runner_reader():
         assert any(k.startswith("_") for k in book[block]), block
     assert all("_note" in s for s in book["sleeves"]) and "_book_id_note" in book
     assert set(book) == {"book_id", "_book_id_note", "description", "sleeves", "limits",
-                         "execution", "data", "risk", "corporate_actions"}
+                         "execution", "data", "risk", "corporate_actions", "broker"}
+    # The team lead's switch of 2026-11-30 ("Tue 1 Dec", moved to "Wed 2 Dec" on 2026-12-01): C4 trades at the IBKR twin from 2026-12-02,
+    # read through the runner's own reader (no capital_usd: C4's is its frozen spec's).
+    import datetime as _dt
+    assert rn.broker_for(_c4()).start == _dt.date(2026, 12, 2) and rn.broker_for(_c4()).capital_usd is None
 
 
 def test_default_deps_builds_c4_with_its_own_client_panel_and_refresh(monkeypatch):

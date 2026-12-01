@@ -226,15 +226,17 @@ gets one recorded exception, **paper only**: `ops/books/cef_discount_book.json`
   print (`fill_vs_auction_bp`), beside the shadow benchmark. Revisit after a week.
 - **Revert:** delete the `execution` block; the runner sends `cls` exactly as before.
 
-## The switch to IBKR (as built, 2026-11-25): a per-book `broker` setting, DORMANT
+## The switch to IBKR (as built, 2026-11-25): a per-book `broker` setting, IN FORCE from 2026-12-02
 
 Team lead, 2026-11-25: the three paper books move to one IBKR paper account, orders as MOC
 (results/ops/IBKR_PAPER_MOVE_2026-11-25.md on branch `ibkr-paper-plan-20261125`, §4, §5 item B9,
 §7 step 11). The IBKR twin (`quantt/twin/`, contract B2, its own build) copies each book's saved
 plan, nets the books per symbol, sends MOC and books the fills to a ledger with ten slugs (`cef`,
 `c4`, `events/<sleeve>`). A book CUTS OVER after one clean side-by-side session, on the team
-lead's ruling. This build is that cut-over's runner side. **It ships with the key absent in every
-settings file**; the team lead switches each book (docs/RUNBOOK.md §8.16). The why, the setting
+lead's ruling. This build is that cut-over's runner side. It shipped with the key absent in every
+settings file; **the team lead switched every book from the session of 2026-12-02** (2026-11-30/12-01,
+docs/SYSTEM.md §5; E-2026-12-01-60): `ops/books/cef_discount_book.json`, `ops/books/c4_families_book.json`
+and `ops/sleeves/events_sleeves.json` (capital_usd 170,500) carry the key (docs/RUNBOOK.md §8.16). The why, the setting
 and the twin records it reads are in `quantt/session/switch.py`.
 
 - **The key.** `"broker": {"name": "ibkr", "from": "YYYY-MM-DD", "_note": ...}` in
@@ -753,8 +755,10 @@ books run byte-identically, and the twin only imports their checks and the ledge
   whole plan; an `intent` line is fsynced before each `placeOrder`. A rejection skips that symbol
   (a refused short is named). An order without a definite status is looked for among the Gateway's
   open orders once a second from 1 s to `ACK_WAIT_S` (10 s), then once more at `SECOND_LOOK_S`
-  (30 s); once listed, its status is watched for a refusal (10 s for the closing leg of a change of
-  side and an opening short, 3 s otherwise; `run.watch_for`), then it is live. One never listed
+  (30 s); once listed, its status is watched for a refusal until 10 s after placement for the
+  closing leg of a change of side and an opening or added short, and until 3 s after placement
+  otherwise (`run.watch_for`; team lead 2026-11-30, "From placement"), then it is live. An order
+  listed only after its watch has ended counts as live at once (a fix is ruled). One never listed
   stops the batch (team lead 2026-11-29 and 2026-11-30), and nothing is ever resent; the backup slot
   then refuses (STARTED without DONE).
 - **When an opening leg fails (re-review 3).** For a change-of-side symbol, the slugs opening the

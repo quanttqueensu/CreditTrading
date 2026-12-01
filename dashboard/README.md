@@ -47,7 +47,15 @@ event-driven.quantt.ca  =  Cloudflare Worker `quantt-event-driven`, deployed fro
 - **The site rebuilds every 30 minutes** (at :20 and :50 New York time), so each new record
   reaches the page within half an hour. The books trade once a day at the close; the page
   shows each session's after-close reading as soon as verify records it, labelled, until
-  Alpaca's official end-of-day point arrives in the night.
+  the official end-of-day point arrives: in the night from Alpaca until 1 December 2026, and
+  from 2 December 2026, when every book trades at IBKR, after the IBKR twin's 17:45 verify.
+- **From 2 December 2026 every book's record is its IBKR record** (team lead, 2026-11-30 and
+  2026-12-01, "the site shows IBKR's numbers, not Alpaca's"): its capital plus its IBKR twin
+  ledger P&L at the official close, from its first IBKR session, on a base row derived from that
+  session's own row. The Alpaca rows before it are the earlier record; the page says so and never
+  joins a return or a reading across the two sources (`dashboard/export.py` `newest_source`,
+  `dashboard/build.py` `pending_reading`). Its latest session is read from the twin's verify of
+  the one IBKR account, reduced to the book's own ledger slugs (`twin_session`).
 - **Every P&L and capital figure is the book's record**, the Positioning section's latest
   session included: the newest row of `eod_equity.csv` (or of the evening's reading joined to
   it), the series the headline uses, so the capital column sums to the AUM (team lead,

@@ -192,6 +192,7 @@ def _book(work: Path, spec_path: Path, key: bool, *, released: bool = False) -> 
     CORPORATE-ACTION GATE), unless `released`: then the json is exactly as
     released, gate and hold included, and `key` must say the hold is on."""
     book = json.loads(rn.BOOKS["cef"].book_path.read_text())
+    book.pop("broker", None)       # the team lead's switch of 2026-11-30: these pins are the key ABSENT
     # The keys the 2026-11-24 rulings moved, put back to the values these pins were made on.
     book["data"] = {**book["data"], **PINNED_RUNNER_KEYS}
     book["risk"] = {k: v for k, v in book["risk"].items() if k not in UNPINNED_RISK_KEYS}

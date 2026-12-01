@@ -48,6 +48,39 @@ PORTFOLIO_COLOUR = COMBINED_COLOUR
 # now"); it stays in each book's own records.
 RECORD_START = "2026-11-24"
 
+# The record's sources, in the page's words (export.SOURCE_TWIN, export.SOURCE_ALPACA: the collector's names).
+SOURCE_NAMES = {"ibkr_twin_ledger": "Interactive Brokers (IBKR) paper trading",
+                "alpaca_eod_history": "Alpaca paper trading"}
+
+
+def record_note(snap: dict) -> str:
+    """One line per change of source under the Portfolio heading (team lead 2026-12-01: the page says the
+    books trade at IBKR from the switch, with the Alpaca record before it labelled as the earlier record).
+    Read from each book's official reading (export.newest_source), never from a date written here: books
+    that moved on the same session with the same earlier record share one sentence."""
+    groups: dict = {}
+    for b in snap["books"]:
+        v = b["official"].get("value") or {}
+        if v.get("record_source") == "ibkr_twin_ledger" and v.get("since"):
+            alp = [e for e in v.get("earlier") or [] if e.get("record_source") == "alpaca_eod_history" and e.get("last")]
+            key = (v["since"], alp[-1]["last"] if alp else None)
+            groups.setdefault(key, []).append(b["title"])
+    out = []
+    for (since, last), titles in sorted(groups.items()):
+        who = "every book" if len(titles) == len(snap["books"]) else "the " + _and(titles)
+        out.append(f'<p class="meta">From {fmt_short(since)} the figures for {escape(who)} are the record at '
+                   f'Interactive Brokers (IBKR) paper trading: each book\'s capital plus its ledger P&amp;L at the '
+                   f'official close. '
+                   + (f'The earlier record, at Alpaca paper trading to {fmt_short(last)}, is another source and is '
+                      f'not joined to it.' if last else '') + '</p>')
+    for b in snap["books"]:
+        v = b["official"].get("value") or {}
+        if v.get("next_from"):
+            out.append(f'<p class="meta">{escape(b["title"])}: its record at Interactive Brokers (IBKR) begins '
+                       f'{fmt_short(v["next_from"])}; until its first row is written, its figures are the earlier '
+                       f'record, at Alpaca paper trading.</p>')
+    return "".join(out)
+
 
 # Alpaca's equity minus its change is its close before the session (`last_equity`). On the VM's records
 # that base equals the official history's last close to the cent on every session read (cef and c4,
@@ -77,6 +110,15 @@ def pending_reading(b: dict, rows: list) -> tuple:
     v, last = sess["value"], rows[-1]
     if v["date"] <= last["date"]:
         return None, None
+    # NEVER ACROSS A CHANGE OF SOURCE (team lead 2026-12-01, "the site shows IBKR's numbers, not Alpaca's"):
+    # a session read from the IBKR twin's ledger is not joined to an Alpaca record, nor the reverse. On
+    # the first IBKR session the official history is still Alpaca's until the collector writes the IBKR
+    # row and the sources file; the base check below would refuse it too, but by accident of the numbers.
+    src, rec_src = v.get("record_source"), b["official"]["value"].get("record_source")
+    if src != rec_src:
+        return None, (f"its {fmt_short(v['date'])} session is read from {SOURCE_NAMES.get(src, src)} and its record "
+                      f"so far is {SOURCE_NAMES.get(rec_src, rec_src)}; it is shown once the record from that "
+                      f"source is written, never joined to the other")
     e = v.get("equity_snapshot") or {}
     if e.get("equity") is None or e.get("change_usd") is None:
         return None, f"its {fmt_short(v['date'])} session has no account reading after the close"
@@ -148,7 +190,11 @@ def portfolio(snap: dict) -> dict:
             continue
         first = st["value"]["first_send"]
         # From RECORD_START, or from the first send when that is later; the base is the close before.
-        start = max(first, RECORD_START)
+        # A book whose record moved to IBKR starts at its first IBKR session (`since`, export.newest_source),
+        # on the base row the exporter derived from that session's own row: its Alpaca rows before it are the
+        # earlier record and are not joined (team lead 2026-12-01).
+        since = b["official"]["value"].get("since") if kind == "official" else None
+        start = max(first, RECORD_START, since or RECORD_START)
         try:
             tr = M.trading_rows(rows, start)
             dated = M.daily(tr)
@@ -257,7 +303,8 @@ def stats_table(cols: list, first: str) -> str:
 
 def newest_row(b: dict) -> tuple:
     """(row, kind, None): the newest row of a book's daily record (daily_record) and its kind, "official"
-    (Alpaca's end-of-day figure) or "after-close reading"; or (None, None, why) when the book has no record
+    (the P&L of record: Alpaca's end-of-day figure, or from the switch the IBKR ledger's at the official close)
+    or "after-close reading"; or (None, None, why) when the book has no record
     row to read. Never a session's snapshot in its place: a book with no record row is not measured
     (team lead, 2026-11-29)."""
     rec = daily_record(b)
@@ -552,7 +599,7 @@ def portfolio_section(snap: dict, pf: dict) -> str:
                               for b, w in pf["excluded"]) if pf["blocked"]
                else f'<p class="meta">First figures after the close of {fmt_short(RECORD_START)}.</p>') + "".join(
             f'<p class="meta">{escape(b["title"])}: {escape(w)}.</p>' for b, w in pf["unjoined"])
-        return f'<section class="section"><div class="wrap"><h2>Portfolio</h2>{why}</div></section>'
+        return f'<section class="section"><div class="wrap"><h2>Portfolio</h2>{record_note(snap)}{why}</div></section>'
     p = pf["p"]
     colour = lambda x: BOOK_COLOURS.get(x["b"]["name"], COMBINED_COLOUR)                    # noqa: E731
     notes = "".join([f'<p class="meta">{pf["left"]} {"session" if pf["left"] == 1 else "sessions"} left out: a '
@@ -580,7 +627,7 @@ def portfolio_section(snap: dict, pf: dict) -> str:
     cols = [("Portfolio", PORTFOLIO_COLOUR, p, pf["first"])] + [(x["b"]["title"], colour(x), x["p"], x["first"])
                                                               for x in pf["books"]]
     return (f'<section class="section"><div class="wrap"><h2>Portfolio</h2>'
-            f'{warn}{notes}<div class="figures kpis">{"".join(kpis)}</div>'
+            f'{record_note(snap)}{warn}{notes}<div class="figures kpis">{"".join(kpis)}</div>'
             f'<div class="chart-head"><h3 class="chart-title">Returns: cumulative</h3>{switch}</div>'
             + charts.line_chart(growth, "Cumulative return of the portfolio and of each book", fmt="pct")
             + '<h3 class="chart-title">Returns: P&amp;L by session</h3>'
