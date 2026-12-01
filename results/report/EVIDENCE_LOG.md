@@ -6433,3 +6433,73 @@ that adds it does not exist when it is written.
 - source: `quantt/broker/ibkr.py` @ `7f310aa` (`place_moc`, REFUSAL_WATCH_S); `quantt/twin/run.py` @ `7f310aa` (`watch_for`)
 - supports: §5
 - status: current
+### E-2026-11-30-64 · Ruling: four fixes from IBKR's own documentation join the IBKR twin's next release
+- kind: ruling
+- era: ALPACA
+- date: 2026-11-30
+- figures:
+  - the team lead's ruling, by question prompt: "Confirm refusals", "Lost-connection guard", "Login check + restart" and "Sunday restart order", all four, to install after 18:00 after a release check [S]
+  - why each (the research of 2026-11-30 and ib_async 2.1.0's source): ib_async sets Cancelled on the local trade for every error code outside its warning list while IBKR keeps the order, and a later orderStatus overwrites it (`wrapper.error`, `wrapper.orderStatus`) [V]; IBKR holds a short it is locating (whyHeld 'locate') [S]; the Gateway resubmits orders placed while its link is lost (1100) on reconnect [S]; IBC can leave the Gateway behind an expired-login dialog (IBC #360) [S]; IBKR expires logins Sunday 01:00 ET while IBC's ColdRestartTime is 18:00 [S]
+  - built so far (local, not yet checked): place_moc confirms a Cancelled/Inactive with one look (live only on positive evidence; IBKR's 201/202/203 never overruled) and refuses to place while 1100/2110 is outstanding; the send's gate `ibkr_link` refuses before STARTED; each new behavioural test fails on 5ecf1fd [V]
+- source: `quantt/broker/ibkr.py` @ `5ecf1fd` (`place_moc`, the version these change); `docs/SYSTEM.md` @ `5ecf1fd` (§5)
+- supports: §5
+- status: current
+
+### E-2026-11-30-65 · Result: the IBKR twin's first clean full send, 223 of 223 MOC orders placed and counted live by 15:43:47 on release-20261130-1; every Alpaca book sent
+- kind: result
+- era: ALPACA
+- date: 2026-11-30
+- figures:
+  - the twin's 15:30 send (release-20261130-1, installed 13:01 New York, armed under "Ship, keep twin armed"): 223 intents, 223 submitted, 223 placed, all accepted, 0 rejected, 0 cut off, no stop; exit 0 SENT, DONE written; the last order placed at 15:43:47 against the 15:46:30 place-by; the backup slot at 15:43:49 saw DONE and stood down (exit 5) [V]
+  - ack_s per order: minimum 3.02 s, median 3.03 s, maximum 10.08 s, 18 above 5 s (the 10 s watch for opening shorts and MHD's closing leg); about 3.4 to 4.0 s per order end to end, so about 1 s of the twin's own work per order beyond ack_s (not yet measured apart) [V]
+  - the send unit's memory peak 196 MB; no failed unit on the VM at 16:04 [V]
+  - the Alpaca books (release-20261129-2): core sent 4 and C4 sent 2 at 15:52, both exit 0 SENT; events sent 104 of its 127 planned orders at 15:41, 0 rejected, bound by buying power (factor 0.644, opening notional kept 0.58), and its 15:46 backup slot refused as designed (exit 11) [V]
+  - fills are booked by the 17:30-17:45 verifies, not here [S]
+- source: `quantt/twin/run.py` @ `7f310aa` (`_transmit`); `quantt/broker/ibkr.py` @ `7f310aa` (`place_moc`)
+- supports: §5
+- status: current
+
+### E-2026-11-30-66 · Release check: 7b27144 NO-GO (two ways a real IBKR refusal read as live), fixed with a test for each
+- kind: release
+- era: ALPACA
+- date: 2026-11-30
+- figures:
+  - the release check of 7b27144 (all four rulings of E-2026-11-30-64, the late-listing watch, the library link): pytest exit 0, doc audit 0 DRIFT, orient exit 0, the cef preview 4 orders matching the VM's plan; NO-GO on two order-path defects both reviewers reproduced with the installed ib_async 2.1.0 [S]
+  - (1) once ib_async has marked a trade Cancelled it logs no later error on it (`if not trade.isDone()`), yet emits errorEvent for it [V: wrapper.py, read today], so IBKR's own 201 after an informational code never reached the veto, and a ValidationError read as live; (2) the listing's time was read before the look, so a slow 30 s look used up the post-listing watch [S]
+  - the fix: codes recorded per order id from errorEvent; IBKR's own refusal (201/202/203) or its own Cancelled (a log entry with no code) is a refusal; only a local Cancelled on a non-refusal code or a locate hold is re-examined, watched to the order's own deadline and at least 2 s more, then live only if still listed; the listing time read after the look; each new test fails on 7b27144 [V]
+  - the review's other items: the login check's restart codes move from 1/2 to 41/42, away from Python's own exit codes (a rolled-back release would have restarted a healthy Gateway); the Alpaca clone must move with or before the twin (its release-20261129-2 installer does not know the three new units); a restart's check of the twin's session lock is left for later (root would open a file in a folder quantt owns) [S]
+- source: `quantt/broker/ibkr.py` @ `7b27144` (`_confirm_refusal`, the version this fixes); `quantt/twin/login.py` @ `7b27144`
+- supports: §5
+- status: current
+
+### E-2026-11-30-67 · Release check: 796df79 NO-GO (two more windows where a refusal read as live, and a per-order slowdown); the team lead's "Keep fixing tonight"; the twin's fills read at 17:08
+- kind: release
+- era: ALPACA
+- date: 2026-11-30
+- figures:
+  - the release check of 796df79: pytest exit 0, doc audit 0 DRIFT, orient exit 0; the cef preview refused on the local panel copy (closes and NAVs to 2026-11-27 against an as-of of 2026-11-30), a failed check under the rule [S]
+  - order-path findings, both reviewers reproducing on the fakes: the refusal confirmation was cut at 31 s, before a late-listed closing leg's own watch ended; a 201 or IBKR's Inactive followed by a warning read as live (ib_async sets ValidationError on any later warning); reading the listing's time after the look made every order on the 3 s watch pay the look's duration (ack_s 3.0 to 4.03 for a look of 0 to 1 s on the fakes), against the 163 s margin of 2026-11-30 [S]
+  - smaller: the locate-hold overrule could never fire with the real library (ib_async logs IBKR's Inactive with no code, like a refusal); a link loss after the gate but before STARTED lost the session; stale exit-code text [S]
+  - the team lead's ruling, by question prompt, shown the pattern: "Keep fixing tonight" [S]
+  - the fixes: a watch that cannot finish before the last look may start is a refusal; IBKR's own refusal overrides every live reading; the post-listing watch counts from the look's start, with at least POST_LOOK_MIN_S (1 s) after a slow look returns; the locate overrule removed (a refusal with a note); the link re-checked just before STARTED; each new test fails on 796df79 [V]
+  - the twin's 2026-11-30 fills read from IBKR at 17:08 New York (read-only, client 39, under the twin's session lock): 228 executions for 223 order refs, 220 filled in full and 3 in part (DPG 500 of 1,028; TPVG 500 of 861; PDO 2,700 of 3,628), none unfilled, none without a placed order; fills from 15:59:30 to 16:04:25; $406,945 filled; no commission report rows; 0 open orders after [V]
+  - the twin's after-close market-data feed (16:20) failed after 41 minutes with exit 11, as on 2026-11-27; it places nothing [V]
+- source: `quantt/broker/ibkr.py` @ `796df79` (`_confirm_refusal`, `place_moc`, the version this fixes); `quantt/twin/run.py` @ `796df79` (`_transmit`)
+- supports: §5
+- status: current
+
+### E-2026-12-01-60 · Result and ruling: the IBKR twin's 2026-11-30 verify PASS; the team lead's switch of every paper book to IBKR from 2026-12-02, the events book's capital, and the site on IBKR's numbers
+- kind: ruling
+- era: ALPACA
+- date: 2026-12-01
+- figures:
+  - the twin's verify of 2026-11-30, 17:46 New York (release-20261130-1), read at 17:50: ok true; "sent 223 MOC order(s), 222 symbol(s) filled, 262 booking(s); ledger booked to 2026-11-30; reconciled with IBKR on every symbol"; commission reports missing for all 228 executions; official closes unmapped for six symbols listed on TXSE [V]
+  - its fill against the official close, + worse, one session and not like-for-like order sets: core 6.9 bp on 139,144 USD at IBKR against 12.0 bp on 37,691 USD at Alpaca; C4 12.5 bp on 81,428 USD against -12.6 bp on 1,362 USD; events 27.6 bp on 86,634 USD against -22.7 bp on 90,904 USD [V]
+  - the core, C4 and events verifies of 2026-11-30 exited 0 at 17:30, 17:30 and 17:35 [V]
+  - the team lead's rulings, by question prompt, 2026-11-30 evening: the site's numbers to come from IBKR, not Alpaca, and "update all docs / everything accordingly"; every paper book switched to the IBKR twin through quantt/session/switch.py (RUNBOOK 8.16), first chosen "Tue 1 Dec"; the events book's capital left to the session ("whatever most optimal is to give it"), set at 170,500 USD, the sum of its eight enabled sleeves' own capital_usd (re-measured from ops/sleeves/events_sleeves.json), so each sleeve trades its designed size, where Alpaca's 100,000 USD buying power cut the book's openings to 0.58 on 2026-11-30; the site's latest-session panel built in the same release ("Yes, same release"); and every book kept armed through the switch install ("Yes, keep all armed"), because the twin trades a book only while its own send unit is DRY_RUN=0 with AUTO_ARMED [S]
+  - the arming question stayed open past 22:00, so the core and C4 decided 2026-12-01's plans at 22:00 on the Alpaca basis; on 2026-12-01 at 09:13 the team lead moved the switch to "Wed 2 Dec"; 2026-12-01 trades as 2026-11-30 did (the Alpaca books armed, the twin alongside) [S]
+  - a read-only audit of the cut-over (execution-engineer, 2026-12-01 00:00-00:15): the site would show every book blocked from the first IBKR row (a new source segment has no row before its first send) unless the exporter starts the IBKR segment from a base row; the latest-session panel reads UNMEASURED until the exporter reads the twin's record; the twin's code ahead of release-20261130-1 failed two release checks, so the switch ships on its own branch from release-20261130-1 and the twin's clone stays there [S]
+- source: `quantt/session/switch.py` @ `7f310aa` (`parse`, `active`); `docs/RUNBOOK.md` @ `7f310aa` (§8.16)
+- supports: §5
+- status: current
+

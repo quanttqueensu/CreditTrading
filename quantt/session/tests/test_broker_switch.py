@@ -127,14 +127,20 @@ def test_the_setting_absent_is_none_and_every_bad_value_raises_naming_it():
             sw.parse(doc, book=book, where=where)
 
 
-def test_the_released_settings_files_ship_without_the_key_and_the_paths_agree():
-    """Ship dormant: no book is switched by this build (the team lead switches each one)."""
+def test_the_released_settings_files_carry_the_team_leads_switch_and_the_paths_agree():
+    """Shipped dormant until the team lead's ruling of 2026-11-30 ("Tue 1 Dec", moved to "Wed 2 Dec" on 2026-12-01): every book trades at the
+    IBKR twin from the session of 2026-12-02, the events book at 170,500 USD (the sum of its enabled
+    sleeves' own capital_usd, re-measured here). A change to any of these is a new ruling and a new pin."""
+    import datetime as dt
     for book in sw.BOOKS:
-        assert sw.setting_for(book) is None, book
-        assert "broker" not in json.loads(sw.BOOK_FILES[book].read_text())
+        s = sw.setting_for(book)
+        assert s is not None and s.name == "ibkr" and s.start == dt.date(2026, 12, 2), book
+    assert sw.setting_for("cef").capital_usd is None and sw.setting_for("c4").capital_usd is None
+    ev = json.loads(sw.BOOK_FILES["events"].read_text())
+    assert sw.setting_for("events").capital_usd == sum(x["capital_usd"] for x in ev["sleeves"] if x["enabled"]) == 170500.0
     for name in ("cef", "c4"):
         assert sw.BOOK_FILES[name] == rn.BOOKS[name].book_path
-        assert rn.broker_for(rn.BOOKS[name]) is None
+        assert rn.broker_for(rn.BOOKS[name]) == sw.setting_for(name)
     from quantt.sleeves import run as sr
     assert sw.BOOK_FILES["events"] == sr.BOOK_PATH
 

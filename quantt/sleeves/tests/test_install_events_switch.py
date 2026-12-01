@@ -113,6 +113,7 @@ def _check_broker(tmp_path: Path, broker, *, twin=True) -> subprocess.CompletedP
     tmp_path.mkdir(parents=True, exist_ok=True)
     book = tmp_path / "events_sleeves.json"
     doc = json.loads((REPO / "ops/sleeves/events_sleeves.json").read_text())
+    doc.pop("broker", None)            # the released file less the team lead's switch of 2026-11-30
     if broker is not None:
         doc["broker"] = broker
     book.write_text(json.dumps(doc))

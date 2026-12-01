@@ -103,6 +103,8 @@ def test_record_error_leaves_a_row_saying_why(tmp_path):
 
 def test_a_shadow_failure_never_changes_the_verify_verdict(tmp_path, monkeypatch):
     from quantt.session import verify as vf
+    from quantt.session.tests.unswitched import unswitched
+    unswitched(monkeypatch, tmp_path / "settings")    # an Alpaca-side verify (the key absent)
     monkeypatch.setenv("QUANTT_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(vf, "_make_client", lambda book: object())
     monkeypatch.setattr(vf, "verify_day", lambda *a, **k: vf.Verdict(

@@ -47,6 +47,7 @@ def _run(mod, w, argv, capsys):
 
 def _book_json(rel: str, broker=None):
     doc = json.loads((REAL_REPO / rel).read_text())
+    doc.pop("broker", None)            # the released file less the team lead's switch of 2026-11-30
     if broker is not None:
         doc["broker"] = broker
     return lambda d: (d / rel).write_text(json.dumps(doc, indent=1))
@@ -220,4 +221,6 @@ def test_the_runner_and_the_installer_agree_on_the_from_rule():
             installer = False
         assert runner == installer, frm
     assert iv.broker_from_at_tag("# stub ops/books/cef_discount_book.json\n", "x") is None
-    assert iv.broker_from_at_tag(Path(REAL_REPO / "ops/books/cef_discount_book.json").read_text(), "x") is None
+    import datetime as _dt                # the team lead's switch of 2026-11-30, "Tue 1 Dec"
+    assert iv.broker_from_at_tag(Path(REAL_REPO / "ops/books/cef_discount_book.json").read_text(), "x") \
+        == _dt.date(2026, 12, 2)
