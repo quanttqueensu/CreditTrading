@@ -6503,3 +6503,17 @@ that adds it does not exist when it is written.
 - supports: §5
 - status: current
 
+### E-2026-12-01-61 · Build: the site on IBKR's numbers, and every document following the switch (team lead "the site shows IBKR's numbers, not Alpaca's", "update all docs / everything accordingly")
+- kind: release
+- era: ALPACA
+- date: 2026-12-01
+- figures:
+  - dashboard/export.py: a book whose sources file opens an IBKR twin segment is shown from that segment, behind a base row on the last Alpaca session (the first IBKR row's equity less its change: the ledger's value at that close); a missing first row or change reads UNMEASURED; before the first IBKR row lands the page shows the Alpaca rows, labelled; the latest session of a book at IBKR is read from the twin's verify, ledger_before and STARTED for the book's own slugs (cef, c4, events/*), aggregates only, standard library only [S]
+  - tests: 15 of the 16 new site tests fail on 4443e12 for the stated reasons (every switched book blocked "no row before the first send", no base row, the session UNMEASURED); the privacy guard passes on both; two collector tests that pinned the old site behaviour now pin the ruled one, one checking the site's base row against the collector's own output [S]
+  - the VM's quantt-site.service runs as quantt with ProtectHome=read-only and no InaccessiblePaths, so it reads the twin's state as it reads the books' (read 2026-12-01, without sudo) [V]
+  - documents: CLAUDE.md (what trades and where, rule 3's Alpaca-only exception, landmine 12: IBKR paper does not run the auction either), README, RUNBOOK 8.16 and RUNNER (the switch in force from 2026-12-02), SYSTEM.md §0-§4 and §7, ROADMAP phase 8 (the IBKR move), ONBOARDING, INDEX, MISSION, TEAM [S]
+  - known gaps on the page: the events book's capital-by-strategy chart reads sleeve_scores.csv, which stops at the switch; the Alpaca record before 2026-12-02 is labelled but not shown [S]
+- source: `dashboard/export.py` @ `4443e12` (`newest_source`, `at_ibkr`, the version this replaces); `docs/RUNBOOK.md` @ `4443e12` (§8.16)
+- supports: §5
+- status: current
+
