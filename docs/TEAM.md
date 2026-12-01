@@ -18,8 +18,8 @@ Each analyst is a collaborator on this repository with Write access (§6).
 | lane | trial counter(s) | keeps | the queue it works from |
 |---|---|---|---|
 | **PM** (team lead) | CEF, EVENTS, GAMMA, MACRO, XASSET | **Approves every test, on every counter. Any analyst may propose a signal (team lead, 2026-11-05).** The core CEF book and C4, its execution and costs (TC), everything in §2, prod, release tags, approving pre-registrations, `docs/SYSTEM.md` §5, `docs/ROADMAP.md`. The corporate-event work (`scripts/events/`, `results/events/`), including the special-situations slate and its ETF hedge overlay, and the options test (`scripts/gamma/`, `results/gamma/`). CI (`.github/`, `pytest.ini`, `conftest.py`). Installing the dashboard's snapshot exporter on the VM | `docs/ROADMAP.md`; `results/cef/RESEARCH_PLAN_2026-10-09.md` §1, §2, §3 and §5 |
-| **FICC risk** (was MACRO) | MACRO, or the counter the idea's data belongs to | `scripts/macro/`, `results/macro/` | The credit, rates and muni risk of the deployed book, both accounts: the factor exposures (MUNI, TERM, credit, loan; `scripts/cef/exposure_readout.py` is the starting point, kept by the PM), the NAV component of live P&L (`scripts/cef/live_attribution.py`), and stress readings on the deployed spec books from committed data. A weekly readout is a suggested first output, and a finding may become a proposed signal |
-| **Equity risk** (was Equities and ETFs) | XASSET, or the counter the idea's data belongs to | `scripts/xasset/`, `results/xasset/` | The equity risk of the deployed book, first C4 (74 non-credit CEFs whose NAVs hold equities): its market, sector and factor exposures (`scripts/xasset/book_profile.py` and `specialist_betas.py` are the starting point), the correlation between the two accounts live against the fit, and stress readings from committed data. A weekly readout is a suggested first output, and a finding may become a proposed signal |
+| **FICC risk** (was MACRO) | MACRO, or the counter the idea's data belongs to | `scripts/macro/`, `results/macro/` | The credit, rates and muni risk of the deployed books, the core and C4 (each its own Alpaca account until 2026-12-01, its own ledger slugs in the one IBKR paper account from 2026-12-02): the factor exposures (MUNI, TERM, credit, loan; `scripts/cef/exposure_readout.py` is the starting point, kept by the PM), the NAV component of live P&L (`scripts/cef/live_attribution.py`), and stress readings on the deployed spec books from committed data. A weekly readout is a suggested first output, and a finding may become a proposed signal |
+| **Equity risk** (was Equities and ETFs) | XASSET, or the counter the idea's data belongs to | `scripts/xasset/`, `results/xasset/` | The equity risk of the deployed book, first C4 (74 non-credit CEFs whose NAVs hold equities): its market, sector and factor exposures (`scripts/xasset/book_profile.py` and `specialist_betas.py` are the starting point), the correlation between the two books live against the fit, and stress readings from committed data. A weekly readout is a suggested first output, and a finding may become a proposed signal |
 | **Cross-asset signals, dashboard and data** | XASSET, or the counter the idea's data belongs to | The public site and its read-only dashboard (`dashboard/`), and the spec and tests of the snapshot exporter. The research data platform: `scripts/data/`, `scripts/rv/`, `scripts/holdings/`, `scripts/build_etf_daily.py`, `src/data/`, `results/data/`, and the event store once the EVENTS work on `simon` is merged into `main`. Whatever else the team lead assigns case by case | Signals from other markets (`results/xasset/XASSET_RESULTS_2026-10-14.md` says what has failed); `dashboard/README.md`; `docs/DATA.md`; the other lanes' data requests |
 
 What the table means:
@@ -52,8 +52,9 @@ it and installs it** (`docs/RUNBOOK.md` §8.6).
 | path | what it is |
 |---|---|
 | `src/deploy/` | the strategy; `sleeves/cef_discount.py` is the book |
-| `quantt/` | the session runner, the broker client, the nightly collector, the prod installers |
-| `ops/specs/`, `ops/books/` | the frozen spec and the book json: governance objects, changed only through `/spec-change` |
+| `quantt/` | the session runner, the broker clients (Alpaca, and IBKR for the twin), the IBKR twin that sends every book's orders from 2026-12-02 (`quantt/twin/`), the nightly collector, the prod installers |
+| `ops/specs/`, `ops/books/` | the frozen spec and the book json: governance objects, changed only through `/spec-change`. Each book json's `broker` key switches that book to the IBKR twin (`docs/RUNBOOK.md` §8.16) |
+| `ops/sleeves/events_sleeves.json`, `ops/twin/` | the events book's settings (its sleeves, its `broker` key and its capital at IBKR) and the IBKR twin's settings |
 | `ops/schedule/`, `ops/netguard.py` | the NYSE calendar and the network guard, both imported by `quantt/` |
 | `config/costs.yaml` | the cost model |
 | `scripts/cef/spec.py`, `scripts/cef/fetch_daily.py`, `scripts/fetch_cef_distributions.py` | three files in research folders that the runner calls: the spec reader, the daily price and NAV refresh, and the distribution history |
@@ -122,7 +123,7 @@ access. The rest are rules.
 
 | never | what stops it |
 |---|---|
-| Send, replace or cancel an order for the book | An analyst holds no key for the book's Alpaca account |
+| Send, replace or cancel an order for the book | An analyst holds no key for the books' Alpaca accounts, and no login for the IBKR paper account the twin trades them in from 2026-12-02 (that login is in the VM's vault: `docs/SYSTEM.md` §4.4) |
 | Reach the prod VM | No ssh alias and no access. Prod reads `UNMEASURED` in orient on your machine; that is correct |
 | Push to `main`; create, move or delete a protected tag | GitHub rulesets (§6) |
 | Run `python3 -m quantt.session` or `python3 -m quantt.collect` | A rule. With your own paper keys in `config/.env` they would act on your own account. The runner sends nothing unless `DRY_RUN=0`: never set it |
@@ -158,7 +159,8 @@ since 2026-11-23):
   runs; the other two are the provenance of everything before 2026-09-28;
 - on `shadow`: no update, force-push or deletion except by the team lead (team lead,
   2026-11-23, `docs/SYSTEM.md` §5). The VM's shadow clone runs the head of `shadow`
-  every night, and the events account trades its decision files, so a push there
+  every night, and the events book trades its decision files (in its Alpaca account
+  until 2026-12-01, through the IBKR twin from 2026-12-02), so a push there
   reaches a paper account's orders without a release (`results/ops/STANDARD_AUDIT_2026-11-22.md` §2).
 
 **What it does not stop.** The QUANTT organisation's owners hold admin rights over

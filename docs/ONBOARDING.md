@@ -15,22 +15,33 @@ the market pays, usually at a discount to NAV. Nothing creates or redeems shares
 against the basket, so nothing pulls the price back to NAV. The book buys credit CEFs
 that are unusually cheap against **their own** discount history, shorts the unusually
 rich ones in equal dollars, sizes the whole to a volatility target, and trades only
-when a position drifts outside a no-trade band. It places its own orders at the
-close on Alpaca paper, every trading day, from a cloud VM. The full account is
-`docs/SYSTEM.md` §1; why the edge exists and who is on the other side is
-`docs/BRIEF.md` §2.
+when a position drifts outside a no-trade band. It decides every trading day on a
+cloud VM and trades at the close on paper. Its orders went to Alpaca paper until
+2026-12-01; from the session of 2026-12-02 they go to IBKR paper as MOC orders,
+through the IBKR twin, which trades this book, C4 and the events book together in
+one paper account (`docs/SYSTEM.md` §4.1). The full account is `docs/SYSTEM.md` §1;
+why the edge exists and who is on the other side is `docs/BRIEF.md` §2.
 
-**How one trading day runs** (`docs/RUNNER.md`, "The session, in order"):
+**How one trading day runs** (`docs/RUNNER.md`, "The session, in order", and
+"The IBKR twin"), from 2026-12-02:
 
 ```
-evening of t     NAVs for t land  ->  refresh panels  ->  decide the plan on t's prices and NAVs
+evening of t     NAVs for t land  ->  refresh panels  ->  decide the plan on t's prices and NAVs,
+                 sized from the twin's ledger
 morning of t+1   backstop: the same plan, if the evening run did not finish
-15:52-15:58 t+1  the saved plan's orders go out (on paper, market orders just before the close:
-                 CLAUDE.md order-path rule 3; docs/RUNNER.md "Paper execution")
+15:30 t+1        the IBKR twin sends the saved plan as MOC orders, netted per symbol with the
+                 other books, the last placed by 15:46:30; the book's own Alpaca send stands down
 close of t+1     filled                                   ...and the position earns t+2's return
-after the close  verify: reconcile with Alpaca, score the day, one verdict line
-night            collect: the day's data, checked
+after the close  verify: the twin books the fills and reconciles its ledger with IBKR;
+                 the book's verify gives one verdict line
+night            collect: the day's data, checked; the P&L of record from the twin's ledger
 ```
+
+Until 2026-12-01 the book sent its own orders to its Alpaca paper account at
+15:52-15:58, as market orders just before the close (CLAUDE.md order-path rule 3's
+paper exception; `docs/RUNNER.md` "Paper execution"), and verify reconciled with
+Alpaca. Neither paper account runs the closing auction: IBKR paper fills MOC from
+the quote too (`docs/SYSTEM.md` §1).
 
 That is the `shift(2)` convention every backtest in this repo must reproduce:
 decide at *t*, fill at *t+1*'s close, earn *t+2*.
@@ -123,8 +134,10 @@ python3 -m ops.doc_audit --check          # do the documents still say true thin
 What you should see:
 
 - **orient's PROD section reads `UNMEASURED`**, because your machine has no route
-  to the VM. That is correct: prod is the team lead's. The Alpaca snapshots orient
-  shows are the team lead's record of the book's account.
+  to the VM. That is correct: prod is the team lead's. Its IBKR TWIN section reads
+  `UNMEASURED` for the same reason. The Alpaca snapshots orient shows are the team
+  lead's record of the books' Alpaca accounts, where the books traded until
+  2026-12-01.
 - **pytest**: tests that need the real panels skip, with the reason stated, until
   you have run 2.4; nothing should fail. A test that fails only because a panel is
   missing is a bug in the test (it should skip and say why): report it to the
@@ -151,7 +164,8 @@ In the quanttqueensu/CreditTrading repository I am an analyst in the <FICC risk 
 | `src/deploy/sleeves/cef_discount.py` | **the strategy**: discount, z-score, weights, volatility scalar, band | live | PM |
 | `src/deploy/` (the rest) | the sleeve interface every strategy obeys, the registry, the static benchmark | live | PM |
 | `quantt/session/` | one trading session: refresh, decide, the nine gates, record, send, verify, score | live | PM |
-| `quantt/broker/` | the Alpaca REST client and the read-only account probe | live | PM |
+| `quantt/broker/` | the Alpaca REST client and the read-only account probe; the IBKR client the twin uses (`ibkr.py`) | live | PM |
+| `quantt/twin/` | the IBKR twin: from 2026-12-02 it sends every book's orders to the one IBKR paper account as MOC, netted per symbol, and keeps each book's share in a ledger | live | PM |
 | `quantt/collect/` | the nightly data collector | live | PM |
 | `quantt/deploy/` | the prod installers (laptop and VM) and secrets at boot | live | PM |
 | `ops/specs/`, `ops/books/` | the frozen spec and the book json: governance, not config | live | PM |
@@ -222,7 +236,9 @@ like any proposal; the team lead decides and releases it. The team lead's only:
 
 | term | meaning | owner |
 |---|---|---|
-| **MOC** | market-on-close: an order filled in the closing auction (`time_in_force=cls` at Alpaca) | `CLAUDE.md`, order-path rule 3 |
+| **MOC** | market-on-close: an order filled in the closing auction (`time_in_force=cls` at Alpaca; order type MOC, time in force DAY at IBKR, which the twin sends from 2026-12-02). Paper fills it from the quote at both brokers, not in the auction | `CLAUDE.md`, order-path rule 3 |
+| **IBKR twin** | the program on the VM that, from 2026-12-02, sends every paper book's orders to the one IBKR paper account, netted per symbol, and keeps each book's share in a ledger (slugs `cef`, `c4`, `events/<sleeve>`) | `docs/RUNNER.md`, "The IBKR twin" |
+| **P&L of record** | each book's official daily equity (`eod_equity.csv`): Alpaca's end-of-day history up to 2026-12-01, the twin's ledger at the official close from 2026-12-02. The public site shows it | `docs/SYSTEM.md` §4.1 |
 | **`shift(2)`** | decide at *t*, fill at *t+1*'s close, earn *t+2* | `docs/BRIEF.md` H1 |
 | **discount, z** | `100·(price − NAV)/NAV`; z-scored against the fund's own history, shifted a day | `docs/SYSTEM.md` §1 |
 | **band** | the no-trade band: trade a position back to the band's edge only when it drifts outside | `docs/SYSTEM.md` §1 |
@@ -249,4 +265,5 @@ like any proposal; the team lead decides and releases it. The team lead's only:
   (`CLAUDE.md`, "Hard rules: data").
 - **You are not sure whether something touches the live path**: it is in
   `docs/TEAM.md` §2, or it is not. If in doubt, say so in the PR.
-- **Anything about prod, the VM or the book's account**: ask the team lead.
+- **Anything about prod, the VM or the books' accounts** (Alpaca and IBKR): ask the
+  team lead.

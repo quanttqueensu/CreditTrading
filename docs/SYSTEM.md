@@ -39,17 +39,18 @@ answering different questions.
 
 | question | authoritative artifact |
 |---|---|
-| Where am I, what is the spec, what do the Alpaca accounts look like? | `python3 -m ops.orient` |
-| Is anything trading, and from where? | `python3 -m ops.orient` PROD: which machine is prod, at which tag, and whether it is armed, measured each run. The SessionStart banner and status line read the same measurement (`ops/prod_state.py`). |
-| What is held, resting or executed at the broker? | The Alpaca paper account for that book — `python3 -m quantt.broker.alpaca_probe` (read-only snapshot, one account per book). The broker is the fact. |
-| Is a name tradable / shortable / hard-to-borrow at Alpaca? | The probe snapshot's `assets`, dated — `borrow_status` changes daily |
-| What did the IBKR book hold, send and fill? | History only, at tag `pre-clean-slate`: `pre-clean-slate:_archive/prod_state_2026-09-28/` and `pre-clean-slate:results/ops/ALPACA_MIGRATION_MANIFEST_2026-09-28.md` §7 |
+| Where am I, what is the spec, what do the Alpaca accounts and the IBKR twin look like? | `python3 -m ops.orient` (its IBKR TWIN section reads the twin on the VM: the Gateway's login, the last send and verify) |
+| Is anything trading, and from where? | `python3 -m ops.orient` PROD and IBKR TWIN: which machine is prod, at which tag, and whether each book and the twin are armed, measured each run. The SessionStart banner and status line read the same measurement (`ops/prod_state.py`). |
+| What is held, resting or executed at the broker? | From the session of 2026-12-02, the one IBKR paper account the IBKR twin trades every book in (§4.1): the twin's verify reconciles its ledger with IBKR's positions and executions each session, and a book's share of the account is its slugs in that ledger (`cef`, `c4`, `events/<sleeve>`). Until 2026-12-01, the Alpaca paper account for that book — `python3 -m quantt.broker.alpaca_probe` (read-only snapshot, one account per book), which still reads what those accounts hold. The broker is the fact. |
+| Is a name tradable / shortable / hard-to-borrow at Alpaca? | The probe snapshot's `assets`, dated — `borrow_status` changes daily. Alpaca stays the books' market-data source after the switch to IBKR, the shortable flags included (§4.1) |
+| What is a book's P&L of record, and what does the public site show? | The book's `eod_equity.csv` on the VM, read by orient PNL: Alpaca's end-of-day history up to 2026-12-01, the IBKR twin's ledger at the official close from 2026-12-02, the change of source dated in `eod_equity_sources.json` (§4.1). The site shows that record (`dashboard/README.md`) |
+| What did the IBKR-era book (to 2026-09-28) hold, send and fill? | History only, at tag `pre-clean-slate`: `pre-clean-slate:_archive/prod_state_2026-09-28/` and `pre-clean-slate:results/ops/ALPACA_MIGRATION_MANIFEST_2026-09-28.md` §7 |
 | What are the live parameters? | orient SPEC, which reads the frozen spec through `scripts/cef/spec.py` |
 | Gross / net Sharpe and turnover of the live policy? | `python3 scripts/cef/band_frontier.py`, re-run |
 | IC, persistence, PCA, ADV, vol scalar? | `python3 scripts/cef/plan_diagnostics.py`, re-run |
 | How many trials have been spent? | `docs/RESEARCH_STATE.md` counter table (not its prose); orient TRIALS derives the deflated-Sharpe bar |
 | How many tests pass? | `python3 -m pytest`, run now. Never quote a stored count. |
-| What is left to do for the Alpaca system? | `docs/ROADMAP.md` |
+| What is left to do (the Alpaca build, the move to IBKR paper, the standard)? | `docs/ROADMAP.md` |
 | Is an external claim verified? | `docs/REFERENCES.md` |
 | Do the documents still say true things? | `python3 -m ops.doc_audit` |
 
@@ -60,11 +61,14 @@ answering different questions.
 > **2026-11-09 (team lead, §5): this section describes the core CEF sleeve.** Scope is now open and the
 > CEF book is one sleeve among those the desk is building toward one combined book (`docs/MISSION.md`).
 
-A **systematic credit closed-end-fund discount-reversion book** that places its
-own MOC orders on a schedule. It ran on an IBKR paper account until 2026-09-28
-and has traded on Alpaca paper since 2026-09-29 (§4). Capital and
-universe are in the frozen spec. **Mandate** (§5): on paper now, with **real capital
-planned** (team lead, 2026-10-09); judged on absolute return under a vol cap.
+A **systematic credit closed-end-fund discount-reversion book** whose
+orders go out on a schedule. It ran on an IBKR paper account until 2026-09-28
+and traded on Alpaca paper from 2026-09-29 to 2026-12-01. From the session of
+2026-12-02 its orders go to IBKR paper again, as MOC orders sent by the IBKR twin,
+which nets it with C4 and the events book in one paper account (§4.1; team lead,
+2026-11-30 and 2026-12-01, §5). Capital and universe are in the frozen spec.
+**Mandate** (§5): on paper now, with **real capital planned** (team lead,
+2026-10-09); judged on absolute return under a vol cap.
 
 **The trade.** A closed-end fund publishes a net asset value daily and its
 shares trade at whatever the market pays. Buy funds unusually cheap against
@@ -111,7 +115,13 @@ Pre-registration: `results/cef/PREREG_BAND_2026-09-06.md`.
 of *t+1*, earn the *t+2* return. Every backtest must reproduce that;
 `evaluate()` in `scripts/cef/band_frontier.py` is the canonical implementation,
 and `EXEC_LAG` in `scripts/cef/validate.py` is asserted at runtime. Why MOC and
-not a market order: `CLAUDE.md`, order-path rule 3.
+not a market order: `CLAUDE.md`, order-path rule 3. Neither paper account runs the
+closing auction. At Alpaca the book sent market orders minutes before the close
+under rule 3's paper exception (`late_market`, 2026-09-29), which covered the
+Alpaca books only and applied until 2026-12-01. From 2026-12-02 the twin sends
+MOC to IBKR paper, which filled the twin's MOC orders of 2026-11-30 from the quote
+between 15:59:30 and 16:04:25 [V: `EVIDENCE_LOG` E-2026-11-30-67]. A live account
+is where an MOC order reaches the real auction.
 
 **Universe and holdouts.** The deployed names are the spec's `universe`;
 `data/cef/cef_universe.csv` holds the wider set. Two holdouts are sealed until
@@ -161,12 +171,16 @@ a later note** — this section records the state as of its date.
 - **What execution actually costs.** Very few broker-confirmed MOC sessions
   exist (all IBKR, now deleted); the standard error is too wide to act on. Alpaca
   paper fills MOC at the quote rather than in the auction [V: staff forum post,
-  2026-09-28], so its paper fills cannot settle this either.
+  2026-09-28], so its paper fills cannot settle this either. Nor can IBKR
+  paper's, where the books trade from 2026-12-02: it fills MOC from the quote too
+  (§1), so only a live account's fills will.
 - **Whether the paper record means anything.** The pre-epoch ledger booked
   fills for sessions the account never made; only broker-confirmed fills count.
   The IBKR record ended on 2026-09-28 with 34 flatten orders left unacknowledged
-  and the account's final state unknown by decision; the Alpaca book starts a new
-  track record.
+  and the account's final state unknown by decision; the Alpaca book started a new
+  track record on 2026-09-29. From 2026-12-02 each book's record continues from the
+  IBKR twin's ledger at the official close: the level of equity changes at the
+  switch, the daily P&L does not (`docs/RUNBOOK.md` §8.16, step 6).
 - **Survivorship.** The panel holds only funds alive today; every CEF that
   closed or merged is absent. The bias is upward and unmeasured.
 
@@ -187,9 +201,11 @@ meanings of "finding alpha": `docs/BRIEF.md` §1.
   factor, municipal CEFs against taxable ones, so its effective breadth is a
   small fraction of its name count. Measure on today's weights (the IBKR-era
   dashboard's `/api/factors` did this; it was deleted and has no replacement yet).
-- **Uptime** — a session that does not arm earns nothing. On IBKR the book armed
-  on a small minority of eligible sessions (session logs at tag `pre-clean-slate`);
-  the Alpaca runner must measure its own from day one.
+- **Uptime** — a session that does not arm earns nothing. On IBKR, before
+  2026-09-28, the book armed on a small minority of eligible sessions (session logs
+  at tag `pre-clean-slate`); the Alpaca runner must measure its own from day one,
+  and so must the IBKR twin from 2026-12-02, where a logged-out Gateway is a missed
+  session (orient IBKR TWIN; §5, 2026-11-25, "No phone").
 
 **Work that raises TC or uptime beats work that sharpens IC, every time.**
 
@@ -200,29 +216,78 @@ meanings of "finding alpha": `docs/BRIEF.md` §1.
 **Rewritten 2026-09-28.** The IBKR-era description — prod worktree and
 promotion, launchd sessions, the shared account, halts, verification — is at tag
 `pre-clean-slate` (`pre-clean-slate:_archive/docs/SYSTEM_2026-09-28.md` §4). None of it runs any more.
+The IBKR twin that sends the books' orders from 2026-12-02 (§4.1) is a new build on
+IBKR paper (2026-11-25), not that system revived.
 
 ### 4.1 Where things are
 
 *Updated 2026-10-08: this list said "nothing trades" and "prod does not exist
 yet", both true when written on 2026-09-28 and false from 2026-09-29.*
+*Updated 2026-12-01: this list said "the book trades on Alpaca paper", true until
+2026-12-01; the team lead switched every paper book to the IBKR twin from the
+session of 2026-12-02 (§5, 2026-11-30 and 2026-12-01; `EVIDENCE_LOG` E-2026-12-01-60).*
 
-- **The book trades on Alpaca paper** from a prod clone of this repository at a
-  release tag. The first armed session was 2026-09-29, from the laptop under
-  launchd. On 2026-10-08 prod moved to an Azure VM under systemd (§5,
-  `docs/RUNBOOK.md` §8). **Which machine is prod now, at which tag, and whether
-  it is armed: `python3 -m ops.orient` PROD.** It is never written here.
+- **The books decide on the VM and, from the session of 2026-12-02, trade on IBKR
+  paper through the IBKR twin** (`docs/RUNBOOK.md` §8.16). Three paper books run:
+  the core (`cef`), C4 (`c4`) and the eight-sleeve events book (`events`). Each
+  decides from a prod clone of this repository at a release tag. The first armed
+  session was 2026-09-29, on Alpaca paper from the laptop under launchd; on
+  2026-10-08 prod moved to an Azure VM under systemd (§5, `docs/RUNBOOK.md` §8).
+  Until 2026-12-01 inclusive each book sent its own orders to its own Alpaca paper
+  account, and from 2026-11-27 the twin traded the same plans alongside them in
+  IBKR paper (§5, 2026-11-26). **Which machine is prod now, at which tag, and
+  whether each book and the twin are armed: `python3 -m ops.orient` PROD and IBKR
+  TWIN.** It is never written here.
+- **The IBKR twin** (`quantt/twin/`, `quantt/broker/ibkr.py`; design
+  `docs/RUNNER.md` "The IBKR twin"; operations `docs/RUNBOOK.md` §9) runs on the VM
+  from its own clone and release, beside IB Gateway. It trades every book in one
+  IBKR paper account, the team lead's, the one the book traded on until 2026-09-28
+  (§5, 2026-11-25). It nets the books' targets per symbol into one MOC order (order
+  type MOC, time in force DAY), sends from 30 minutes before the close (15:30 New
+  York on a full day) and places the last order by 15:46:30 on a full day, and keeps
+  a per-book ledger (`quantt/sleeves/ledger.py`) whose slugs are `cef`, `c4` and
+  `events/<sleeve>`. Its verify at 17:45 books the fills and reconciles the ledger
+  with IBKR's positions; it refuses to send while a session is unbooked or the
+  ledger disagrees with IBKR (§5, 2026-11-26).
+- **What the switch changes for a book** (`quantt/session/switch.py`;
+  `docs/RUNNER.md` "The switch to IBKR"). Each book still decides on the VM as
+  before, but sizes from the twin's ledger: its holdings are its slugs' shares, and
+  its equity is its capital plus its ledger P&L. The core's and C4's capital is the
+  one in their frozen specs; the events book's is `capital_usd` in
+  `ops/sleeves/events_sleeves.json`, 170,500 USD at the team lead's ruling of
+  2026-11-30, the sum of its eight enabled sleeves' own capital (§5). The book's
+  Alpaca send stands down by itself every session (exit 7, `AT_IBKR`). The twin sends
+  a book's set only while that book's own send unit is armed (`DRY_RUN=0` with
+  `AUTO_ARMED`) and no halt names it, so arming, disarming and halting a book work
+  as before and stop it at IBKR.
+- **The P&L of record** is each book's `eod_equity.csv` on the VM. Its rows up to
+  2026-12-01 are Alpaca's end-of-day portfolio history (team lead, 2026-10-19,
+  §5); from 2026-12-02 they are the twin's ledger at the official close, the book's
+  capital plus its ledger P&L, written by the book's collector after the twin's
+  verify, with the change of source dated in `eod_equity_sources.json`
+  (`docs/RUNBOOK.md` §8.16, step 6). **The public site** (`event-driven.quantt.ca`,
+  `dashboard/README.md`) shows that record, so it shows IBKR's numbers, not
+  Alpaca's (team lead, 2026-11-30, §5). The team lead ruled that its latest-session
+  panel reads the twin's records for each book's positions, exposure and fills,
+  built in the switch's release ("Yes, same release", §5; `docs/ROADMAP.md` 8.7).
+- **The Alpaca paper accounts** keep the positions they held at the switch;
+  flattening them is a separate go from the team lead on the order list (§5).
+  **Alpaca stays the market-data source** for the books and the twin: the clock and
+  calendar, prices and bars, corporate-action announcements and the shortable flags.
 - **IBKR was retired on 2026-09-28.** The scheduler's jobs were unloaded, a final
   flatten was sent and then abandoned (the team lead chose not to follow it up),
   and the repo was cut to a clean slate: everything not needed for the Alpaca
   system was deleted (tag `pre-clean-slate`; `docs/HISTORY.md`). `ibkr-final`
-  tags the last IBKR-era commit.
+  tags the last IBKR-era commit. The twin above is a new build, not that system.
 - **The strategy is unchanged in kind**: `src/deploy/sleeves/cef_discount.py` and
   its frozen spec, v7 on Alpaca since 2026-09-28 (§5). `python3 -m ops.orient`
   SPEC gives the live spec id.
-- **The run package is `quantt/`**: the broker client and probe
+- **The run package is `quantt/`**: the broker clients and the Alpaca probe
   (`quantt/broker/`), the session runner (`quantt/session/`, design
-  `docs/RUNNER.md`), the nightly collector (`quantt/collect/`) and the prod
-  installers (`quantt/deploy/`: launchd and systemd).
+  `docs/RUNNER.md`) and its switch to IBKR (`quantt/session/switch.py`), the
+  events runner (`quantt/sleeves/`), the IBKR twin (`quantt/twin/`), the nightly
+  collector (`quantt/collect/`) and the prod installers (`quantt/deploy/`: launchd
+  and systemd).
 
 ### 4.2 What the Alpaca system must be
 
@@ -230,38 +295,57 @@ Settled by the team lead on 2026-09-28 (§5) or measured from Alpaca's own
 documentation the same day [V unless marked]. The design work is still ahead;
 this is the brief it answers to.
 
+*Updated 2026-12-01: this is the brief the Alpaca books were built to, and it
+describes how they sent orders until 2026-12-01. From 2026-12-02 no book sends at
+Alpaca (§4.1). The IBKR twin's counterparts are in `docs/RUNNER.md` "The IBKR twin":
+every book in one IBKR paper account, netted per symbol; MOC with time in force DAY
+in place of `cls`; rule 2 through its own guard (`quantt/twin/guard.py`); and a
+per-book ledger reconciled with IBKR's positions.*
+
 - **One Alpaca paper account per book**: the CEF book and the b6 equal-weight
   credit benchmark. Alpaca rejects opposite-side orders in one symbol as wash
   trades, so books cannot share an account safely.
 - **MOC via `time_in_force=cls`**, whole shares only (fractional orders cannot
   be `cls` or short). Alpaca rejects `cls` entries between 15:50 and 19:00 ET.
+  On paper the Alpaca books sent market `day` orders minutes before the close
+  instead, under rule 3's paper exception (`execution.mode = late_market`, team
+  lead 2026-09-29), until 2026-12-01. That exception covers the Alpaca accounts
+  only; the twin sends MOC (§5, 2026-11-25).
 - **Not idempotent.** A runner must refuse to send while a set is already
   headed for an unclosed auction; Alpaca's `client_order_id` is unique only
   among *active* orders.
 - **The broker is the fact.** Reconcile from Alpaca's positions, orders and
   account activities, not from a local ledger. The IBKR design's ledger
-  desyncs halted all three books in September.
+  desyncs halted all three books in September. At IBKR from 2026-12-02 the books
+  share one account, so a book's holdings are its slugs in the twin's ledger,
+  checked against IBKR's positions at every send and every verify; the twin refuses
+  to send while the two disagree (§5, 2026-11-26).
 - **Score both P&Ls on paper.** Alpaca paper fills MOC at the quote [V: staff
   forum post], so record Alpaca's fill as the official record and the P&L at the
   official closing-auction print (`/v2/stocks/auctions`, SIP feed) beside it,
   labelled. Gross P&L only (D19/D20, 2026-09-15). The official Alpaca number is
   its end-of-day portfolio history; a reading taken after the close is a
-  labelled snapshot (team lead, 2026-10-19, §5).
+  labelled snapshot (team lead, 2026-10-19, §5). That history was each book's P&L
+  of record until 2026-12-01; from 2026-12-02 the record is the twin's ledger at
+  the official close (§4.1).
 - **Alerting is dashboard and logs only** (hardening D3/D4, 2026-09-21,
   confirmed 2026-09-28). A monitor will be rebuilt later.
 
 ### 4.3 What counts as evidence
 
 **Only broker-confirmed fills** count toward any live statistic. Modelled
-sessions are not evidence. On Alpaca paper the fill price itself is simulated
-(above), which is why the auction-print P&L is kept beside it.
+sessions are not evidence. On paper the fill price itself is simulated, at Alpaca
+(above) and at IBKR (§1), which is why the P&L at the official close is kept beside
+the broker's fill. A live account is where an MOC order reaches the real auction.
 
 ### 4.4 Setting up, and reference
 
 - Environment and data: `README.md` (setup).
 - The plan to prod: `docs/ROADMAP.md`.
 - Credentials live in `config/.env`, which is never printed, copied or read by
-  an agent (`CLAUDE.md`, order-path rule 5).
+  an agent (`CLAUDE.md`, order-path rule 5). The IBKR paper login the twin's
+  Gateway uses is in the VM's vault, stored there by the team lead; no agent sees
+  it (§5, 2026-11-25; `docs/RUNBOOK.md` §9.1).
 
 ---
 
@@ -1226,3 +1310,4 @@ Asked in the team lead's session, through question prompts, after the twin's fir
 | 2026-11-25 | §5 records the events account's P&L of record: "Build now, ship Saturday", its `--eod-from` of 2026-11-20, and the daily page's combined line over all three accounts only. | events P&L of record, for the team lead |
 | 2026-11-25 | §5 records the move of the paper books to IBKR paper: the bar, ten sessions side by side, the existing account shared by all three books with a per-book ledger, no phone alert, the build started; 2026-10-28's "Alpaca paper, unchanged" marked superseded. | the IBKR move, for the team lead |
 | 2026-11-26 | §5 records the IBKR twin's arming (auto-armed from 2026-11-27), side by side until the team lead rules, the release moved to Sunday 2026-11-29 16:00, arming restored after Sunday's installs, stay armed on a FAIL, the events capital of $170,500, and the Alpaca log fix. | the IBKR twin's arming, for the team lead |
+| 2026-12-01 | §0, §1, §2 and §4 follow the switch of every paper book to the IBKR twin from the session of 2026-12-02 (§5's rows of 2026-11-30 and 2026-12-01, recorded with the switch; `EVIDENCE_LOG` E-2026-12-01-60): where the books trade and who sends, MOC at IBKR (the `late_market` exception was the Alpaca books' until 2026-12-01), the P&L of record and the site from the twin's ledger, the Alpaca accounts and market data. What was true until 2026-12-01 is kept, dated. | the IBKR switch, for the team lead ("update all docs / everything accordingly") |
