@@ -1247,6 +1247,7 @@ Asked in the team lead's session, through question prompts, after the twin's fir
 | The events book's capital at IBKR (the switch has no default) | **"Whatever most optimal is to give it"**: 170,500 USD, the sum of its eight enabled sleeves' own capital_usd, so each sleeve trades its designed size. Raising a sleeve above its own capital is a separate sizing ruling |
 | The site's latest-session panel for a book at IBKR | **"Yes, same release."** The site reads the twin's records for each book's positions, exposure and fills |
 | Whether every book stays armed through the switch install | **"Yes, keep all armed."** The core and C4 install with --armed and the events send gets DRY_RUN=0 back: the twin trades a book only while its own send unit is armed. The Alpaca accounts keep their positions; flattening them is a separate go on the order list |
+| The switch release passed (GO) with one condition: no official close for NYSE Arca or Texas exchange listings (IWM, six TXSE names), so the events book's IBKR P&L of record would be null from the first IBKR session (2026-12-01) | **"Fix now, twin by 15:20."** ARCA and TXSE join the live path's official-close map (the shadow books' measured rows), in one release with the switch; the twin's clone moves to it between 13:00 and 15:20, kept armed, so the 2026-12-01 record is complete; the books' and the site's clones follow after 18:00 |
 
 ## 6. Governance — where each rule lives
 

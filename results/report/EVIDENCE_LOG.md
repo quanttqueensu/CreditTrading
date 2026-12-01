@@ -6517,3 +6517,17 @@ that adds it does not exist when it is written.
 - supports: §5
 - status: current
 
+### E-2026-12-01-62 · Release check and ruling: the switch release 18cba9b GO; NYSE Arca and the Texas exchange added to the live path's official-close map before the twin's 17:45 verify
+- kind: release
+- era: ALPACA
+- date: 2026-12-01
+- figures:
+  - the release check of 18cba9b (branch ibkr-switch-20261202): pytest exit 0, doc audit 0 DRIFT, orient exit 0, the cef preview 3 orders and nothing sent; both reviewers covered release-20261130-1..18cba9b; GO; inside quantt/twin and quantt/broker the diff was comment-only; every switched path is gated on the session being on or after 2026-12-02 [S]
+  - its condition D1: the twin's official closes go through quantt/broker/alpaca.py ASSET_EXCHANGE_SIP_NAME, which mapped NYSE, AMEX and NASDAQ only, so IWM (ARCA; the hedge of three event sleeves) and the names Alpaca lists on TXSE had no close; the twin's slug P&L for those slugs is then null and the collector cannot write the events book's IBKR row; the 2026-12-01 record is the base of the first IBKR change and is never rewritten [S]
+  - the team lead's ruling, by question prompt: "Fix now, twin by 15:20" [S]
+  - the fix: ARCA -> "NYSE Arca" (SIP P) and TXSE -> "Texas Stock Exchange" (SIP F) in ASSET_EXCHANGE_SIP_NAME, the rows the shadow books measured (shadow/sources.py, 2026-11-09 and 2026-11-15); its test fails on 18cba9b with UnmappedExchange for IWM and ET [V]
+  - the Alpaca books' verify reads the same map, so from this release it scores ARCA and TXSE names at their official close instead of naming them unmapped [S]
+- source: `quantt/broker/alpaca.py` @ `18cba9b` (ASSET_EXCHANGE_SIP_NAME, primary_sip_code); `shadow/sources.py` @ `18cba9b` (EXTRA_EXCHANGE_SIP_NAME)
+- supports: §5
+- status: current
+

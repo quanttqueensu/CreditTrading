@@ -282,11 +282,24 @@ class UnmappedExchange(AlpacaError):
 #     Nasdaq.com's published close on 44 of 44, and another venue's "M" (Arca
 #     "P", or "T") differed from it by half a cent or more on 29 of 44 -- the
 #     primary-only filter is what makes the price right (REFERENCES §12bl).
-# Any other asset exchange (ARCA, BATS, ...) raises UnmappedExchange: a name
+#   ARCA -> "NYSE Arca" (SIP code P) and TXSE -> "Texas Stock Exchange" (SIP code F), added
+#     2026-12-01 (release check of 18cba9b; team lead "Fix now, twin by 15:20"): the IBKR twin
+#     scores and books at these closes (quantt/twin/market.py -> quantt/session/verify.py
+#     fetch_prints), and without them IWM (ARCA, the event sleeves' hedge) and the names Alpaca now
+#     lists on TXSE (DDS, ET, SUN, SUNC, USAC on 2026-11-30, E-2026-12-01-60) had no official close,
+#     so the twin's per-slug P&L, and with it a switched book's P&L of record, was null. The rows
+#     are the shadow books', measured there: ARCA [V 2026-11-09: /v2/assets/SPY says ARCA;
+#     /v2/stocks/meta/exchanges names P "NYSE Arca"; SPY's 2026-11-06 closing prints carry (P,
+#     condition M) = the official close]; TXSE [V 2026-11-15: all 11 active TXSE assets priced by
+#     Yahoo have a condition-M print under F on 2026-11-13 equal to Yahoo's close to the cent, and
+#     none under N or Q] (shadow/sources.py EXTRA_EXCHANGE_SIP_NAME).
+# Any other asset exchange (BATS, OTC, ...) raises UnmappedExchange: a name
 # that moves listing needs a new, sourced row here, never a guessed one.
 ASSET_EXCHANGE_SIP_NAME = {"NYSE": "New York Stock Exchange",
                            "AMEX": "NYSE American (AMEX)",
-                           "NASDAQ": "NASDAQ OMX"}
+                           "NASDAQ": "NASDAQ OMX",
+                           "ARCA": "NYSE Arca",
+                           "TXSE": "Texas Stock Exchange"}
 
 
 # ------------------------------------------------------------ small parsers
