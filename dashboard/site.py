@@ -108,15 +108,18 @@ TRADING_DAY = (
     ("Evening", "Collect", "Closing prices and net asset values are downloaded and checked."),
     ("22:00 ET", "Decide", "Each book computes its targets and the order list."),
     ("Pre-trade", "Check", "Nine pre-trade checks run before anything is sent."),
-    ("Before the close", "Send", "Orders go to Alpaca for execution at the close."),
-    ("17:30 ET", "Reconcile", "Fills and positions are reconciled with the broker."),
+    ("Before the close", "Send", "The books' orders go to Interactive Brokers (IBKR) as market-on-close orders, "
+                                 "netted into one order per symbol (until 1 December 2026, to Alpaca)."),
+    ("17:45 ET", "Reconcile", "Fills and positions are reconciled with the broker, and each fill is booked to the "
+                              "book that ordered it."),
     ("Morning", "Report", "P&L, risk and data-quality reports are written for each book."),
 )
 CONTROLS = (
     ("Automated", "The books run on a cloud server from tagged releases of the code only. Every change runs the test "
                   "suite before it reaches the server."),
-    ("Separate accounts", "Each book trades in its own paper account, because the broker rejects a buy and a sell in "
-                          "the same symbol from one account."),
+    ("One account, a ledger per book", "From 2 December 2026 the three books trade in one IBKR paper account: their "
+                                       "orders are netted into one order per symbol, and a ledger books each fill to "
+                                       "the book it belongs to. Until then each book had its own Alpaca paper account."),
     ("Risk controls", "Each book has a gross exposure limit and drawdown limits at which its size is halved and then "
                       "closed, checked in a risk report every morning."),
 )

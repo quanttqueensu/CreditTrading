@@ -27,6 +27,8 @@
     "read_at": "2026-11-21T08:40:04Z",
     "source": "Alpaca end-of-day portfolio history, cef/eod_equity.csv (the P&L of record)",
     "value": {
+     "earlier": [],
+     "record_source": "alpaca_eod_history",
      "rows": [
       {
        "change_usd": null,
@@ -53,7 +55,8 @@
        "date": "2026-11-20",
        "equity": 100050.0
       }
-     ]
+     ],
+     "since": null
     }
    },
    "risk": {
@@ -106,6 +109,7 @@
       "net_usd": 0.0,
       "net_x": 0.0
      },
+     "record_source": "alpaca_eod_history",
      "verdict": "PASS"
     }
    },
@@ -149,6 +153,8 @@
     "read_at": "2026-11-21T08:40:04Z",
     "source": "Alpaca end-of-day portfolio history, c4/eod_equity.csv (the P&L of record)",
     "value": {
+     "earlier": [],
+     "record_source": "alpaca_eod_history",
      "rows": [
       {
        "change_usd": null,
@@ -170,7 +176,8 @@
        "date": "2026-11-20",
        "equity": 100300.0
       }
-     ]
+     ],
+     "since": null
     }
    },
    "risk": {
@@ -223,6 +230,7 @@
       "net_usd": 0.0,
       "net_x": 0.0
      },
+     "record_source": "alpaca_eod_history",
      "verdict": "PASS"
     }
    },
@@ -300,6 +308,7 @@
       "net_usd": -210.0,
       "net_x": -0.0020997900209979003
      },
+     "record_source": "alpaca_eod_history",
      "verdict": "PASS"
     }
    },

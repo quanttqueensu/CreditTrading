@@ -28,6 +28,15 @@ WHAT EACH BOOK'S RECORDS ARE (read by header name, never by position):
     readings are its daily record, labelled as such; once it exists the portfolio takes the
     official history (dashboard/tests/test_events_official.py).
   * the shadow books: the shadow runner's SCOREBOARD.md. Every figure there is SIMULATED.
+  * a book that trades at IBKR (contract B9, quantt/session/switch.py; team lead 2026-11-30/12-01:
+    every paper book from 2026-12-02, and "the site shows IBKR's numbers, not Alpaca's"). Its
+    `eod_equity.csv` holds, from the switch, its capital plus its IBKR twin ledger P&L at the
+    official close, and `eod_equity_sources.json` beside it dates the change of source. The page
+    shows the newest source only, from its first session, on a base row derived from that
+    session's own row (`newest_source`); the Alpaca rows before it are the earlier record and are
+    never joined to it. Its session is the IBKR twin's verify of the account, `twin/<D>/`, reduced
+    to the book's own ledger slugs (`twin_session`), beside the book's own verify, which stands
+    down at Alpaca.
 
 NO FALLBACKS (CLAUDE.md). A file that is missing or does not parse becomes
 {"UNMEASURED": "<what was tried>"} for that section only. Nothing is carried forward,
@@ -193,13 +202,16 @@ def official(book: str, book_dir: Path) -> dict:
         if dates != sorted(dates) or len(set(dates)) != len(dates):
             raise Unreadable("eod_equity.csv dates are not strictly increasing")
         source = OFFICIAL_SOURCE.format(book=book)
+        # No sources file: the collector writes one only for a book that has switched, so every row is
+        # Alpaca's (quantt/collect/collect.py, A BOOK THAT TRADES AT IBKR).
+        record = {"record_source": SOURCE_ALPACA, "since": None, "earlier": []}
         if (book_dir / SOURCES_FILE).is_file():      # A BOOK THAT TRADES AT IBKR (newest_source)
-            out, source = newest_source(book, book_dir / SOURCES_FILE, out)
+            out, source, record = newest_source(book, book_dir / SOURCES_FILE, out)
         try:                        # what the page computes must be computable: a defect is this book's gap,
             M.summary(out)          # never a failed build of the whole site (release-check review, 2026-11-23)
         except ValueError as e:
             raise Unreadable(f"eod_equity.csv: {e}") from e
-        return reading({"rows": out}, source, newest_read or mtime_z(p), "broker-confirmed")
+        return reading({"rows": out, **record}, source, newest_read or mtime_z(p), "broker-confirmed")
     except (Unreadable, OSError) as e:
         return unmeasured(f"{book}/eod_equity.csv: {e}")
 
@@ -209,28 +221,97 @@ def official(book: str, book_dir: Path) -> dict:
 # capital plus its IBKR twin ledger P&L at the official close, and the date the source changed is
 # beside it in this file, written by the collector. The equity LEVEL changes on that date, and the
 # page's cumulative P&L and drawdown are taken from levels, so across it they would mix two bases.
+# The names below are the runners' own, copied (not imported) and pinned against them by
+# dashboard/tests/test_export_ibkr.py.
 SOURCES_FILE = "eod_equity_sources.json"
+SOURCE_TWIN = "ibkr_twin_ledger"          # quantt/session/switch.py SOURCE_TWIN
+SOURCE_ALPACA = "alpaca_eod_history"      # quantt/session/switch.py SOURCE_ALPACA
+TWIN_DIR = "twin"                         # quantt/twin/config.py STATE_DIR_NAME: <state root>/twin
+EVENTS_PREFIX = "events/"                 # quantt/session/switch.py EVENTS_PREFIX
+
+
+def _segments(path: Path) -> list:
+    """The sources file's segments, oldest first, each {source, label, first, last}; Unreadable on
+    anything the collector does not write (quantt/session/switch.py read_sources is the full check)."""
+    try:
+        segs = json.loads(path.read_text())["segments"]
+        out = [{"source": s["source"], "label": s["label"], "first": s["first"], "last": s["last"],
+                "capital_usd": s.get("capital_usd")} for s in segs]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise Unreadable(f"{SOURCES_FILE}: not a sources record ({type(e).__name__})") from None
+    if not out:
+        raise Unreadable(f"{SOURCES_FILE}: no segment")
+    for i, s in enumerate(out):
+        if s["source"] not in (SOURCE_TWIN, SOURCE_ALPACA) or not isinstance(s["label"], str) \
+                or not (isinstance(s["first"], str) and DAY_DIR.match(s["first"])) \
+                or not (s["last"] is None or (isinstance(s["last"], str) and DAY_DIR.match(s["last"]))):
+            raise Unreadable(f"{SOURCES_FILE}: segment {i}'s source, dates or label are not readable")
+        if s["last"] is None and i != len(out) - 1:
+            raise Unreadable(f"{SOURCES_FILE}: segment {i} is open and is not the newest")
+    return out
 
 
 def newest_source(book: str, path: Path, rows: list) -> tuple:
-    """(the rows of the newest source segment, the source text for the page). The page shows the
-    book's record from its newest source's first date, and says so; the earlier rows are another
-    source's and are not joined to it. A file that cannot be read is Unreadable (the book's
-    section is UNMEASURED), never read as one source."""
-    try:
-        seg = json.loads(path.read_text())["segments"][-1]
-        first, last, label = seg["first"], seg["last"], seg["label"]
-    except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
-        raise Unreadable(f"{SOURCES_FILE}: not a sources record ({type(e).__name__})") from None
-    if not (isinstance(first, str) and DAY_DIR.match(first)) or not isinstance(label, str) \
-            or not (last is None or (isinstance(last, str) and DAY_DIR.match(last))):
-        raise Unreadable(f"{SOURCES_FILE}: the newest segment's dates or label are not readable")
-    kept = [r for r in rows if r["date"] >= first and (last is None or r["date"] <= last)]
+    """(rows, the source text for the page, the record's description) for a book with a sources file.
+
+    The page shows the book's record from its newest source's first session, and says so; the
+    earlier rows are another source's and are never joined to it. A file that cannot be read is
+    Unreadable (the book's section is UNMEASURED), never read as one source. The description is
+    {"record_source": the segment's source, "since": its first session, or None when the record is
+    read from RECORD_START as before, "earlier": the older segments' sources and dates}.
+
+    THE IBKR SEGMENT'S BASE ROW (2026-11-30: with only the segment's rows, the portfolio found no row
+    before the record's start and left every switched book out, blank, and for good). A day's P&L
+    needs the equity at the close before it. The segment's first row carries the collector's
+    `change_usd`, the ledger's value that day less its value at the previous session's close
+    (collect.py `_twin_change`), so its equity less its change IS the ledger's value at that close:
+    capital plus the twin's slug_pnl there. That row is put first, dated on the session before the
+    segment, which the collector wrote as the closed segment's `last` (previous_trading_day(from)),
+    with no change of its own. It is a figure of the IBKR record only: the Alpaca row of the same
+    date is not read. Without the first session's row, its change, or a closed segment before it,
+    the base is not known and the record is Unreadable, never started from a nearer row.
+
+    THE SEGMENT BEFORE ITS FIRST ROW. The collector opens the IBKR segment in the run that first
+    tries its first session, and writes the sources file even when that session's row is still a
+    gap (the twin verifies at 17:45 New York, after the collector's first slot). Until that row
+    lands, the record as it stands is the closed segment's, read exactly as before the switch and
+    labelled so; nothing is joined."""
+    segs = _segments(path)
+    seg, earlier = segs[-1], [{"record_source": s["source"], "first": s["first"], "last": s["last"]}
+                              for s in segs[:-1]]
+
+    def within(s):
+        return [r for r in rows if r["date"] >= s["first"] and (s["last"] is None or r["date"] <= s["last"])]
+
+    kept = within(seg)
+    if seg["source"] == SOURCE_TWIN and not kept and len(segs) > 1 and within(segs[-2]):
+        prev = segs[-2]
+        return within(prev), (f"{prev['label']}, {book}/eod_equity.csv to {prev['last'] or 'its newest row'} "
+                              f"(its record at IBKR begins {seg['first']} and has no row yet)"), \
+            {"record_source": prev["source"], "since": None, "earlier": earlier[:-1], "next_from": seg["first"]}
     if not kept:
-        raise Unreadable(f"{SOURCES_FILE}: no row in the newest source's segment (from {first})")
-    return kept, (f"{label}, {book}/eod_equity.csv from {first} (the P&L of record since its source "
-                  f"changed; the {len(rows) - len(kept)} earlier row(s) are another source's and are "
-                  f"not joined)")
+        raise Unreadable(f"{SOURCES_FILE}: no row in the newest source's segment (from {seg['first']})")
+    if seg["source"] != SOURCE_TWIN:
+        return kept, (f"{seg['label']}, {book}/eod_equity.csv from {seg['first']} (the P&L of record since "
+                      f"its source changed; the {len(rows) - len(kept)} earlier row(s) are another source's "
+                      f"and are not joined)"), {"record_source": seg["source"], "since": None, "earlier": earlier}
+    first = kept[0]
+    if first["date"] != seg["first"]:
+        raise Unreadable(f"{SOURCES_FILE}: the record at IBKR began {seg['first']} and eod_equity.csv has no "
+                         f"row for that session, so the record's base is not known")
+    if first["change_usd"] is None:
+        raise Unreadable(f"eod_equity.csv: the first IBKR row ({seg['first']}) has no change_usd, so the "
+                         f"record's base is not known")
+    if len(segs) < 2 or segs[-2]["last"] is None or segs[-2]["last"] >= seg["first"]:
+        raise Unreadable(f"{SOURCES_FILE}: no closed segment ends before {seg['first']}, so the session the "
+                         f"record's base is dated on is not known")
+    base = {"date": segs[-2]["last"], "equity": first["equity"] - first["change_usd"], "change_usd": None}
+    n_earlier = sum(1 for r in rows if r["date"] < seg["first"])
+    return [base] + kept, (f"{seg['label']}, {book}/eod_equity.csv from {seg['first']} (the P&L of record "
+                           f"since its source changed), on a base of the ledger's value at the close of "
+                           f"{base['date']} (the first row's equity less its change); the {n_earlier} earlier "
+                           f"row(s) are the Alpaca record and are not joined"), \
+        {"record_source": SOURCE_TWIN, "since": seg["first"], "earlier": earlier}
 
 
 def _verdict(text: str, date: str):
@@ -286,16 +367,263 @@ def _orders_summary(rows: list) -> dict:
             "fill_rate_shares": (filled / ordered) if ordered else None}
 
 
-def at_ibkr(book: str, day: str, broker, name: str) -> dict:
-    """The session reading of a day the book traded at IBKR (contract B9): the Alpaca verify stood
-    down and recorded no holdings and no fills, so the page shows none as broker-confirmed. Its
-    record is the IBKR twin's verify, which this exporter does not read yet: UNMEASURED, saying so."""
-    since = broker.get("from") if isinstance(broker, dict) else None
-    return unmeasured(f"{book}/{day}/{name}: the book trades at IBKR from {since}; this session's holdings "
-                      f"and fills are the IBKR twin's verify record, which this page does not read yet")
+# THE SESSION OF A BOOK THAT TRADES AT IBKR (team lead 2026-12-01, "Yes, same release"). From its
+# switch the book's own verify stands down at Alpaca (no holdings, no fills) and its session is the
+# IBKR twin's verify of the one account, `<state root>/twin/<D>/` (quantt/twin/verify.py `_verify`),
+# which books each fill to a ledger slug: "cef", "c4", "events/<sleeve>". This reader keeps the
+# book's own slugs and reduces them to the same aggregates as every other session, inside this
+# function: holdings (the slugs' shares before the session, `ledger_before.json`, plus that day's
+# `bookings`) priced at the day's official closes; orders as the symbols the book's slugs set out
+# to change (STARTED's slug targets less the shares before, as the twin's own score counts them),
+# each filled in full, in part or not at all by its bookings; equity as the book's capital plus its
+# slugs' `slug_pnl`. The account-wide `positions_after` and `fills_by_symbol` are NOT used: they net
+# every book and the legacy holdings together. No symbol, share count or note text leaves here, and
+# no error message names a symbol (the page is public). Any field that is missing or of the wrong
+# type is Unreadable, and the session reads UNMEASURED naming the file; nothing is defaulted.
+
+def _book_slug(book: str, slug) -> bool:
+    """Whether ledger slug `slug` is book `book`'s (quantt/session/switch.py is_book_slug)."""
+    if not isinstance(slug, str):
+        raise Unreadable("a ledger slug is not text")
+    if book in ("cef", "c4"):
+        return slug == book
+    if book == "events":
+        return slug.startswith(EVENTS_PREFIX) and len(slug) > len(EVENTS_PREFIX)
+    raise Unreadable(f"book {book!r} has no slug in the IBKR twin's ledger")
 
 
-def session_core(book: str, book_dir: Path) -> dict:
+def _twin_file(twin_dir: Path, day: str, name: str):
+    """`twin/<day>/<name>` parsed; Unreadable naming it when it is absent or not JSON."""
+    p = twin_dir / day / name
+    if not p.is_file():
+        raise Unreadable(f"{TWIN_DIR}/{day}/{name} is not there")
+    try:
+        return json.loads(p.read_text())
+    except json.JSONDecodeError as e:
+        raise Unreadable(f"{TWIN_DIR}/{day}/{name} is not valid JSON ({e.msg})") from e
+
+
+def _slug_shares(sleeves, book: str, where: str) -> dict:
+    """{symbol: whole shares} summed over the book's slugs of a ledger's `sleeves`."""
+    if not isinstance(sleeves, dict):
+        raise Unreadable(f"{where}: no ledger rows")
+    out: dict = {}
+    for slug, r in sleeves.items():
+        if not _book_slug(book, slug):
+            continue
+        sh = r.get("shares") if isinstance(r, dict) else None
+        if not isinstance(sh, dict):
+            raise Unreadable(f"{where}: a ledger row of this book has no share table")
+        for s, q in sh.items():
+            if not isinstance(s, str) or type(q) is not int:
+                raise Unreadable(f"{where}: a holding of this book is not a whole number of shares")
+            out[s] = out.get(s, 0) + q
+    return out
+
+
+def _booked(bookings, book: str, where: str) -> dict:
+    """{symbol: shares booked to the book's slugs} from a verify record's `bookings`."""
+    if not isinstance(bookings, list):
+        raise Unreadable(f"{where}: bookings is not a list")
+    out: dict = {}
+    for b in bookings:
+        if not isinstance(b, dict) or not isinstance(b.get("symbol"), str) or type(b.get("shares")) is not int:
+            raise Unreadable(f"{where}: a booking is not a slug, a symbol and whole shares")
+        if _book_slug(book, b.get("slug")):
+            out[b["symbol"]] = out.get(b["symbol"], 0) + b["shares"]
+    return out
+
+
+def _held_after(twin_dir: Path, day: str, book: str) -> dict:
+    """The book's holdings after the twin booked session `day`: its slugs in `ledger_before.json`
+    plus that session's bookings."""
+    where = f"{TWIN_DIR}/{day}/verify.json"
+    v = _twin_file(twin_dir, day, "verify.json")
+    before = _twin_file(twin_dir, day, "ledger_before.json")
+    held = _slug_shares(before.get("sleeves") if isinstance(before, dict) else None, book,
+                        f"{TWIN_DIR}/{day}/ledger_before.json")
+    for s, q in _booked(v.get("bookings"), book, where).items():
+        held[s] = held.get(s, 0) + q
+    return held
+
+
+def _twin_days(twin_dir: Path, before: str) -> list:
+    """The twin's session directories dated before `before`, newest first."""
+    return sorted((d.name for d in twin_dir.iterdir() if d.is_dir() and DAY_DIR.match(d.name) and d.name < before),
+                  reverse=True)
+
+
+def _flag(v: dict, key: str, where: str) -> bool:
+    if type(v.get(key)) is not bool:
+        raise Unreadable(f"{where}: {key} is not true or false")
+    return v[key]
+
+
+def _slug_value(v: dict, book: str, where: str) -> float | None:
+    """The sum of the book's slugs in a verify record's `slug_pnl`: None when the record lists none of
+    them (they held nothing then), Unreadable when one has no value (a held name had no close)."""
+    sp = v.get("slug_pnl")
+    if not isinstance(sp, dict):
+        raise Unreadable(f"{where}: no slug_pnl")
+    mine = [(s, x) for s, x in sorted(sp.items()) if _book_slug(book, s)]
+    if not mine:
+        return None
+    for _, x in mine:
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or x != x or abs(x) == float("inf"):
+            raise Unreadable(f"{where}: the book's ledger value is not known (a held name had no official close)")
+    return sum(float(x) for _, x in mine)
+
+
+def _capital(book_dir: Path, day: str, book: str) -> float:
+    """The capital this session was sized on: the book's own plan.json `broker.capital_usd` (the switch's
+    record: the frozen spec's capital for the core and C4, the book file's for events). When the sources
+    file's open IBKR segment covers the day, the collector's capital there must be the same number."""
+    p = book_dir / day / "plan.json"
+    if not p.is_file():
+        raise Unreadable(f"{book}/{day}/plan.json is not there, so the capital the session was sized on is "
+                         f"not recorded")
+    b = read_json(p).get("broker")
+    cap = b.get("capital_usd") if isinstance(b, dict) else None
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not cap > 0 or abs(cap) == float("inf"):
+        raise Unreadable(f"{book}/{day}/plan.json: broker.capital_usd is not a positive number")
+    if (book_dir / SOURCES_FILE).is_file():
+        seg = _segments(book_dir / SOURCES_FILE)[-1]
+        if seg["source"] == SOURCE_TWIN and seg["first"] <= day:
+            c2 = seg["capital_usd"]
+            if isinstance(c2, bool) or not isinstance(c2, (int, float)) or abs(float(c2) - float(cap)) > 0.005:
+                raise Unreadable(f"the capital disagrees: {book}/{day}/plan.json {cap!r}, {SOURCES_FILE} {c2!r}")
+    return float(cap)
+
+
+def _own_verdict(own: dict, own_name: str, day: str) -> tuple:
+    """(ok, notes) of the book's own verify, which stands down at Alpaca on a switched session: a FAIL
+    there is an Alpaca record of the book (a STARTED, or an order with its prefix) beside the twin's."""
+    if own_name == "reconcile.json":
+        verdict, _ = _verdict(own.get("verdict", ""), day)
+        return verdict == "PASS", 0 if verdict == "PASS" else 1
+    ok = _flag(own, "ok", f"{own_name}")
+    probs = own.get("problems")
+    if not isinstance(probs, list):
+        raise Unreadable(f"{own_name}: problems is not a list")
+    return ok, len(probs) or (0 if ok else 1)
+
+
+def twin_session(book: str, book_dir: Path, day_dir: Path, own: dict, own_name: str, twin_dir: Path) -> dict:
+    """The session reading of a day the book traded at IBKR (THE SESSION OF A BOOK THAT TRADES AT IBKR).
+    PASS only when the twin's verify passed and the book's own stand-down passed."""
+    day = day_dir.name
+    try:
+        own_ok, own_notes = _own_verdict(own, own_name, day)
+        where = f"{TWIN_DIR}/{day}/verify.json"
+        v = _twin_file(twin_dir, day, "verify.json")
+        if not isinstance(v, dict) or v.get("session_date") != day:
+            raise Unreadable(f"{where}: session_date is not {day}")
+        ok, applied = _flag(v, "ok", where), _flag(v, "ledger_applied", where)
+        recorded = v.get("recorded") is True
+        if not (applied or recorded):
+            raise Unreadable(f"{where}: the twin did not book this session (ledger_applied false), so the book's "
+                             f"holdings after it are not known")
+        twin_notes = 0
+        for k in ("fails", "problems"):
+            if k in v:
+                if not isinstance(v[k], list):
+                    raise Unreadable(f"{where}: {k} is not a list")
+                twin_notes += len(v[k])
+        twin_notes = twin_notes or (0 if ok else 1)
+        # Holdings after the session, and the closes they are priced at.
+        if applied:
+            held = _held_after(twin_dir, day, book)
+            closes = v.get("official_closes")
+            close_file = where
+        else:                         # no set went: the holdings are those after the newest booked session
+            booked = [d for d in _twin_days(twin_dir, day)
+                      if (twin_dir / d / "verify.json").is_file()
+                      and _twin_file(twin_dir, d, "verify.json").get("ledger_applied") is True]
+            if not booked:
+                raise Unreadable(f"{where}: no earlier session was booked, so the book's holdings are not known")
+            held = _held_after(twin_dir, booked[0], book)
+            pr = _twin_file(twin_dir, day, "prints.json")
+            closes = pr.get("prices") if isinstance(pr, dict) else None
+            close_file = f"{TWIN_DIR}/{day}/prints.json"
+        if not isinstance(closes, dict):
+            raise Unreadable(f"{close_file}: no official closes")
+        # Equity: the capital plus the book's slugs' ledger value at the official close.
+        pnl = _slug_value(v, book, where)
+        if pnl is None:
+            raise Unreadable(f"{where}: slug_pnl has no row of this book")
+        equity = _capital(book_dir, day, book) + pnl
+        # The change against the newest earlier twin record, as the collector's `_twin_change` takes it
+        # against the previous session's: a book absent from it held nothing and had no cash then, and a
+        # record that booked nothing leaves the change unknown. This module has no calendar, so a session
+        # the twin never recorded at all would make this a two-session change; the page then refuses to
+        # join it to the record (build.pending_reading's base check), and the record's own row stands.
+        change = None
+        prior = [d for d in _twin_days(twin_dir, day) if (twin_dir / d / "verify.json").is_file()]
+        if prior:
+            pv = _twin_file(twin_dir, prior[0], "verify.json")
+            if pv.get("ledger_applied") is True or pv.get("recorded") is True:
+                prev = _slug_value(pv, book, f"{TWIN_DIR}/{prior[0]}/verify.json")
+                change = pnl - (prev if prev is not None else 0.0)
+        # Orders: the symbols the book's slugs set out to change, and what was booked to them.
+        n = full = part = none = 0
+        wanted_sh = filled_sh = 0
+        if _flag(v, "started", where):
+            st = _twin_file(twin_dir, day, "STARTED")
+            before = _twin_file(twin_dir, day, "ledger_before.json")
+            rows = before.get("sleeves") if isinstance(before, dict) else None
+            if not isinstance(st, dict) or not isinstance(st.get("slugs"), list) or not isinstance(rows, dict):
+                raise Unreadable(f"{TWIN_DIR}/{day}/STARTED or ledger_before.json: no slug targets or ledger rows")
+            wanted: dict = {}
+            for sp in st["slugs"]:
+                if not isinstance(sp, dict) or not _book_slug(book, sp.get("slug")):
+                    continue
+                tg = sp.get("targets")
+                if not isinstance(tg, dict) or any(not isinstance(s, str) or type(q) is not int for s, q in tg.items()):
+                    raise Unreadable(f"{TWIN_DIR}/{day}/STARTED: a slug's targets are not whole shares")
+                # A slug with no ledger row before the session held nothing then (the twin's own
+                # score_twin reads it the same way), so its whole target is what it set out to trade.
+                row = rows.get(sp["slug"])
+                was = _slug_shares({sp["slug"]: row}, book, f"{TWIN_DIR}/{day}/ledger_before.json") \
+                    if row is not None else {}
+                for s in set(tg) | set(was):
+                    delta = tg.get(s, 0) - was.get(s, 0)
+                    if delta:
+                        wanted[s] = wanted.get(s, 0) + delta
+            got = _booked(v.get("bookings"), book, where)
+            for s, w in wanted.items():
+                if not w:
+                    continue
+                b = got.get(s, 0)
+                n += 1
+                wanted_sh += abs(w)
+                filled_sh += min(abs(b), abs(w)) if b * w > 0 else 0
+                if b == w:
+                    full += 1
+                elif b * w > 0:
+                    part += 1
+                else:
+                    none += 1
+        holdings = [(float(q), _float(closes.get(s), "a position's close")) for s, q in sorted(held.items())]
+        value = {"date": day, "verdict": "PASS" if ok and own_ok else "FAIL", "n_notes": twin_notes + own_notes,
+                 "positions": _positions_summary(holdings, equity),
+                 "close_basis": "official closing print (primary exchange)",
+                 "orders": {"n": n, "n_filled": full, "n_partial": part, "n_unfilled": none,
+                            "fill_rate_shares": (filled_sh / wanted_sh) if wanted_sh else None},
+                 "equity_snapshot": {"equity": equity, "change_usd": change,
+                                     "kind": "capital plus the IBKR twin ledger's value at the official close, "
+                                             "read at the twin's verify (the P&L of record once the collector "
+                                             "writes it)"},
+                 "record_source": SOURCE_TWIN}
+        if not isinstance(v.get("read_at"), str):
+            raise Unreadable(f"{where}: no read_at")
+        return reading(value, f"{TWIN_DIR}/{day}/verify.json (the IBKR twin's verify of the account, this book's "
+                              f"ledger slugs only) and {book}/{day}/{own_name} (the book's own verify, which "
+                              f"stands down at Alpaca)", iso_to_z(v["read_at"]), "broker-confirmed")
+    except (Unreadable, OSError, AttributeError, TypeError, KeyError, ValueError) as e:
+        return unmeasured(f"{book}/{day} at IBKR: {e}")
+
+
+def session_core(book: str, book_dir: Path, twin_dir: Path) -> dict:
     day = newest_day_with(book_dir, "reconcile.json")
     if day is None:
         return absent("no verified session is recorded yet")
@@ -303,7 +631,7 @@ def session_core(book: str, book_dir: Path) -> dict:
     try:
         r = read_json(p)
         if r.get("broker") is not None:
-            return at_ibkr(book, day.name, r["broker"], "reconcile.json")
+            return twin_session(book, book_dir, day, r, "reconcile.json", twin_dir)
         verdict, reason = _verdict(r.get("verdict", ""), day.name)
         # A core FAIL's items are `problems` plus the score's unmeasured items, which verify writes
         # only into the verdict line, as "UNMEASURED <item>" before " | " (quantt/session/verify.py,
@@ -320,7 +648,8 @@ def session_core(book: str, book_dir: Path) -> dict:
                  "orders": _orders_summary(r.get("orders") or []),
                  "equity_snapshot": None if equity is None else {
                      "equity": equity, "change_usd": _float(snap.get("change_usd"), "the snapshot's change"),
-                     "kind": "account snapshot after the close (not the P&L of record)"}}
+                     "kind": "account snapshot after the close (not the P&L of record)"},
+                 "record_source": SOURCE_ALPACA}
         read_at = iso_to_z(r["read_at"]) if r.get("read_at") else mtime_z(p)
         return reading(value, f"{book}/{day.name}/reconcile.json (written by the session's verify)", read_at,
                        "broker-confirmed")
@@ -328,7 +657,7 @@ def session_core(book: str, book_dir: Path) -> dict:
         return unmeasured(f"{book}/{day.name}/reconcile.json: {e}")
 
 
-def session_sleeves(book: str, book_dir: Path) -> dict:
+def session_sleeves(book: str, book_dir: Path, twin_dir: Path) -> dict:
     day = newest_day_with(book_dir, "verify.json")
     if day is None:
         return absent("no verified session is recorded yet")
@@ -338,7 +667,7 @@ def session_sleeves(book: str, book_dir: Path) -> dict:
         if r.get("session_date") != day.name:
             raise Unreadable(f"session_date {r.get('session_date')!r} is not its directory's date")
         if r.get("broker") is not None:
-            return at_ibkr(book, day.name, r["broker"], "verify.json")
+            return twin_session(book, book_dir, day, r, "verify.json", twin_dir)
         marks = r.get("marks") or {}
         eq = r.get("equity") or {}
         equity = _float(eq.get("equity"), "the account's equity")
@@ -351,7 +680,8 @@ def session_sleeves(book: str, book_dir: Path) -> dict:
                  "orders": _orders_summary(r.get("orders") or []),
                  "equity_snapshot": None if equity is None else {
                      "equity": equity, "change_usd": _float(eq.get("change_usd"), "the account's change"),
-                     "kind": "account snapshot at verify (not the P&L of record)"}}
+                     "kind": "account snapshot at verify (not the P&L of record)"},
+                 "record_source": SOURCE_ALPACA}
         read_at = iso_to_z(r["read_at"]) if r.get("read_at") else mtime_z(p)
         return reading(value, f"{book}/{day.name}/verify.json (written by the event book's verify)", read_at,
                        "broker-confirmed")
@@ -557,6 +887,7 @@ def shadow(p: Path | None) -> dict:
 def export(state_root: Path, scoreboard: Path | None, now: dt.datetime | None = None) -> dict:
     now = now or dt.datetime.now(dt.timezone.utc)
     books = []
+    twin_dir = state_root / TWIN_DIR          # read only for a book whose session is at IBKR (twin_session)
     for name, title, kind in BOOKS:
         d = state_root / name
         if not d.is_dir():
@@ -566,7 +897,8 @@ def export(state_root: Path, scoreboard: Path | None, now: dt.datetime | None = 
             continue
         books.append({"name": name, "title": title,
                       "official": official(name, d),
-                      "session": session_core(name, d) if kind == "session" else session_sleeves(name, d),
+                      "session": (session_core(name, d, twin_dir) if kind == "session"
+                                  else session_sleeves(name, d, twin_dir)),
                       "risk": risk(name, d),
                       "execution": execution(name, d),
                       "sleeves": sleeves(name, d, kind),

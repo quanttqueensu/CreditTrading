@@ -29,9 +29,12 @@ SITE_URL = "https://event-driven.quantt.ca"
 NAV = (("team", "/", "Team"), ("performance", "/performance/", "Performance"),
        ("research", "/research/", "Research"), ("library", "/library/", "Library"), ("contact", "/contact/", "Contact"))
 
+# The books moved to one Interactive Brokers paper account from the session of 2 December 2026 (team lead
+# 2026-11-30/12-01; ops/books/*.json and ops/sleeves/events_sleeves.json, `broker.from`); the Alpaca record
+# before it is the earlier record.
 DISCLAIMER = (
-    "All performance on this site comes from paper-trading accounts at Alpaca Markets or from "
-    "backtests. No client or outside capital is invested. Backtest results are hypothetical, are "
+    "All performance on this site comes from paper trading or from backtests: from 2 December 2026 at "
+    "Interactive Brokers (IBKR), and before that, the earlier record, at Alpaca Markets. No client or outside capital is invested. Backtest results are hypothetical, are "
     "shown gross of transaction costs and borrow fees unless stated otherwise, and do not represent "
     "actual trading. Past performance does not guarantee future results. Nothing on this site is an "
     "offer to sell, or a solicitation of an offer to buy, any security or investment product. The "
