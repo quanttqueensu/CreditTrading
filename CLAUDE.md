@@ -4,13 +4,21 @@ A small systematic trading desk. **Scope is open** (team lead, 2026-11-09,
 `docs/SYSTEM.md` §5): any asset class and any style, with many independent sleeves
 built toward one combined book. **The mission, and the pipeline every idea follows
 (idea, explore, paper, go-live proposal, live), is `docs/MISSION.md`. Read it at the
-start of every session.** What trades today is two paper sleeves, the core credit
-closed-end-fund discount book and C4 (five more CEF families), on Alpaca paper, with
-MOC orders on a schedule from a cloud VM. Team lead: Simon Jarvis. Real capital is
-planned (`docs/SYSTEM.md` §5).
+start of every session.** What trades is three paper books, the core credit
+closed-end-fund discount book, C4 (five more CEF families) and the eight-sleeve events
+book, as MOC orders on a schedule from a cloud VM. Team lead: Simon Jarvis. Real
+capital is planned (`docs/SYSTEM.md` §5).
 
-**The book trades on Alpaca paper**, run by `quantt/` from a prod clone of this
-repository held at a release tag (IBKR was retired on 2026-09-28). Prod is moving
+**The books trade on IBKR paper from the session of 2026-12-02** (team lead,
+2026-11-30, `docs/SYSTEM.md` §5; `docs/RUNBOOK.md` §8.16), on Alpaca paper until
+2026-12-01. Each book still decides on the VM, from `quantt/` in a prod clone of this
+repository held at a release tag, and sizes from the IBKR twin's ledger; the twin
+(`quantt/twin/`, its own clone and release) nets the books into one IBKR paper
+account and sends MOC; each book's Alpaca send stands down by itself; its P&L of
+record, and the public site, are the twin's ledger at the official close. Alpaca
+stays the market-data source, and its paper accounts keep their positions until the
+team lead rules on them. (The old IBKR system was retired on 2026-09-28; the twin is a
+new build.) Prod is moving
 from the team lead's laptop (launchd) to an Azure VM (systemd): `docs/RUNBOOK.md`
 §8, `docs/ROADMAP.md` phase 6. **Which machine is prod, and whether it is armed,
 is never written here: `python3 -m ops.orient` measures it.** **The plan, step by
@@ -115,7 +123,9 @@ that cannot be undone.
    book's json sets `execution.mode = late_market`: the plan is decided in the
    evening and sent as market `day` orders 8 to 2 minutes before the close
    (`docs/RUNNER.md` "Paper execution"). Delete that block to return to `cls`.
-   It never applies to a live-money account.
+   It never applies to a live-money account, and it applies to a book only while it
+   trades at Alpaca: the IBKR twin sends every order as MOC (order type MOC, `DAY`),
+   from 2026-12-02 for every book.
 4. **`DRY_RUN=1` is a human hard halt and always wins.**
 5. **Never print, copy or transmit credentials.** To test whether a key is set,
    print the boolean, never the value. Alpaca keys live in `config/.env`
@@ -230,9 +240,10 @@ yourself with bad code.
   strategy-specific bar.
 - **Modelled sessions are not evidence.** Only broker-confirmed fills count
   toward any live statistic; a shadow book's simulated fills are labelled as
-  simulated. On Alpaca paper, record both the fill Alpaca reports (the official
-  record) and the P&L at the official closing-auction print, labelled separately:
-  paper does not simulate the auction.
+  simulated. On paper (IBKR from 2026-12-02, Alpaca before), record both the fill
+  the broker reports (the official record) and the P&L at the official
+  closing-auction print, labelled separately: neither paper account runs the auction
+  (landmines 1 and 12).
 - **No decision rule may key on a number written in a document** (H14). Re-measure
   at run time and say what you do under either outcome.
 - **Log it for the report.** Every result, ruling, release, incident or live-P&L
@@ -319,6 +330,15 @@ the Alpaca prod. `ibkr-final` tags the last IBKR-era commit.
     Any wide-universe research script must run with
     `pd.set_option("compute.use_numexpr", False)`; importing
     `scripts/research/explore.py` sets it. The CEF panels are too small to hit it.
+
+12. **IBKR paper does not run the closing auction either.** On 2026-11-30 it held
+    every MOC order as pending until the close and filled them from the quote between
+    15:59:30 and 16:04:25, three in part (E-2026-11-30-67) [V]. `PendingSubmit` is
+    ib_async's own local status, not IBKR's: the twin counts an order live when the
+    Gateway lists it among its open orders. IBKR sent no commission reports for that
+    session's fills, and the account's base currency is CAD (E-2026-12-01-60) [V]. A
+    live account is where MOC reaches the real auction; IBKR's MOC deadline for NYSE
+    names is [U] between two IBKR pages (15:45 and 15:50), to settle before real money.
 
 ## Tests
 

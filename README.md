@@ -17,8 +17,9 @@ The team runs three systematic books, managed as one portfolio:
 | Equity Cross-Asset | Equity, preferred and multi-asset closed-end funds, on discount and relative-value signals |
 | Event | Strategies around scheduled corporate events, from fund distributions to trust terminations |
 
-Each book trades automatically every day on a paper account at Alpaca Markets. Live
-results are on the website.
+Each book trades automatically every day on a paper account at Interactive Brokers, as
+market-on-close orders, from 2 December 2026 (on a paper account at Alpaca Markets
+before then). Live results are on the website.
 
 ## Repository
 

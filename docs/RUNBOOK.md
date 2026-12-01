@@ -1671,10 +1671,12 @@ know the feed's two units and refuses a C4 install beside them (8.10, "Beside a 
 `--reports` install"). `sudo sh .../install_c4_shadow_feed_vm.sh uninstall` removes the units
 and leaves `/srv/quantt-shadow-feed/c4`.
 
-### 8.16 Switching a book to IBKR, and switching it back (contract B9; dormant)
+### 8.16 Switching a book to IBKR, and switching it back (contract B9; IN FORCE for every book from 2026-12-02)
 
 The runner side of the cut-over (results/ops/IBKR_PAPER_MOVE_2026-11-25.md §7 step 11, on branch
-`ibkr-paper-plan-20261125`; docs/RUNNER.md "The switch to IBKR"). It ships with no book switched.
+`ibkr-paper-plan-20261125`; docs/RUNNER.md "The switch to IBKR"). It shipped with no book switched; the
+team lead switched all three (the core, C4, events) from the session of 2026-12-02, the events book at
+170,500 USD (docs/SYSTEM.md §5; E-2026-12-01-60), installed armed ("Yes, keep all armed").
 **Each switch, and each revert, is the team lead's ruling**, lands as a release (the settings
 files are tracked and prod runs at a tag), and every order it implies at Alpaca goes only on the
 team lead's go after the order list is shown (CLAUDE.md order-path rule 1).
