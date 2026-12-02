@@ -22,7 +22,8 @@ grep -c "" results/IDEA_LEDGER.md 2>/dev/null; grep -nE "\| (IDEA|EXPLORE|SHADOW
 
 **Take no figure from this file.** The mission is more, stronger and more
 independent sources of return, combined into one book and run reliably
-(`docs/MISSION.md`). Breadth is the main lever. Rank work by the pipeline in
+(`docs/MISSION.md`). Deeper, not wider (team lead, 2026-12-02, `docs/SYSTEM.md`
+§5): take the families already held further before adding new ones. Rank work by the pipeline in
 `docs/MISSION.md` §7, after operations:
 
 **1. Keep the live books trading.** `python3 -m ops.orient` PROD says which

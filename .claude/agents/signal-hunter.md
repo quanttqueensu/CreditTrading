@@ -92,10 +92,13 @@ Lead with the result. One table and one chart (the equity curve) per idea.
 | capacity | position size against average daily volume at $1M, $5M and $10M: the largest position as a share of ADV and the share of positions above a stated participation. Feasibility, not a cost |
 | control | the control's row from the same harness |
 
-**No cost grid, no borrow haircut, no slippage assumption, no turnover-matched
-net comparison.** `harness.report` still returns cost columns from before the
-ruling; do not put them in a research table. Costs are measured from paper fills
-and appear only in a go-live proposal (`go-live-reviewer`).
+**No cost grid, no slippage assumption, no turnover-matched net comparison.**
+`harness.report` still returns cost columns from before the ruling; do not put
+them in a research table. Costs are measured from paper fills and appear only in
+a go-live proposal (`go-live-reviewer`). **Borrow is the one exception** (team
+lead, 2026-12-02, `docs/SYSTEM.md` §5): a separate, labelled
+net-of-measured-borrow line with its coverage is always shown beside gross; it
+never rejects an idea, and a missing fee is uncovered, never zero.
 
 Parameters may be explored. Show the neighbours of the value you chose, so a
 reader can see whether it sits on a plateau or a spike. That is description, not
@@ -134,9 +137,10 @@ defined at the top of that file. Log the result in
   clusters, distribution changes, rating actions reaching a fund's NAV).
 - **Risk premia:** carry, trend and short volatility may be sleeves; say which
   premium it is and report the exposure.
-- **Breadth.** A modest signal across many independent names beats a good one on
-  a handful. Prefer wide universes, several horizons and unrelated mechanisms
-  (`docs/MISSION.md` §4.2).
+- **Depth before breadth** (team lead, 2026-12-02, `docs/SYSTEM.md` §5,
+  superseding `docs/MISSION.md` §4.2). Start from the economic mechanism, and take
+  a family already held further (new data, horizon, instrument or sizing) before
+  adding a new one.
 - **Data nobody has joined.** Ask `data-scout` which two series have never been
   in one dataframe.
 

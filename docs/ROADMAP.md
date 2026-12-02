@@ -201,6 +201,23 @@ it filled the twin's MOC orders of 2026-11-30 from the quote between 15:59:30 an
 | 8.11 | The twin's record: IBKR sent no commission reports for the 2026-11-30 executions; official closes are unmapped for six symbols listed on TXSE (E-2026-12-01-60); the after-close market-data feed (16:20) exited 11 on 2026-11-27 and 2026-11-30 (E-2026-11-30-67) | A | open |
 | 8.12 | The read-only forward record of would-be MOC size reads the core's orders from Alpaca and needs an IBKR read path from the switch (`results/ops/IBKR_PAPER_MOVE_2026-11-25.md` §7) | A | open |
 
+## Phase 9 — the CIO's review (team lead, 2026-12-02)
+
+The rulings are `docs/SYSTEM.md` §5, "Team lead, 2026-12-02 — the CIO's review"; what the review found
+is `EVIDENCE_LOG` E-2026-12-02-01. New shadow books reach the VM despite the freeze; any change to what
+a live sleeve trades waits for the planned release after it.
+
+| # | step | who | status |
+|---|---|---|---|
+| 9.1 | Capped ex-date shadow books (`cef_exdate_after_cap`, `cef_exdate_before_after_cap`, `units_exdate_after_cap`, `units_exdate_before_after_cap`): no name above 10% of the book, sides balanced, each paired with its original on the private scoreboard | A | started 2026-12-02 on `shadow` |
+| 9.2 | The four live ex-date sleeves trade the capped rule: `ops/sleeves/events_sleeves.json` reads the capped books' decisions (or the uncapped functions take the cap), with a test, in the planned release after the freeze | A; TL's go on the release | open |
+| 9.3 | Units ex-date: score every 2026 event through December, then put the units sleeves to the team lead again | A; TL rules | open |
+| 9.4 | Borrow collected: IBKR's public file stored each night by the flat shadow book `borrow_collect` (`shadow/fetch/ibkr_borrow.py`) | A | started 2026-12-02 on `shadow`; the VM's reach to interactivebrokers.com and its free disk are checked on the first run |
+| 9.5 | Borrow reported: `harness.report(..., fee_pct=)` prints a labelled net-of-measured-borrow line with coverage | A | done 2026-12-02 on `main` |
+| 9.6 | Borrow reported for every book's shorts: a labelled net-of-measured-borrow line in each book's daily report (core, C4, events) from the stored file | A; live part in the planned release | open |
+| 9.7 | Hedge shadow books: `core_rates_hedge` (v1 of Ryan's rule; Ryan confirms or replaces thresholds and sizing) and `specdiv_wait_beta` (each name's own IWM beta, shrunk toward 1; James reviews) | A builds; Ryan and James own the rules | started 2026-12-02 on `shadow` |
+| 9.8 | Deeper, not wider: the next hunt takes the families held further (unit trusts: more sponsors, the rollover purchase side, sizing by ownership share) before any new family | A | open |
+
 ## Later
 
 - A read-only dashboard, rebuilt fresh.

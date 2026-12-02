@@ -193,7 +193,10 @@ yourself with bad code.
 
 - **The job is to find edges and get them to paper**, not to explain why they will
   not work. Start from who loses money to you and why they keep doing it: every idea
-  begins as an idea card (`docs/MISSION.md` §4.1). Breadth is the main lever.
+  begins as an idea card (`docs/MISSION.md` §4.1). **Deeper, not wider** (team lead,
+  2026-12-02, after the CIO's review; `docs/SYSTEM.md` §5): start from the economic
+  mechanism, and take the families already held further before adding new ones.
+  This supersedes "breadth is the main lever".
 - **No lookahead, including in the data.** A signal uses only what was available at
   decision time: NAV publication lags, filing and acceptance dates and never period
   ends, index membership as of that day, macro data at its first-release vintage.
@@ -205,7 +208,11 @@ yourself with bad code.
   intraday window) states its convention and asserts it. `/harness`.
 - **Judge on gross signal. Do not model costs in research.** No cost grid, borrow
   haircut or slippage assumption, and no idea rejected on a guessed cost. Costs are
-  measured from paper fills and appear only in a go-live proposal. Capacity is a
+  measured from paper fills and appear only in a go-live proposal. **Borrow is the one
+  exception (team lead, 2026-12-02, `docs/SYSTEM.md` §5):** every backtest and every
+  book's shorts carry a separate, labelled net-of-measured-borrow line, with the share
+  of the short book that has a measured fee; it is reported always and never rejects
+  an idea, and a missing fee is uncovered, never zero. Capacity is a
   feasibility check and is always shown: position size against average daily volume
   at $1M, $5M and $10M.
 - **Split time at least once before paper**: early against late, and at least two

@@ -312,8 +312,13 @@ paired observations, treat "11.4% of the short book is unbuildable" as
 when no other client session is holding market data — it returned NaN under
 error 10197 all morning, which is why the comparison had never been made.
 
-IBKR's public file (`shortstock/usa.txt`) was retired on 2026-09-09 (404; the
-ftp hosts do not answer). The fee now comes from the API's FEE_RATE bars —
+IBKR's public file (`shortstock/usa.txt`) answered 404 on 2026-09-09 and the ftp
+hosts did not answer then; it is served again (2026-12-02: HTTPS at
+`www.interactivebrokers.com/shortstock/usa.txt` and `ftp2`, user `shortstock`; stamps
+`#BOF|2026.12.02|11:47:52` and `13:06:18` the same day, the second with `#EOF|20092`
+rows [V]). It is a snapshot that changes during the day, with no history; it
+is stored every night from 2026-12-02 (team lead, `docs/SYSTEM.md` §5). The fee's
+history comes from the API's FEE_RATE bars —
 which also carry five years of history (H4); availability comes only from
 TWS tick **236** returns the same exact-shares figure while legacy tick 46 is a
 coarse bucket. The fee accrues as **market value × fee rate ÷ 360**, with market

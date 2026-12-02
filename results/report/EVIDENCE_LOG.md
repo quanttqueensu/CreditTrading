@@ -6546,3 +6546,46 @@ that adds it does not exist when it is written.
 - source: `ops/health_board.py` @ `a9b0626`; `ops/tests/test_health_board.py` @ `a9b0626`; read-only on the VM: its units, `<state>/{cef,c4}/2026-12-02/plan.json`, `<state>/twin/2026-12-01/verify.json`, the reports-secret unit's error log
 - supports: §5
 - status: current
+
+### E-2026-12-02-01 · Result: the CIO's review answered from the code and the records; four of the deck's figures were wrong, and the ex-date signal can put half a book in one fund
+- kind: result
+- era: ALPACA
+- date: 2026-12-02
+- figures:
+  - the core's "13.8 times capital a year" and "14.8-day holding period" are one row of `scripts/cef/band_frontier.py` ("band 4.8% LIVE", unit book, 2005-01-03 to 2026-10-14) and agree with each other (0.811 × 252 / 13.78 = 14.8), but 39% of that sample holds nothing (fewer than six names eligible before 2013); the same book turns over 22.5x a year over 2013-06-25 to 2026-10-14, 45.4x over 2023–26 (holding period 8.6 days), 56.1x over the last 252 sessions [V, `data/cef` to 2026-10-14]; live paper 62.1–66.3x a year over 2026-09-29 to 11-04 [S `results/cef/EXEC_COST_STUDY_2026-11-05.md` §5]
+  - the no-trade band is per fund, 0.048 of the unit book's weight, which is 6.24% of account NAV at x1.30, not "4.8% of gross exposure" as the deck says (`src/deploy/sleeves/cef_discount.py` l.1554-1567) [V]
+  - the z cap of ±4 has been in the code since 1335a91 (2026-08-16) with no test behind it; |z| > 4 on 0.51% of 25,324 eligible fund-days (128), against 0.0063% for a normal distribution; harness band gross Sharpe (price returns, 2005–26) 0.90 at caps 3 and 4, 0.91 with none [V]
+  - the vol target of 6% was never derived (ruled 2026-09-08 that it should be) [S `docs/SYSTEM.md` §5]; x1.30 is CEF trial 53's equal-risk rule; the 1.8 cap is floor(1 / (0.50 + 0.0426)) [S the spec's notes]
+  - `shadow/signals/cef_exdate.py` `_book` gives each side 0.5 / its name count with no cap per fund, so a lone short is half the book; on 2026-11-20 and 2026-11-27 that one position cost −0.68% and −1.49% of `cef_exdate_after`'s $1M (HGLB +4.45% on 11-27), more than the book's whole loss from 2026-11-11 [V, a Yahoo rebuild of the shadow book]
+  - the deck's portfolio turnover of 66x gave two before/after sleeves their sibling's turnover; measured, it is 75.2x and the breakeven 19.9bp, not 23bp [V]
+  - the event backtests: no artifact found in the checks run (total returns, ex-date dating, closing midquotes, shuffled-date placebos, shift(2), dead names); the combination's 15.0% / 4.09% / Sharpe 3.67 reproduces; the ex-date family is 6.9 of its 15.0 points; units ex-date's January–October 2026 Sharpe is −0.19 [V; the research detail is private, `desk/results/events/CIO_AUDIT_2026-12-02.md` in the private research repository]
+  - borrow: E-2026-10-12-03 stands (core +9.63%/yr gross, −13.11% measured IBKR borrow, −3.51% net, 2021-09-14 to 2022-12-30) [S]; IBKR's public borrow file is served again, `#BOF|2026.12.02|13:06:18`, `#EOF|20092` [V]
+- source: read-only re-runs of `scripts/cef/band_frontier.py` and `scripts/research/harness.py` @ `f3816ab`; scripts kept privately with the audit; `shadow/signals/cef_exdate.py` @ `origin/shadow` `9c87554`
+- supports: §5
+- status: current
+
+### E-2026-12-02-02 · Ruling: the CIO's review — cap the ex-date names, collect and report borrow, two hedge shadow books, new shadow books outside the freeze, deeper not wider
+- kind: ruling
+- era: ALPACA
+- date: 2026-12-02
+- figures:
+  - the team lead's answers through question prompts: the ex-date books "Cap names, keep units"; borrow "Collect and report"; the hedge books "I build both now"; "Add all Simon's APIs": "ignore that"; the freeze "Shadow books now"; "Go deeper, not wider": "Record as a ruling"; a written reply to the CIO: "No write-up" [S]
+  - in the CIO's notes "Alpaca" means IBKR (team lead, 2026-12-02) [S]
+- source: `docs/SYSTEM.md` §5 "Team lead, 2026-12-02 — the CIO's review"; `docs/MISSION.md` (2026-12-02 note: §4.2 superseded, §1.3 amended for borrow); `CLAUDE.md` research rules
+- supports: §5
+- status: current
+
+### E-2026-12-02-03 · Build: seven new shadow books on `shadow` (the capped ex-date four, the two hedge books, the borrow collector) and the harness's net-of-borrow line on `main`; no existing book changed
+- kind: build
+- era: ALPACA
+- date: 2026-12-02
+- figures:
+  - `shadow` 9c87554 → 234e601 (pushed 2026-12-02 afternoon, outside the freeze on the team lead's "Shadow books now"): `cef_exdate_after_cap`, `cef_exdate_before_after_cap`, `units_exdate_after_cap`, `units_exdate_before_after_cap` (no name above 10% of the book, sides balanced; no refresh of their own, so each decides on the panels its original has just fetched, a test asserting the file order), `core_rates_hedge` (v1 of Ryan's rule, FRED DGS2, IEF −1.0 while RISING), `specdiv_wait_beta` (each name's own IWM beta, shrunk n/(n+126) toward 1), `borrow_collect` (flat; its refresh stores IBKR's public short-stock file); every one started 2026-12-02, private, paired with its original where it has one [V]
+  - existing files: `shadow/signals/cef_exdate.py` gains lines and loses none; `shadow/scoreboard.py`'s pair check compares only the panels both books read (a C4-style pair with the same panel names compares as before); no existing book file, signal function or fetcher changed; the original ex-date functions are pinned bit for bit, and `specdiv.py`, `specdivs.py` and `specdiv_wait.json` by sha256 [V]
+  - full `python3 -m pytest` exit 0 on 234e601 and on `main`'s branch; deliberate breakages caught: 19 (beta), 26 (rates), 5 and 6 (borrow), the capped tests against a no-cap version [V]
+  - dry runs on live data, laptop, scratch state: FRED DGS2 12,620 rows, latest 2026-11-30 = 4.74; `core_rates_hedge` decides IEF −1.0 for as-of 2026-12-02 (x +0.75 against a 67th percentile of +0.71); the history fetch 400 days in 1.1 s; IBKR's file at stamps 13:21:59 (20,095 rows) and 13:37:36 (20,087) [V]
+  - `scripts/research/harness.py` now holds `borrow_charge` (moved from `band_frontier.py`, whose output is byte-identical before and after) and `report(..., fee_pct=)` / `format_report` print a labelled net-of-measured-borrow line with coverage; without a fee panel the report is unchanged [V]
+  - not measured from the laptop: the VM's reach to fred.stlouisfed.org and interactivebrokers.com, its free disk for the borrow files (about 1 MB a stamp), and the shadow unit's run time with seven more books; read on the health board after the 18:50 run [U]
+- source: `shadow` @ `234e601`; `scripts/research/harness.py` on this PR; `docs/ROADMAP.md` phase 9
+- supports: §5
+- status: current

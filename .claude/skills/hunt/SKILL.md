@@ -53,9 +53,11 @@ mechanism and history; `market-structure-analyst`, `filings-analyst`,
 `deal-analyst` and `credit-situations-analyst` supply plumbing and domain facts;
 `data-scout` checks the data exists.
 
-Favour breadth (`docs/MISSION.md` §4.2): wide universes, several horizons,
-unrelated mechanisms. Aim for several mechanism types and more than one asset
-class in any hunt across everything.
+Go deeper, not wider (team lead, 2026-12-02, `docs/SYSTEM.md` §5, superseding
+`docs/MISSION.md` §4.2): start from the economic mechanism, and favour a new angle
+on a family already held (unit trusts, ex-dates, discounts, special dividends,
+earnings drift) over a new family. A new family needs a mechanism stronger than
+the best open angle on the families held.
 
 ## 3. Rank
 

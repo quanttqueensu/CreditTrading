@@ -50,8 +50,10 @@ BR_eff = 1/Σv_k² on the variance shares of the book's principal components. On
 the CEF sleeve one spread (muni against taxable) has carried most of the
 variance, so nominal breadth overstates real breadth. Re-measure it with
 `python3 scripts/cef/plan_diagnostics.py`. Hard muni neutrality was measured and
-cost gross Sharpe: size a group bet deliberately. Breadth is the main lever
-(`docs/MISSION.md` §4.2): many instruments, horizons and unrelated mechanisms.
+cost gross Sharpe: size a group bet deliberately. Measured breadth still sets
+the IR a combined book can reach, but the team lead ruled on 2026-12-02 to go
+deeper, not wider (`docs/SYSTEM.md` §5, superseding `docs/MISSION.md` §4.2):
+families already held are taken further before new ones are added.
 
 ## Regimes and risk
 
