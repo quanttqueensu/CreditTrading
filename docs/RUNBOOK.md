@@ -922,6 +922,17 @@ combined line over the sessions all the accounts have, and the events account na
 out of it until its collector has written `eod_equity.csv` (docs/RUNNER.md "As built
 (2026-11-25)").
 
+**The morning health board, first (team lead, 2026-12-01):** `python3 -m ops.health_board`
+(read-only, one ssh call). One line per book for the last session (plan decided, the set sent,
+the verify booked with a P&L for every one of the book's slugs, the EOD row written), the next
+session's plan, the arming of every send unit, the IBKR Gateway, and every job's last run. A job
+systemd calls failed is ROUTINE only when a rule in `ops/health_board.py` explains it from the
+records (the stale-NAV wait before 06:00, a collector's DATA INCOMPLETE while the book's EOD
+step is not failing, the events backup slot refusing a second set after a SENT one); KNOWN is
+a fault with a dated open item in its `KNOWN` list, printed and counted; anything else is FAIL.
+It exits 0 on CLEAR, 1 on ATTENTION, 2 when the VM cannot be read. Read it before
+`systemctl --failed`, whose list is mostly normal outcomes.
+
 **Tonight's plan:** `python3 -m ops.orient` PROD prints the VM's `newest plan`:
 its date, status, order count, whether it was sent, and its evening pre-flight.
 `PRE-FLIGHT WARNING` means a day as bad as the worst of the last year would get
