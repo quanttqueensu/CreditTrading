@@ -1,6 +1,6 @@
 {
  "slug": "core_rates_hedge",
- "card": "results/ideas/2026-11-24_rates_regime_hedge.md",
+ "card": "results/ideas/2026-12-02_rates_regime_hedge.md",
  "signal": "shadow.signals.rates_regime:signal",
  "panels": {
   "dgs2": {"path": "fred_DGS2.parquet", "date_col": "first_seen", "required_asof": false}
