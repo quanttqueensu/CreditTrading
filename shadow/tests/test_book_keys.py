@@ -8,6 +8,9 @@ from shadow import book as book_mod
 
 BOOKS = Path(__file__).resolve().parents[1] / "books"
 C4 = ("c4_mirror", "c4_spy_hedge")
+# Books added after the optional keys, each carrying them on purpose and pinned by its own test:
+# borrow_collect (2026-12-02, shadow/tests/test_ibkr_borrow.py) is private.
+NEWER = ("borrow_collect",)
 BASE = {"slug": "t1", "card": "none", "signal": "shadow.tests._signals:last_return", "fill": "next_close",
         "panels": {}, "refresh": [], "notional_usd": 1_000_000, "started": "2026-01-05", "enabled": True}
 
@@ -20,7 +23,7 @@ def _write(d, **over):
 
 
 def test_the_eleven_other_books_carry_no_new_key_and_load_as_before():
-    others = [p for p in sorted(BOOKS.glob("*.json")) if p.stem not in C4]
+    others = [p for p in sorted(BOOKS.glob("*.json")) if p.stem not in C4 + NEWER]
     assert len(others) == 11
     for p in others:
         assert not set(json.loads(p.read_text())) & set(book_mod.OPTIONAL), p.name
