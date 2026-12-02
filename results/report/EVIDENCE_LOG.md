@@ -6574,3 +6574,18 @@ that adds it does not exist when it is written.
 - source: `docs/SYSTEM.md` §5 "Team lead, 2026-12-02 — the CIO's review"; `docs/MISSION.md` (2026-12-02 note: §4.2 superseded, §1.3 amended for borrow); `CLAUDE.md` research rules
 - supports: §5
 - status: current
+
+### E-2026-12-02-03 · Build: seven new shadow books on `shadow` (the capped ex-date four, the two hedge books, the borrow collector) and the harness's net-of-borrow line on `main`; no existing book changed
+- kind: build
+- era: ALPACA
+- date: 2026-12-02
+- figures:
+  - `shadow` 9c87554 → 234e601 (pushed 2026-12-02 afternoon, outside the freeze on the team lead's "Shadow books now"): `cef_exdate_after_cap`, `cef_exdate_before_after_cap`, `units_exdate_after_cap`, `units_exdate_before_after_cap` (no name above 10% of the book, sides balanced; no refresh of their own, so each decides on the panels its original has just fetched, a test asserting the file order), `core_rates_hedge` (v1 of Ryan's rule, FRED DGS2, IEF −1.0 while RISING), `specdiv_wait_beta` (each name's own IWM beta, shrunk n/(n+126) toward 1), `borrow_collect` (flat; its refresh stores IBKR's public short-stock file); every one started 2026-12-02, private, paired with its original where it has one [V]
+  - existing files: `shadow/signals/cef_exdate.py` gains lines and loses none; `shadow/scoreboard.py`'s pair check compares only the panels both books read (a C4-style pair with the same panel names compares as before); no existing book file, signal function or fetcher changed; the original ex-date functions are pinned bit for bit, and `specdiv.py`, `specdivs.py` and `specdiv_wait.json` by sha256 [V]
+  - full `python3 -m pytest` exit 0 on 234e601 and on `main`'s branch; deliberate breakages caught: 19 (beta), 26 (rates), 5 and 6 (borrow), the capped tests against a no-cap version [V]
+  - dry runs on live data, laptop, scratch state: FRED DGS2 12,620 rows, latest 2026-11-30 = 4.74; `core_rates_hedge` decides IEF −1.0 for as-of 2026-12-02 (x +0.75 against a 67th percentile of +0.71); the history fetch 400 days in 1.1 s; IBKR's file at stamps 13:21:59 (20,095 rows) and 13:37:36 (20,087) [V]
+  - `scripts/research/harness.py` now holds `borrow_charge` (moved from `band_frontier.py`, whose output is byte-identical before and after) and `report(..., fee_pct=)` / `format_report` print a labelled net-of-measured-borrow line with coverage; without a fee panel the report is unchanged [V]
+  - not measured from the laptop: the VM's reach to fred.stlouisfed.org and interactivebrokers.com, its free disk for the borrow files (about 1 MB a stamp), and the shadow unit's run time with seven more books; read on the health board after the 18:50 run [U]
+- source: `shadow` @ `234e601`; `scripts/research/harness.py` on this PR; `docs/ROADMAP.md` phase 9
+- supports: §5
+- status: current
