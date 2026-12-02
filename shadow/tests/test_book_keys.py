@@ -8,8 +8,11 @@ from shadow import book as book_mod
 
 BOOKS = Path(__file__).resolve().parents[1] / "books"
 C4 = ("c4_mirror", "c4_spy_hedge")
-# Born private with compare_to (team lead 2026-12-02, cap the names): pinned in test_cef_exdate.py.
-CAPPED = ("cef_exdate_after_cap", "cef_exdate_before_after_cap", "units_exdate_after_cap", "units_exdate_before_after_cap")
+# Born after the optional keys and carrying them (team lead 2026-12-02, the CIO review); each is
+# pinned by its own test: the capped ex-date books in test_cef_exdate.py, specdiv_wait_beta in
+# test_specdiv_beta.py.
+LATER = ("cef_exdate_after_cap", "cef_exdate_before_after_cap", "units_exdate_after_cap",
+         "units_exdate_before_after_cap", "specdiv_wait_beta")
 BASE = {"slug": "t1", "card": "none", "signal": "shadow.tests._signals:last_return", "fill": "next_close",
         "panels": {}, "refresh": [], "notional_usd": 1_000_000, "started": "2026-01-05", "enabled": True}
 
@@ -22,7 +25,7 @@ def _write(d, **over):
 
 
 def test_the_eleven_other_books_carry_no_new_key_and_load_as_before():
-    others = [p for p in sorted(BOOKS.glob("*.json")) if p.stem not in C4 + CAPPED]
+    others = [p for p in sorted(BOOKS.glob("*.json")) if p.stem not in C4 + LATER]
     assert len(others) == 11
     for p in others:
         assert not set(json.loads(p.read_text())) & set(book_mod.OPTIONAL), p.name

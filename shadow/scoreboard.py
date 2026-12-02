@@ -83,8 +83,27 @@ def _panels(state: Path, slug: str, asof: str):
     return json.loads(p.read_text()).get("panel_sha256") if p.exists() else None
 
 
+def same_inputs(pa: dict | None, pb: dict | None) -> bool:
+    """True when the panels BOTH decisions read have the same hashes.
+
+    WHY THE SHARED PANELS (2026-12-02). A variant may read one panel more than the book it is
+    compared to: specdiv_wait_beta reads specdiv_wait's three panels and a price history for its
+    betas. Comparing the whole hash maps would call every such session "different panels" and the
+    pair would never compare a session. What the pair must guarantee is that the two books saw the
+    same data where they read the same data; the variant's own extra input is the variant. A pair
+    with the same panel names (the C4 books) is compared exactly as before, and a missing decision
+    file, or no shared panel at all, falls to the whole-map comparison it always had."""
+    if pa is None or pb is None:
+        return pa == pb
+    shared = set(pa) & set(pb)
+    if not shared:
+        return pa == pb
+    return all(pa[k] == pb[k] for k in shared)
+
+
 def paired(state: Path, a: Book, b: Book) -> tuple[pd.DataFrame, dict]:
-    """Sessions both books SCORED on the same decision as-of and panel hashes; and the rest, counted by reason."""
+    """Sessions both books SCORED on the same decision as-of and the same hashes for the panels both
+    read (`same_inputs`); and the rest, counted by reason."""
     fa, fb = read_scores(state, a), read_scores(state, b)
     why = {"not both scored": 0, "different decision": 0, "different panels": 0}
     if fa.empty and fb.empty:
@@ -96,7 +115,7 @@ def paired(state: Path, a: Book, b: Book) -> tuple[pd.DataFrame, dict]:
             why["not both scored"] += 1
         elif r["decision_asof_a"] != r["decision_asof_b"]:
             why["different decision"] += 1
-        elif _panels(state, a.slug, r["decision_asof_a"]) != _panels(state, b.slug, r["decision_asof_b"]):
+        elif not same_inputs(_panels(state, a.slug, r["decision_asof_a"]), _panels(state, b.slug, r["decision_asof_b"])):
             why["different panels"] += 1
         else:
             keep.append(r)
