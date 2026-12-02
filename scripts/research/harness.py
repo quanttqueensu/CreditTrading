@@ -28,7 +28,9 @@ backtest-infrastructure research, 3-0 verified:
     4. gross     `evaluate(H, R)["pnl"]`
     5. costs     `cost_grid`: turnover x bp, one labelled column per grid point,
                  never folded into gross (H3)
-    6. borrow    `band_frontier.borrow_charge`: separate and labelled (H4)
+    6. borrow    `borrow_charge` (here since 2026-12-02; band_frontier imports it)
+                 on the held book, and `net_of_borrow`: a separate, labelled
+                 "net of measured borrow" line with its coverage, never a gate (H4)
     7. report    `report()`: the cost grid, the H5 eras, and the fit and
                  2023 holdout rows (H13)
 
@@ -376,16 +378,187 @@ def cost_grid(res: dict, bps: Iterable[float] = COST_GRID_BP) -> dict:
     return dict(gross_sr=res["gross_sr"], net_sr=nets, sign_flips=len(signs) > 1)
 
 
-def report(H: pd.DataFrame, R: pd.DataFrame, *, bps: Iterable[float] = COST_GRID_BP) -> dict:
+# ---------------------------------------------------------------------------
+# Stage 6: borrow, charged on the book `evaluate` holds. Beside gross, never in it.
+# ---------------------------------------------------------------------------
+# MOVED HERE FROM scripts/cef/band_frontier.py ON 2026-12-02 (team lead, CIO review:
+# "every book's shorts and every backtest get a separate, labelled 'net of borrow' line;
+# borrow is reported always but never rejects an idea"). Every family's backtest goes
+# through this module, so the one charge has to live here; band_frontier imports it back
+# under its old name, and its output was diffed byte for byte before and after the move.
+# The body is unchanged except that the held book is `held(H)`, the lag's one definition,
+# where it wrote `H.shift(2).fillna(0.0)`: the same frame while EXEC_LAG is 2.
+#
+# Both brokers this book could trade at accrue a short's fee per CALENDAR day on
+# a 360-day year, on a collateral value of 102% of the prior close: IBKR's Borrow
+# Fee Details guide and Alpaca's brokerage fee schedule (revised 2026-10-01),
+# docs/REFERENCES.md §4 and §12l [V]. These are the two published conventions,
+# not estimation choices; scripts/cef/tests/test_borrow_charge.py pins them as
+# literals, so editing either constant fails a test.
+#
+# BOTH SOURCES ALSO SAY "rounded up to the nearest dollar", and neither says
+# clearly whether that is per share or per position [U] (Alpaca's wording, "a
+# per-share collateral value ... adjusted by 102% and rounded up", reads per
+# share; IBKR's guide does not say). The default here is the flat 102%, i.e.
+# no round-up. Per position the round-up is at most $1 and negligible; per
+# share it is large on $4-15 funds (PHK at $4.13: ceil(4.21) = $5, +21%).
+# `collateral_px` turns the per-share reading on as a labelled sensitivity.
+BORROW_DAY_COUNT = 360
+BORROW_COLLATERAL_MARKUP = 1.02
+BORROW_LABEL = "net of measured borrow"
+
+
+def borrow_charge(H, fee_pct, *, markup=BORROW_COLLATERAL_MARKUP,
+                  day_count=BORROW_DAY_COUNT, collateral_px=None):
+    """The daily stock-borrow charge on the SHORT book `evaluate(H, R)` holds.
+
+    WHY THIS LIVES HERE AND NOT IN A CALLER
+    ---------------------------------------
+    H4 says borrow is charged separately and labelled, and that it scales with
+    HOLDINGS, not turnover. The held book is `held(H)` = `H.shift(EXEC_LAG)` --
+    that is the execution convention itself (decide t, fill at close t+1, earn
+    t+2). A borrow charge computed on `H` or `H.shift(1)` in some caller is a
+    second copy of the convention that disagrees with the first, which is the
+    shift(1) incident of 2026-09-10 in a new place. So the charge is defined
+    once, next to `evaluate()`, on the same lag. `evaluate()` itself is
+    untouched: every stored baseline is gross of borrow, and stays so.
+
+    ALIGNMENT (H1/H7)
+    -----------------
+    Row t of `evaluate()["pnl"]` is sum_i H[t-2, i] * R[t, i]: the book decided
+    at t-2, filled at the close of t-1 and held to the close of t. The short
+    held over that interval is max(-H[t-2, i], 0). It is charged the fee in
+    force at session t-1 (when the overnight holding starts) for every calendar
+    day from session t-1 to session t -- a Friday-to-Monday row is 3 days,
+    exactly as both brokers charge Friday, Saturday and Sunday. A fee is a cost
+    of holding, not a decision input, so reading the t-1 fee is not lookahead;
+    nothing here informs a position.
+
+    `fee_pct` is an annualised fee in PERCENT (IBKR's FEERATE convention), a
+    frame indexed by date with one column per name. A constant schedule is a
+    frame with the same value on every row.
+
+    `collateral_px` (default None: the flat `markup`, unchanged behaviour) is a
+    frame of raw closes. When given, each name-day's collateral multiplier is
+    ceil(markup * P[t-1]) / P[t-1]: the per-share "rounded up to the nearest
+    dollar" reading, a SENSITIVITY (see the comment above the constants). A
+    held short with no prior close is a gap, reported in `uncovered`.
+
+    NO SILENT FALLBACK
+    ------------------
+    A name-day on which a short is held and `fee_pct` is NaN is NOT charged
+    zero quietly: its short weight is returned in `uncovered`, and the caller
+    must report coverage beside any figure built from `cost`. `cost` is the
+    charge on the measured name-days only, so with gaps it is a LOWER bound.
+    A name in `H` that `fee_pct` has no column for raises: that is a missing
+    source, not a gap.
+
+    Returns dict:
+      cost           Series, row t: the charge as a fraction of capital (>= 0)
+      short          Series, row t: sum of short weights held over (t-1, t]
+      uncovered      Series, row t: short weight held on name-days with no fee
+      covered_share  float: 1 - sum(uncovered)/sum(short) (1.0 if never short)
+    """
+    missing = sorted(set(H.columns) - set(fee_pct.columns))
+    if missing:
+        raise ValueError(
+            f"fee_pct has no column for {missing}. A name the book can short with "
+            "no fee source is a missing input, not a zero fee; supply it or say "
+            "the figure excludes it.")
+    short_held = (-held(H)).clip(lower=0.0)                  # short held over (t-1, t]
+    fee = fee_pct.reindex(index=H.index, columns=H.columns).shift(1)   # fee at t-1 -> row t
+    sessions = pd.Series(H.index, index=H.index)
+    days = sessions.diff().dt.days                             # calendar days t-1 -> t
+    has_short = short_held > 0
+    gap = has_short & fee.isna()
+    # Gaps are excluded from `cost` and reported in `uncovered`; a row with no
+    # short at all is a genuine zero charge, not a gap.
+    if collateral_px is None:
+        mult = markup                                          # the flat 102%
+    else:
+        prev = collateral_px.reindex(index=H.index, columns=H.columns).shift(1)  # close t-1
+        gap = gap | (has_short & prev.isna())
+        # 1e-9 guards an exact multiple against a float overshoot (1.02 * 50 must give
+        # $51, not $52); a search of cent prices $1-$1,000 found none, it is a guard
+        mult = np.ceil(markup * prev - 1e-9) / prev
+    rate = (fee / 100.0).where(has_short & ~gap, 0.0)
+    if collateral_px is not None:
+        rate = (rate * mult).where(has_short & ~gap, 0.0)
+        mult = 1.0
+    cost = (short_held * rate).sum(axis=1) * mult * days / day_count
+    # Row 0 has no previous session, so `days` is NaN there; it also holds
+    # nothing, because the held book is H.shift(EXEC_LAG). Assert rather than fill.
+    if len(cost):
+        if short_held.iloc[0].sum() != 0.0:
+            raise AssertionError("row 0 holds a short: the shift(2) alignment moved")
+        cost.iloc[0] = 0.0
+    short = short_held.sum(axis=1)
+    uncovered = short_held.where(gap, 0.0).sum(axis=1)
+    tot = float(short.sum())
+    return dict(cost=cost, short=short, uncovered=uncovered,
+                covered_share=1.0 - float(uncovered.sum()) / tot if tot > 0 else 1.0)
+
+
+def _borrow_stats(net: pd.Series, cost: pd.Series, short: pd.Series, uncovered: pd.Series) -> dict:
+    """One slice of the net-of-measured-borrow line. `covered_share` is None when the slice
+    holds no short at all (nothing to cover), never 1.0 standing in for 'not applicable'."""
+    if len(net) < 2:
+        raise ValueError(f"a slice of {len(net)} rows has no Sharpe")
+    ann, vol = net.mean() * PERIODS, net.std() * np.sqrt(PERIODS)
+    tot = float(short.sum())
+    return dict(start=net.index[0].date().isoformat(), end=net.index[-1].date().isoformat(),
+                n=len(net), net_sr=ann / vol, ann_ret=ann, vol=vol,
+                ann_borrow=float(cost.mean() * PERIODS), mean_short=float(short.mean()),
+                covered_share=1.0 - float(uncovered.sum()) / tot if tot > 0 else None)
+
+
+def net_of_borrow(H: pd.DataFrame, pnl: pd.Series, fee_pct: pd.DataFrame, *,
+                  collateral_px: pd.DataFrame | None = None) -> dict:
+    """The labelled 'net of measured borrow' line beside a gross P&L, on the same slices
+    `report` shows (full, fit, holdout, eras).
+
+    WHY A SEPARATE LINE AND NEVER A NEW GROSS (team lead, 2026-12-02: "borrow is reported
+    always but never rejects an idea"). Gross is the research result; the borrow line says
+    what the shorts would have paid where a fee was measured, and how much of the short book
+    that covers. With gaps the charge is a LOWER bound, and `covered_share` says how low:
+    the 43-fund IBKR history starts 2021-09-13, so a CEF backtest's earlier eras are
+    uncovered, not free. Nothing in this module reads the line to keep or drop anything.
+    """
+    bc = borrow_charge(H, fee_pct, collateral_px=collateral_px)
+    cost = bc["cost"]
+    net = pnl - cost
+    sl = lambda m: _borrow_stats(net[m], cost[m], bc["short"][m], bc["uncovered"][m])  # noqa: E731
+    out = dict(label=BORROW_LABEL, full=sl(np.ones(len(net), dtype=bool)))
+    fit = net.index < HOLDOUT_START
+    if fit.sum() >= 2:
+        out["fit"] = sl(fit)
+    if (~fit).sum() >= 2:
+        out["holdout"] = sl(~fit)
+    eras = {}
+    for lab, a, b in ERAS:
+        m = (net.index >= pd.Timestamp(a)) & (True if b is None else net.index <= pd.Timestamp(b))
+        if m.sum() >= 2:
+            eras[lab] = sl(m)
+    out["eras"] = eras
+    out["charge"] = bc
+    return out
+
+
+def report(H: pd.DataFrame, R: pd.DataFrame, *, bps: Iterable[float] = COST_GRID_BP,
+           fee_pct: pd.DataFrame | None = None) -> dict:
     """Everything a results table must show, from one `evaluate` call.
 
     - `full`: gross Sharpe as the headline, with the cost grid beside it.
     - `fit` / `holdout`: split at HOLDOUT_START (H13). Read the holdout row only
       once it has been opened under a pre-registration.
     - `eras`: the H5 eras the sample covers, and era turnover sd/mean (H5).
-
-    Borrow is not here. It scales with holdings, not turnover (H4), so it is
-    charged by `band_frontier.borrow_charge` and reported as its own line.
+    - `borrow` (only when `fee_pct` is passed, 2026-12-02): `net_of_borrow`, the
+      labelled "net of measured borrow" line on the same slices, with the share of
+      the short book a fee was measured for. It scales with holdings, not
+      turnover (H4), so it is charged by `borrow_charge` on the held book and
+      never mixed into any gross figure. Without `fee_pct` the result is the
+      dict it always was, key for key and value for value
+      (`scripts/research/tests/test_harness.py`). `format_report` prints both.
 
     There is no path here for a window book: `report` calls `evaluate`, which is
     shift(2). A book scored by `evaluate_window` takes its statistics from that
@@ -410,7 +583,35 @@ def report(H: pd.DataFrame, R: pd.DataFrame, *, bps: Iterable[float] = COST_GRID
     out["era_turn_cv"] = (float(np.std(turns, ddof=1) / np.mean(turns))
                           if len(turns) > 1 and np.mean(turns) > 0 else None)
     out["evaluate"] = res
+    if fee_pct is not None:
+        out["borrow"] = net_of_borrow(H, pnl, fee_pct)
     return out
+
+
+def format_report(rep: dict) -> str:
+    """A `report` as the markdown table a result note pastes: each gross row, and under it,
+    when `report` was given a fee panel, its labelled net-of-measured-borrow row with the
+    borrow a year and the share of the short book a fee was measured for.
+
+    Borrow is reported always (team lead, 2026-12-02): with no fee panel the table ends in a
+    line that says it was not computed, so an absent charge is a stated gap and never reads
+    as a zero. The cost grid in `report` is not printed; research tables carry gross."""
+    b = rep.get("borrow")
+    head = ["| sample | line | from | to | sessions | Sharpe | return / yr | vol / yr | borrow / yr "
+            "| short book with a measured fee |", "|---|---|---|---|---|---|---|---|---|---|"]
+    slices = [("full", rep["full"], b["full"] if b else None)]
+    slices += [(k, rep[k], b.get(k) if b else None) for k in ("fit", "holdout") if k in rep]
+    slices += [(f"era {k}", v, b["eras"].get(k) if b else None) for k, v in rep["eras"].items()]
+    rows = []
+    for name, g, n in slices:
+        rows.append(f"| {name} | gross | {g['start']} | {g['end']} | {g['n']:,} | {g['gross_sr']:.2f} "
+                    f"| {g['ann_ret']:.2%} | {g['vol']:.2%} | | |")
+        if n is not None:
+            cov = "no short held" if n["covered_share"] is None else f"{n['covered_share']:.1%}"
+            rows.append(f"| {name} | {BORROW_LABEL} | {n['start']} | {n['end']} | {n['n']:,} "
+                        f"| {n['net_sr']:.2f} | {n['ann_ret']:.2%} | {n['vol']:.2%} | {n['ann_borrow']:.2%} | {cov} |")
+    tail = [] if b else ["", f"{BORROW_LABEL}: not computed: no fee panel passed"]
+    return "\n".join(head + rows + tail)
 
 
 # ---------------------------------------------------------------------------

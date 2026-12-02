@@ -478,3 +478,100 @@ def test_window_shares_check_frames_and_leaves_its_default_path_alone():
     with pytest.raises(ValueError, match="need more than"):
         hz._check_frames(H.iloc[:2], R.iloc[:2])
     hz._check_frames(H.iloc[:2].fillna(0.0), R.iloc[:2].fillna(0.0), same_row=True)
+
+
+# ---------------------------------------------------------------------------
+# Borrow beside gross (team lead, 2026-12-02): one charge, a labelled line, never a gate
+# ---------------------------------------------------------------------------
+
+def _short_book(n=30, w=-0.5, start="2021-03-01"):
+    """Name A short at w from the first decision, B flat; returns that are never zero."""
+    idx = pd.bdate_range(start, periods=n)
+    H = pd.DataFrame({"A": w, "B": 0.0}, index=idx)
+    rng = np.random.default_rng(3)
+    R = pd.DataFrame(rng.normal(0, 0.01, (n, 2)), index=idx, columns=["A", "B"])
+    return H, R
+
+
+def test_there_is_one_borrow_charge_and_band_frontier_uses_it():
+    from scripts.cef import band_frontier as bf
+    assert bf.borrow_charge is hz.borrow_charge
+    assert (bf.BORROW_DAY_COUNT, bf.BORROW_COLLATERAL_MARKUP) == (hz.BORROW_DAY_COUNT,
+                                                                 hz.BORROW_COLLATERAL_MARKUP)
+
+
+def test_report_without_a_fee_panel_is_the_report_it_was():
+    """The no-op: the same keys in the same order, the same values. Byte identity on the
+    live band book was shown by hashing before and after (the commit that added this)."""
+    H, R = _panel(n=5200)                                          # 2004 into 2023: every slice
+    a, b = hz.report(H, R), hz.report(H, R, fee_pct=None)
+    assert list(a) == list(b) == ["full", "fit", "holdout", "eras", "era_turn_cv", "evaluate"]
+    for k in ("full", "fit", "holdout", "eras", "era_turn_cv"):
+        assert a[k] == b[k]
+    pd.testing.assert_series_equal(a["evaluate"]["pnl"], b["evaluate"]["pnl"])
+
+
+def test_the_net_of_borrow_line_is_gross_less_the_charge_on_the_held_short():
+    H, R = _short_book()
+    fee = pd.DataFrame({"A": 3.6, "B": 50.0}, index=H.index)       # B is never short: never charged
+    rep = hz.report(H, R, fee_pct=fee)
+    gross = hz.report(H, R)
+    # gross is untouched: the borrow line sits beside it
+    assert rep["full"] == gross["full"] and rep["eras"] == gross["eras"]
+    b = rep["borrow"]
+    assert b["label"] == "net of measured borrow"
+    # by hand, from the published convention: short 0.5 held from row EXEC_LAG, fee 3.6%/yr
+    # x 102% / 360 per calendar day from the previous session (a weekend row is 3 days)
+    days = pd.Series(H.index, index=H.index).diff().dt.days
+    cost = (0.5 * 0.036 * 1.02 * days / 360).where(np.arange(len(H)) >= hz.EXEC_LAG, 0.0).fillna(0.0)
+    pd.testing.assert_series_equal(b["charge"]["cost"], cost, check_names=False)
+    net = gross["evaluate"]["pnl"] - cost
+    assert b["full"]["ann_ret"] == pytest.approx(net.mean() * hz.PERIODS)
+    assert b["full"]["ann_borrow"] == pytest.approx(cost.mean() * hz.PERIODS)
+    assert b["full"]["covered_share"] == 1.0
+    assert b["full"]["net_sr"] < rep["full"]["gross_sr"]
+
+
+def test_a_missing_fee_is_uncovered_never_charged_zero():
+    H, R = _short_book()
+    fee = pd.DataFrame({"A": 3.6, "B": 3.6}, index=H.index)
+    fee.loc[H.index[15]:, "A"] = np.nan                              # the fee stops being measured
+    b = hz.report(H, R, fee_pct=fee)["borrow"]
+    short = (-hz.held(H)).clip(lower=0.0).sum(axis=1)
+    gap = short.where(fee["A"].shift(1).isna(), 0.0)
+    assert b["full"]["covered_share"] == pytest.approx(1 - gap.sum() / short.sum())
+    assert 0 < b["full"]["covered_share"] < 1
+    assert (b["charge"]["cost"][fee["A"].shift(1).isna()] == 0.0).all()   # excluded, and counted as uncovered
+    assert b["charge"]["uncovered"].sum() == pytest.approx(gap.sum())
+
+
+def test_a_name_with_no_fee_source_raises():
+    H, R = _short_book()
+    with pytest.raises(ValueError, match="no column for"):
+        hz.report(H, R, fee_pct=pd.DataFrame({"B": 1.0}, index=H.index))
+
+
+def test_a_book_that_is_never_short_says_so():
+    H, R = _short_book(w=0.5)
+    b = hz.report(H, R, fee_pct=pd.DataFrame({"A": 3.6, "B": 3.6}, index=H.index))["borrow"]
+    assert b["full"]["ann_borrow"] == 0.0 and b["full"]["covered_share"] is None
+
+
+def test_the_printed_report_has_a_separate_labelled_line_only_with_fees():
+    H, R = _short_book()
+    plain = hz.format_report(hz.report(H, R))
+    assert "gross" in plain and "net of measured borrow |" not in plain
+    assert "not computed: no fee panel passed" in plain
+    fee = pd.DataFrame({"A": 3.6, "B": 3.6}, index=H.index)
+    fee.loc[H.index[15]:, "A"] = np.nan
+    rep = hz.report(H, R, fee_pct=fee)
+    text = hz.format_report(rep)
+    gross_rows = [ln for ln in text.splitlines() if "| gross |" in ln]
+    net_rows = [ln for ln in text.splitlines() if "| net of measured borrow |" in ln]
+    assert gross_rows and len(net_rows) == len(gross_rows)
+    cov = rep["borrow"]["full"]["covered_share"]
+    assert 0 < cov < 1 and net_rows[0].startswith("| full |")
+    assert net_rows[0].rstrip(" |").endswith(f"{cov:.1%}")            # coverage printed beside it
+    assert f"{rep['borrow']['full']['ann_borrow']:.2%}" in net_rows[0]
+    assert [ln for ln in plain.splitlines() if "| gross |" in ln] == gross_rows   # gross rows unchanged
+    assert "not computed" not in text
