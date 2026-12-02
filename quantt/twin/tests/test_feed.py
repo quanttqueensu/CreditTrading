@@ -524,3 +524,68 @@ def test_the_gateway_restart_the_feed_avoids_is_the_one_ibc_sets():
     text = C.render({C.ENV_USERNAME: "u", C.ENV_PASSWORD: "p"}, api_port=4002, order_precautions="keep")
     kv = dict(ln.split("=", 1) for ln in text.splitlines() if "=" in ln and not ln.startswith("#"))
     assert dt.datetime.strptime(kv["AutoRestartTime"], "%I:%M %p").time() == FD.GATEWAY_RESTART_ET
+
+
+# ------------------------------------------------------------------ the VM's faults of 2026-11-27 to 12-01
+
+def test_a_session_dir_keeps_the_setgid_bit_its_parent_gave_it(tmp_path, monkeypatch):
+    """Linux: mkdir in a setgid directory inherits the bit; a chmod by an owner outside the directory's group
+    clears it. Simulated here (this machine may be neither), so the old mkdir-then-chmod refuses as on the VM."""
+    real_mkdir, real_chmod = os.mkdir, os.chmod
+
+    def linux_mkdir(path, mode=0o777, *a, **kw):
+        real_mkdir(path, mode, *a, **kw)
+        real_chmod(path, (mode & 0o777) | stat.S_ISGID)              # the parent's setgid bit, inherited
+
+    def non_member_chmod(path, mode, *a, **kw):
+        real_chmod(path, mode & ~stat.S_ISGID, *a, **kw)             # the kernel drops S_ISGID for a non-member
+
+    feed = tmp_path / "feed"
+    feed.mkdir()
+    monkeypatch.setattr(os, "mkdir", linux_mkdir)
+    monkeypatch.setattr(os, "chmod", non_member_chmod)
+    d = FD.session_dir(feed, WED, os.stat(feed).st_gid)
+    assert stat.S_IMODE(os.lstat(d).st_mode) == FD.DIR_MODE
+
+
+def test_one_timed_out_request_is_that_symbols_gap_and_the_run_goes_on(tmp_path):
+    start = F.et(2026, 11, 25, 16, 20)
+    syms = ["AAA", "BBB", "CCC"]
+
+    def setup(mw, feed, states):
+        all_bars(mw, syms, WED)
+        mw.timeout_on.add("BBB")
+
+    code, deps, world, mw, feed = run_feed(tmp_path, start, "after-close", books={"cef": syms, "c4": [], "events": []},
+                                           setup=setup)
+    assert code == FD.EXIT_PARTIAL, deps.out.getvalue()
+    man = manifest_of(feed, WED)
+    assert {r["symbol"] for r in bars_csv(feed, man)} == {"AAA", "CCC"}
+    un = {u["symbol"]: u["reason"] for u in man["unmeasured"]}
+    assert set(un) == {"BBB"} and "TimeoutError" in un["BBB"]
+
+
+def test_timeouts_in_a_row_stop_the_run_and_name_what_was_not_reached(tmp_path):
+    start = F.et(2026, 11, 25, 16, 20)
+    syms = ["AAA", "BBB", "CCC", "DDD", "EEE"]
+
+    def setup(mw, feed, states):
+        all_bars(mw, syms, WED)
+        mw.timeout_on.update({"BBB", "CCC", "DDD"})
+
+    code, deps, world, mw, feed = run_feed(tmp_path, start, "after-close", books={"cef": syms, "c4": [], "events": []},
+                                           setup=setup)
+    assert code == FD.EXIT_PARTIAL
+    assert [s for _, s, _ in mw.hist_calls] == ["AAA", "BBB", "CCC", "DDD"]
+    man = manifest_of(feed, WED)
+    assert "timed out" in man["stopped"]
+    assert {u["symbol"] for u in man["unmeasured"]} == {"BBB", "CCC", "DDD", "EEE"}
+
+
+def test_the_request_timeout_must_be_below_the_clients(tmp_path):
+    raw = json.loads(FD.SETTINGS_PATH.read_text())
+    assert raw["request_timeout_s"] < I.REQUEST_TIMEOUT_S
+    bad = tmp_path / "f.json"
+    bad.write_text(json.dumps({**raw, "request_timeout_s": I.REQUEST_TIMEOUT_S}))
+    with pytest.raises(FD.FeedRefused, match="must be below the client"):
+        FD.load_settings(bad)
