@@ -78,6 +78,12 @@ KNOWN = {
                                          "evening run"),
 }
 
+# Units the team lead ruled not needed: not judged, not counted, removed in the next planned release.
+RETIRED = {
+    "quantt-reports-secret.service": ("2026-12-02", "the report alerts' e-mail settings; team lead: "
+                                      "\"we dont need it\""),
+}
+
 ISO = re.compile(r"\d{4}-\d{2}-\d{2}")
 TS = re.compile(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})")
 RELEASE = re.compile(r"\(.*?(release-[0-9]{8}-[0-9]+)\)")
@@ -437,7 +443,7 @@ def build(raw: str, now: dt.datetime, d0: dt.date, d1: dt.date) -> dict:
                                                                     f"{str(lv.get('reason'))[:200]}")
         else:
             twin["verify"] = _by_clock(now, at(d0, DUE["verify"]), f"newest verify is {lv.get('session_date')}, not {d0}")
-    jobs = {n: explain(n, u, chains, got, missing, d0, d1, now) for n, u in sorted(us.items())}
+    jobs = {n: explain(n, u, chains, got, missing, d0, d1, now) for n, u in sorted(us.items()) if n not in RETIRED}
     releases = {}
     for u in us.values():
         if u.get("release"):

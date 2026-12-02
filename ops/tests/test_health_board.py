@@ -211,10 +211,10 @@ def test_the_events_backup_slot_refusal_is_routine_only_after_a_sent_set():
 
 
 def test_an_unexplained_failure_fails_and_a_known_one_is_counted():
-    u = [unit_line("quantt-reports-secret.service", "exit-code", 1, "Thu 2026-12-03 05:50:00 EST", "failed"),
+    u = [unit_line("quantt-cef-dataqa.service", "exit-code", 1, "Thu 2026-12-03 05:50:00 EST", "failed"),
          unit_line("quantt-twin-feed-close.service", "exit-code", 11, "Wed 2026-12-02 16:58:55 EST", "failed")]
     b = board(t(D1, 9), units=u)
-    assert b["jobs"]["quantt-reports-secret.service"]["verdict"] == hb.FAIL
+    assert b["jobs"]["quantt-cef-dataqa.service"]["verdict"] == hb.FAIL
     assert b["jobs"]["quantt-twin-feed-close.service"]["verdict"] == hb.KNOWN_V
     assert b["counts"][hb.KNOWN_V] == 1 and b["verdict"] == "ATTENTION"
     assert "quantt-twin-feed-close.service" in hb.render(b)
@@ -238,3 +238,9 @@ def test_a_logged_out_gateway_fails():
     b = board(t(D1, 9), status=st)
     assert b["twin"]["gateway"]["verdict"] == hb.FAIL
     assert b["twin"]["verify"]["verdict"] == hb.FAIL       # 09:00 the next day: D0's verify is overdue
+
+
+def test_a_retired_unit_is_neither_judged_nor_counted():
+    u = [unit_line("quantt-reports-secret.service", "exit-code", 1, "Thu 2026-12-03 05:50:00 EST", "failed")]
+    b = board(t(D1, 9), units=u)
+    assert "quantt-reports-secret.service" not in b["jobs"] and b["verdict"] == "CLEAR"
