@@ -6531,3 +6531,18 @@ that adds it does not exist when it is written.
 - supports: §5
 - status: current
 
+### E-2026-12-01-63 · Ruling and build: the live system frozen through 2026-12-04, one planned release after it, and a morning health board that judges outcomes; two unseen faults it found
+- kind: ruling
+- era: ALPACA
+- date: 2026-12-01
+- figures:
+  - the team lead's ruling, to "freeze the live system through Friday ... ship every known gap in one planned release next week ... a morning health board": "sure" (2026-12-01, 20:37 ET); recorded in `docs/SYSTEM.md` §5 [S]
+  - `ops/health_board.py` (read-only, one ssh call): per book the last session's plan, send, booking (a P&L for every slug) and EOD row, the next session's plan, arming, the Gateway and every job's last run; a job systemd calls failed is ROUTINE only by a rule that explains it from the records, KNOWN by a dated open item, else FAIL; each rule's test fails when the rule is broken (six mutations, six failures) [V]
+  - its first live read, 2026-12-01 23:01 ET: of the units systemd listed as failed, the three collectors' exit 5 (DATA INCOMPLETE, the 2026-12-01 EOD point not yet out), the core and C4 sessions' exit 11 (the stale-NAV wait on the 2026-12-02 plans: AWF, DSL, JFR, PCN for the core; twelve names for C4; goes ahead from 06:00) and the events send's exit 11 at 15:47 (the 15:46 backup slot refusing a second set after the 15:41 slot sent 87 orders; the same on 2026-11-30) were explained as routine; the twin feed's two units (exit 11) KNOWN [V]
+  - an unseen fault: `quantt-reports-secret.service` has exited 1 on every run since it was installed (first failure in the journal 2026-11-18 22:15 ET), because the vault has no secret `alert-smtp-user` (HTTP 404 SecretNotFound); the report alerts' SMTP settings were never written, so no report alert e-mail could have been sent since; the secret is the team lead's to add [V]
+  - the 2026-12-02 core and C4 plans carry the IBKR block, sized from the twin's ledger booked through 2026-12-01: core 100,000 - 243.45 = 99,756.55 USD, C4 100,000 - 723.81 = 99,276.19 USD [V]
+  - the 2026-12-01 twin verify ran on its timer: read 17:45:03 ET, ok, ledger booked [V]
+  - the events decide sizes from its own as-of closes (quantt/sleeves/run.py ledger_equity), so the four null event slugs in that record do not block the 2026-12-02 events plan; they would leave the events book's first IBKR change empty at the collector (quantt/collect/collect.py _twin_change), which the repair before 12:00 prevents [S]
+- source: `ops/health_board.py` @ `a9b0626`; `ops/tests/test_health_board.py` @ `a9b0626`; read-only on the VM: its units, `<state>/{cef,c4}/2026-12-02/plan.json`, `<state>/twin/2026-12-01/verify.json`, the reports-secret unit's error log
+- supports: §5
+- status: current

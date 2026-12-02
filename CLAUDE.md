@@ -259,6 +259,7 @@ yourself with bad code.
 python3 -m ops.orient                  # first, every session
 python3 -m pytest                      # pytest.ini scopes collection; never quote a count
 python3 -m ops.doc_audit               # do the documents still say true things?
+python3 -m ops.health_board            # each morning: one pass/fail line per book and job (read-only)
 python3 -m quantt.broker.alpaca_probe --check-keys   # which Alpaca keys are SET (no network)
 python3 -m quantt.broker.alpaca_probe  # read-only snapshot of each paper account
 python3 scripts/cef/band_frontier.py   # the trading-policy frontier

@@ -7,12 +7,23 @@ allowed-tools: Bash(python3 *) Read Grep Glob
 # Morning brief
 
 **Start from the measured prod state**: `python3 -m ops.orient` PROD says which
-machine is prod, at which tag, and whether it is armed. The book trades on
-Alpaca paper (`docs/SYSTEM.md` §4). The schedule is `docs/RUNNER.md`: decide in
-the evening (backstop in the morning), send 15:52–15:58 ET, verify 17:30. The
-day's plan, once decided, is in the prod state dir's `<D>/plan.json`. This brief
-answers the data and signal questions, which do not depend on which machine
-runs.
+machine is prod, at which tag, and whether it is armed. From 2026-12-02 every
+book trades on IBKR paper through the IBKR twin (`docs/SYSTEM.md` §4; the switch
+and its revert, `docs/RUNBOOK.md` §8.16). The schedule is `docs/RUNNER.md`: the
+core books decide in the evening (backstop in the morning), the events plan from
+09:45; the twin sends MOC from 15:30 ET and verifies at 17:45. The day's plan,
+once decided, is in the prod state dir's `<D>/plan.json`. This brief answers the
+data and signal questions, which do not depend on which machine runs.
+
+## 0. Did yesterday's session work, and is today's ready
+
+```!
+python3 -m ops.health_board
+```
+
+One line per book and per job; ROUTINE lines are explained normal outcomes, KNOWN
+lines are open faults with a dated item, FAIL is anything else. Report every FAIL
+and UNMEASURED line first.
 
 ## 1. Is the book alive
 
