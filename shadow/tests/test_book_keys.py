@@ -10,9 +10,9 @@ BOOKS = Path(__file__).resolve().parents[1] / "books"
 C4 = ("c4_mirror", "c4_spy_hedge")
 # Born after the optional keys and carrying them (team lead 2026-12-02, the CIO review); each is
 # pinned by its own test: the capped ex-date books in test_cef_exdate.py, specdiv_wait_beta in
-# test_specdiv_beta.py.
+# test_specdiv_beta.py, core_rates_hedge in test_rates_regime.py.
 LATER = ("cef_exdate_after_cap", "cef_exdate_before_after_cap", "units_exdate_after_cap",
-         "units_exdate_before_after_cap", "specdiv_wait_beta")
+         "units_exdate_before_after_cap", "specdiv_wait_beta", "core_rates_hedge")
 BASE = {"slug": "t1", "card": "none", "signal": "shadow.tests._signals:last_return", "fill": "next_close",
         "panels": {}, "refresh": [], "notional_usd": 1_000_000, "started": "2026-01-05", "enabled": True}
 
