@@ -71,6 +71,7 @@ class MarketWorld:
         self.hist_errors: dict = {}     # symbol -> [(code, text)]
         self.pacing_on: set = set()     # symbols whose request is answered with a pacing violation
         self.unknown: set = set()       # symbols IBKR cannot resolve (error 200)
+        self.timeout_on: set = set()    # symbols whose request the client's RequestTimeout ends (TimeoutError)
         self.ticks: dict = {}           # symbol -> [(tickType, price)]
         self.reported: dict = {}        # symbol -> the marketDataType IBKR reports (absent: none sent)
         self.quote_errors: dict = {}    # symbol -> [(code, text)]
@@ -138,6 +139,8 @@ def market_module(world: F.World, mw: MarketWorld, clock: Clock):
             if sym in mw.pacing_on:
                 self.errorEvent.emit(rid, 162, PACING_STUB, contract)
                 return []
+            if sym in mw.timeout_on:
+                raise TimeoutError()      # ib_async's util.run past ib.RequestTimeout (the 2026-11-30 evening run)
             return [types.SimpleNamespace(date=d, open=o, high=h, low=lo, close=c, volume=v, average=c, barCount=7)
                     for d, o, h, lo, c, v in mw.bars.get(sym, [])]
 

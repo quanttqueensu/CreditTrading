@@ -123,6 +123,7 @@ MIN_RUN = dt.timedelta(minutes=2)
 # deadline() leaves request_timeout_s + request_spacing_s + 60 s and HARD_GRACE_S is less than 60. So no
 # feed run, hung or not, holds the lock into a send. The units' TimeoutStartSec is the outer bound only.
 HARD_GRACE_S = 30
+MAX_TIMEOUTS_IN_A_ROW = 3        # consecutive TimeoutErrors that end a run (THE TWO TIMEOUTS)
 
 SYMBOL_RE = re.compile(r"^[A-Z]{1,5}(?:\.[A-Z])?$")
 REQUEST_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,63}\.txt$")
@@ -197,6 +198,14 @@ def load_settings(path: Path = SETTINGS_PATH) -> FeedSettings:
         max_request_symbols=num("max_request_symbols", 0, 2000, True),
         max_request_file_bytes=num("max_request_file_bytes", 64, 1 << 20, True),
         max_run_minutes=num("max_run_minutes", 1, 240, True), keep_days=num("keep_days", 1, 400, True))
+    # THE TWO TIMEOUTS (2026-12-02: the 2026-11-30 evening run died with exit 20 on one symbol). ib_async
+    # bounds every blocking call by the client's RequestTimeout (quantt/broker/ibkr.py REQUEST_TIMEOUT_S) and
+    # raises TimeoutError there; a historical request's own `timeout` instead cancels it and returns no bars,
+    # which is a named gap. The request's own bound must be the shorter one, or the client's fires first.
+    from quantt.broker import ibkr as I
+    if not s.request_timeout_s < I.REQUEST_TIMEOUT_S:
+        raise FeedRefused(f"{path}: request_timeout_s {s.request_timeout_s:g} must be below the client's "
+                          f"REQUEST_TIMEOUT_S {I.REQUEST_TIMEOUT_S:g} (quantt/broker/ibkr.py)")
     return s
 
 
@@ -444,7 +453,14 @@ def session_dir(feed: Path, day: dt.date, gid: int) -> Path:
     d = feed / day.isoformat()
     if not os.path.lexists(d):
         os.mkdir(d, DIR_MODE)
-        os.chmod(d, DIR_MODE)
+        # THE SETGID BIT (2026-12-02: every run on the VM from 2026-11-27 to 2026-12-01 refused here, after
+        # reading every symbol). On Linux a directory made inside a setgid directory takes its group and its
+        # setgid bit from the parent, so mkdir alone gives 2750. A chmod by an owner who is NOT a member of
+        # that group (the trading user; the group is the shadow user's) silently CLEARS the setgid bit, so the
+        # chmod that followed always left 0750 and the check below refused. Chmod only when mkdir did not give
+        # the mode (a parent without setgid, where the owner's own group applies and the bit can be set).
+        if stat.S_IMODE(os.lstat(d).st_mode) != DIR_MODE:
+            os.chmod(d, DIR_MODE)
     st = os.lstat(d)
     if not stat.S_ISDIR(st.st_mode) or st.st_gid != gid or stat.S_IMODE(st.st_mode) != DIR_MODE:
         raise FeedRefused(f"{d} is not a {oct(DIR_MODE)} directory of the feed's group")
@@ -557,6 +573,7 @@ def _idle(deps, why: str) -> int:
 
 
 def _run(deps: FeedDeps, slot: str) -> int:
+    from quantt.broker import ibkr as I
     from quantt.broker.ibkr import GatewayBusy, NotConnected, WrongAccount
     from quantt.broker import ibkr_market as M
     from quantt.session.gate import ET
@@ -640,13 +657,28 @@ def _run(deps: FeedDeps, slot: str) -> int:
         pacer = M.Pacer(s.request_spacing_s, monotonic=deps.monotonic, wait=wait)
         with M.MarketReader(client, pacer=pacer, request_timeout_s=s.request_timeout_s, scrub=scrub, wait=wait,
                             utcnow=deps.utcnow) as mr:
+            timeouts = 0
             try:
                 for i, sym in enumerate(asked):
                     if deps.utcnow().astimezone(ET) >= stop_at:
                         manifest["stopped"] = f"deadline {stop_at:%H:%M:%S} ET ({stop_why})"
                         not_asked = asked[i:]
                         break
-                    r = mr.daily_bars(sym, s.bar_duration, before=lambda: deps.utcnow().astimezone(ET) < stop_at)
+                    try:
+                        r = mr.daily_bars(sym, s.bar_duration, before=lambda: deps.utcnow().astimezone(ET) < stop_at)
+                    except TimeoutError:
+                        # One request the Gateway did not answer inside the client's bound is that symbol's
+                        # gap, not the run's end (THE TWO TIMEOUTS, load_settings). Several in a row mean the
+                        # Gateway is not answering: the run stops and names what it did not reach.
+                        timeouts += 1
+                        gaps.append(M.Gap(sym, "bars", f"no answer within the client's {I.REQUEST_TIMEOUT_S:g}s "
+                                                       "bound (TimeoutError)"))
+                        if timeouts >= MAX_TIMEOUTS_IN_A_ROW:
+                            manifest["stopped"] = f"{timeouts} requests in a row timed out: the Gateway is not answering"
+                            not_asked = asked[i + 1:]
+                            break
+                        continue
+                    timeouts = 0
                     if isinstance(r, M.Gap):
                         gaps.append(r)
                         continue
