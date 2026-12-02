@@ -112,7 +112,8 @@ a **control that scores as well as the treatment**.
 ## What the work is for
 
 Find more, stronger and more independent sources of return, and get them to
-paper (`docs/MISSION.md`). Breadth is the main lever: a modest signal across
-many independent bets beats a good signal on a handful of correlated names. Say
+paper (`docs/MISSION.md`). Deeper, not wider (team lead, 2026-12-02,
+`docs/SYSTEM.md` §5): start from the economic mechanism, and take the families
+already held further before adding new ones. Say
 which of these a piece of work does: adds a sleeve, widens a universe, improves
 what is captured of a signal already held, or builds the path to paper.

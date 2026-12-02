@@ -9,7 +9,12 @@
 > every paper book (the core, C4 and the events book) sends its orders to IBKR paper through it, as MOC
 > orders, and Alpaca stays the market-data source (team lead, 2026-11-30 and 2026-12-01; `docs/SYSTEM.md`
 > §4.1 and §5). IBKR paper does not run the closing auction either, so the go-live gaps in §7 still
-> include it. The brief below is unchanged.
+> include it.
+> *2026-12-02:* after the CIO's review the team lead ruled (`docs/SYSTEM.md` §5): **deeper, not wider**,
+> which supersedes §4.2 ("Breadth is the main lever"): start from the economic mechanism and take the
+> families already held further before adding new ones; and **borrow is collected and reported**,
+> which amends §1.3 for borrow only: every backtest and book carries a labelled net-of-measured-borrow
+> line, and borrow never rejects an idea. The brief below is unchanged.
 
 ---
 

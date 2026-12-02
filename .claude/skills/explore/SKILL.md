@@ -30,7 +30,11 @@ Use `/harness`. `scripts/research/harness.py` is the one backtester.
 - Close-traded signals: `shift(2)` through `harness.evaluate`. Another fill is
   stated and asserted.
 - Assert no lookahead; run `harness.truncation_check` on a new builder.
-- Gross only. No cost, borrow or slippage assumption.
+- Gross only. No cost or slippage assumption. Borrow is the one exception:
+  a separate, labelled net-of-measured-borrow line, with the share of the short book
+  that has a measured fee, is always shown beside gross (team lead, 2026-12-02,
+  `docs/SYSTEM.md` §5); it never rejects an idea, and a missing fee is uncovered,
+  never zero.
 
 ## 3. What the result shows
 
