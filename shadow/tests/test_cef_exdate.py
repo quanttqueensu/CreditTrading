@@ -265,12 +265,23 @@ CAPPED_BOOKS = {"cef_exdate_after_cap": ("cef_exdate_after", "after_capped"),
 
 
 def test_the_four_capped_book_files_mirror_their_uncapped_book():
-    """Same panels, refresh, fill, notional and card as the book each is compared to, so the
-    private scoreboard's pair differs only in the cap; private, started on the ruling's day."""
-    books = {b.slug: b for b in book_mod.load_all(engine.REPO / "shadow" / "books")}   # also checks compare_to
+    """Same panels, fill, notional and card as the book each is compared to, so the private
+    scoreboard's pair differs only in the cap; private, started on the ruling's day.
+
+    NO REFRESH OF ITS OWN (2026-12-02). The nightly run loads books in file-name order
+    (`book.load_all`) and refreshes then decides each in turn, so a capped book that re-fetched
+    would decide on a Yahoo pull a minute newer than its original's, and the pair would then read
+    "different panels" on any session where the provider changed a bar between the two pulls.
+    With no refresh it decides on exactly the panels its original has just fetched, and the
+    nightly Yahoo load does not double. That holds only while each capped file sorts directly
+    after its original and the original refreshes: asserted here, so a rename that broke it fails."""
+    loaded = book_mod.load_all(engine.REPO / "shadow" / "books")   # also checks compare_to
+    books, order = {b.slug: b for b in loaded}, [b.slug for b in loaded]
     for slug, (orig, fn) in CAPPED_BOOKS.items():
         c, o = books[slug], books[orig]
         assert c.signal_fn() is getattr(sig, fn) and c.signal == f"shadow.signals.cef_exdate:{fn}"
-        assert (c.panels, c.refresh, c.fill, c.notional_usd, c.card) == (o.panels, o.refresh, o.fill, o.notional_usd, o.card)
+        assert (c.panels, c.fill, c.notional_usd, c.card) == (o.panels, o.fill, o.notional_usd, o.card)
+        assert c.refresh == () and len(o.refresh) == 2
+        assert order.index(slug) == order.index(orig) + 1, (slug, orig)
         assert (c.started, c.enabled, c.public, c.decides, c.compare_to) == (D(2026, 12, 2), True, False, "any", orig)
         assert o.signal_fn() is getattr(sig, fn.replace("_capped", ""))     # the live books still read the uncapped rule
