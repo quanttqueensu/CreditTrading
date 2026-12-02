@@ -315,6 +315,11 @@ def source_changes(files) -> tuple:
     return tuple(out)
 
 
+# quantt/session/switch.py SOURCE_TWIN, copied (orient reads the VM's record as text) and pinned
+# against it by ops/tests/test_orient_ibkr_restart.py.
+SOURCE_TWIN = "ibkr_twin_ledger"
+
+
 def official_pnl(reading: dict | None, source_changes: tuple = ()) -> dict:
     """The official daily P&L series (Alpaca EOD history) and what it implies.
 
@@ -350,11 +355,28 @@ def official_pnl(reading: dict | None, source_changes: tuple = ()) -> dict:
 
     `source_changes` (a book switched to IBKR, `source_changes()`, from the VM's own record):
     at each date the file's rows change source (the twin ledger's value, or Alpaca's again after a
-    revert), so the equity LEVEL changes there while change_usd stays the one-day P&L. That day's
-    return (its change over the other source's equity) is left out of the vol, and its level
-    change is reported under `source_changes`, not as a disagreement. The cumulative and the
-    high-water mark chain change_usd ACROSS the change, and the renderer says so. (), the
+    revert), so the equity LEVEL changes there while change_usd stays the one-day P&L. (), the
     default: every figure exactly as before.
+
+    THE RECORD RESTARTS AT IBKR (team lead, 2026-12-02: "we should restart pnl from ibkr perspective
+    alone", then "2 Dec, from zero"). Until that day a change of source was chained: the cumulative
+    and the high-water mark ran from the Alpaca account's funding across the switch. Now, at the
+    NEWEST change to the twin ledger (R), the record starts again from zero:
+      * its base is the ledger's value at the close of the session before R: R's own row's equity
+        less its change_usd (the collector writes that change as the ledger's value at R less its
+        value at the session before, quantt/collect/collect.py `_twin_change`), dated on the file's
+        row before R. It is the same base the public site has used since 2026-11-30
+        (dashboard/export.py `newest_source`), so the two agree. R's own day is P&L at IBKR and is
+        counted; nothing before it is.
+      * every figure (cumulative, high-water mark, drawdown, vol, the sessions shown) runs from that
+        base over the rows from R on;
+      * the rows before R are the EARLIER record, summarised under `restart.earlier` with the same
+        chained arithmetic as before, and never added to the record at IBKR.
+    Without R's row, its change_usd, or a row before it, the base is not known and the record is
+    UNMEASURED, naming what is missing: never started from a nearer row and never read as the
+    earlier record. A change after R (a revert to Alpaca) is chained as above, and said.
+    `series` carries the record's (date, equity) rows from the base, for the portfolio line
+    (`pnl_portfolio`).
     """
     from ops import prod_state
     if not isinstance(reading, dict):
@@ -388,11 +410,73 @@ def official_pnl(reading: dict | None, source_changes: tuple = ()) -> dict:
     first = next((i for i, r in enumerate(parsed) if r[1] > 0), None)
     if first is None:
         raise Unmeasured(f"{name}: no funded row (equity is 0 on every one of {len(parsed)})")
-    f_date, f_eq, _ = parsed[first]
+    last_d, last_eq, _ = parsed[-1]
+    last = {"date": last_d.isoformat(), "equity": last_eq,
+            "trading_days_ago": prod_state.trading_days_since(last_d.isoformat())}
 
+    restart = next((d for d, src in reversed(tuple(source_changes)) if src == SOURCE_TWIN), None)
+    if restart is None:
+        f_date, f_eq, _ = parsed[first]
+        c = _chain(parsed[first:], name, dict(source_changes))
+        extra = {} if not source_changes else {"source_changes": c["moved"]}
+        return {**extra, "source": name,
+                "first_funded": {"date": f_date.isoformat(), "equity": f_eq},
+                "last": last, "n_sessions": c["n_sessions"], "cumulative_usd": c["cumulative_usd"],
+                "hwm": c["hwm"], "drawdown_usd": c["drawdown_usd"], "drawdown_frac": c["drawdown_frac"],
+                "vol": c["vol"], "disagreements": c["disagreements"],
+                "sessions": c["sessions"][-PNL_SHOWN_SESSIONS:]}
+
+    at = [r for r in parsed if r[0] >= restart]
+    prior = [r for r in parsed if r[0] < restart]
+    if not at:
+        raise Unmeasured(f"{name}: the record restarts at IBKR on {restart} (team lead 2026-12-02) and "
+                         f"has no row for it yet (the twin books the session after the close, about "
+                         f"17:45 New York, and the collector writes the row after it); the "
+                         f"{len(prior)} row(s) before it are the earlier record, not this one's")
+    d0, eq0, ch0_s = at[0]
+    if d0 != restart:
+        raise Unmeasured(f"{name}: the record at IBKR began {restart} and the file has no row for that "
+                         f"session, so the record's base is not known")
+    if ch0_s in ("", None):
+        raise Unmeasured(f"{name}: the first IBKR row ({restart}) has no change_usd, so the record's "
+                         f"base is not known")
+    ch0 = _finite(ch0_s, f"{name} {restart} change_usd")
+    if not prior:
+        raise Unmeasured(f"{name}: no row before {restart}, so the session the record's base is dated "
+                         f"on is not known")
+    base_d, base_eq = prior[-1][0], eq0 - ch0
+    if base_eq <= 0:
+        raise Unmeasured(f"{name}: the record's base ({restart}'s equity {eq0} less its change {ch0}) "
+                         f"is {base_eq}, not a positive equity")
+    later = {d: src for d, src in source_changes if d > restart}
+    c = _chain([(base_d, base_eq, "")] + at, name, later)
+    funded_before = [r for r in parsed[first:] if r[0] < restart]
+    earlier = None
+    if funded_before:
+        e = _chain(funded_before, name, {d: src for d, src in source_changes if d < restart})
+        earlier = {"first": funded_before[0][0].isoformat(), "first_equity": funded_before[0][1],
+                   "last": funded_before[-1][0].isoformat(), "last_equity": funded_before[-1][1],
+                   "n_sessions": e["n_sessions"], "cumulative_usd": e["cumulative_usd"]}
+    extra = {} if not later else {"source_changes": c["moved"]}
+    return {**extra, "source": name,
+            "restart": {"date": restart.isoformat(), "base": {"date": base_d.isoformat(), "equity": base_eq},
+                        "earlier": earlier},
+            "first_funded": {"date": base_d.isoformat(), "equity": base_eq},
+            "last": last, "n_sessions": c["n_sessions"], "cumulative_usd": c["cumulative_usd"],
+            "hwm": c["hwm"], "drawdown_usd": c["drawdown_usd"], "drawdown_frac": c["drawdown_frac"],
+            "vol": c["vol"], "disagreements": c["disagreements"],
+            "sessions": c["sessions"][-PNL_SHOWN_SESSIONS:],
+            "series": [[base_d.isoformat(), base_eq]] + [[d.isoformat(), eq] for d, eq, _ in at]}
+
+
+def _chain(rows: list, name: str, changed: dict) -> dict:
+    """The figures of one run of (date, equity, change_usd text) rows from rows[0]'s close: the
+    arithmetic `official_pnl`'s docstring describes. `changed` {date: source}: a row on such a date
+    is a change of source, so its return is left out of the vol and its level change is reported
+    under `moved`, not as a disagreement."""
+    f_date, f_eq, _ = rows[0]
     sessions, disagree, moved = [], [], []
-    changed = dict(source_changes)
-    for (_pd, peq, _pc), (d, eq, ch_s) in zip(parsed[first:], parsed[first + 1:]):
+    for (_pd, peq, _pc), (d, eq, ch_s) in zip(rows, rows[1:]):
         if eq <= 0:
             raise Unmeasured(f"{name}: equity {eq} on {d}, after funding on {f_date}")
         ch = _finite(ch_s, f"{name} {d} change_usd")
@@ -406,28 +490,64 @@ def official_pnl(reading: dict | None, source_changes: tuple = ()) -> dict:
                          "return": None if d in changed else ch / peq})
 
     cum, peak, peak_date, peak_eq = 0.0, 0.0, f_date.isoformat(), f_eq
-    for s in sessions:
-        cum += s["change_usd"]
+    for x in sessions:
+        cum += x["change_usd"]
         if cum > peak:
-            peak, peak_date, peak_eq = cum, s["date"], s["equity"]
-    rets = [s["return"] for s in sessions if s["return"] is not None]
+            peak, peak_date, peak_eq = cum, x["date"], x["equity"]
+    rets = [x["return"] for x in sessions if x["return"] is not None]
     if len(rets) >= 2:
         import statistics
         vol = {"annual": statistics.stdev(rets) * TRADING_DAYS_PER_YEAR ** 0.5, "n": len(rets)}
     else:
         vol = {"annual": None, "n": len(rets),
                "why": f"{len(rets)} daily return(s): a sample sd needs at least 2"}
-    last_d, last_eq, _ = parsed[-1]
-    extra = {} if not source_changes else {"source_changes": moved}
-    return {**extra, "source": name,
-            "first_funded": {"date": f_date.isoformat(), "equity": f_eq},
-            "last": {"date": last_d.isoformat(), "equity": last_eq,
-                     "trading_days_ago": prod_state.trading_days_since(last_d.isoformat())},
-            "n_sessions": len(sessions), "cumulative_usd": cum,
+    return {"n_sessions": len(sessions), "cumulative_usd": cum,
             "hwm": {"date": peak_date, "equity": peak_eq, "cumulative_usd": peak},
             "drawdown_usd": cum - peak, "drawdown_frac": (cum - peak) / peak_eq,
-            "vol": vol, "disagreements": disagree,
-            "sessions": sessions[-PNL_SHOWN_SESSIONS:]}
+            "vol": vol, "disagreements": disagree, "moved": moved, "sessions": sessions}
+
+
+def pnl_portfolio(officials: dict) -> dict:
+    """The books' records at IBKR summed: one portfolio line (team lead, 2026-12-02, "Yes, in our own
+    tools": the three books share one IBKR account, so their records restart there together and are
+    shown summed beside each book; the public site stays per book).
+
+    `officials` {book: `official_pnl`'s result}. Every book must have a record that restarted at
+    IBKR on the SAME date (its `restart`); a book whose record is UNMEASURED, still on Alpaca, or
+    restarted on another date makes the line UNMEASURED, naming it: a partial sum is never printed
+    as the portfolio. The sum runs over the dates every book's record holds, from the shared base
+    (the session before the restart); a book whose newest row is older than another's is named.
+    The return is against the summed base, the books' ledger values at the base close (the equity
+    the record starts from), not against a capital figure written anywhere."""
+    if not officials:
+        return {"UNMEASURED": "no book's record was read"}
+    bad = [f"{b} ({o['UNMEASURED']})" if "UNMEASURED" in o else f"{b} (its record has not restarted at IBKR)"
+           for b, o in officials.items() if "UNMEASURED" in o or "restart" not in o]
+    if bad:
+        return {"UNMEASURED": "every book's record at IBKR is needed for the sum; not measured: "
+                              + "; ".join(bad)}
+    starts = {b: o["restart"]["date"] for b, o in officials.items()}
+    if len(set(starts.values())) != 1:
+        return {"UNMEASURED": "the books' records restarted on different dates ("
+                              + ", ".join(f"{b} {d}" for b, d in starts.items()) + "); they are not summed"}
+    by = {b: dict((d, eq) for d, eq in o["series"]) for b, o in officials.items()}
+    common = sorted(set.intersection(*[set(m) for m in by.values()]))
+    base = {o["restart"]["base"]["date"] for o in officials.values()}
+    if len(base) != 1 or not common or common[0] != next(iter(base)):
+        return {"UNMEASURED": "the books' records do not share their base close ("
+                              + ", ".join(f"{b} {o['restart']['base']['date']}" for b, o in officials.items())
+                              + ")"}
+    eq = [sum(m[d] for m in by.values()) for d in common]
+    peak_i = max(range(len(eq)), key=lambda i: (eq[i], -i))
+    newest = max(o["series"][-1][0] for o in officials.values())
+    return {"books": sorted(officials), "restart": next(iter(starts.values())),
+            "base": {"date": common[0], "equity": eq[0]},
+            "last": {"date": common[-1], "equity": eq[-1]}, "n_sessions": len(common) - 1,
+            "cumulative_usd": eq[-1] - eq[0], "return": eq[-1] / eq[0] - 1.0,
+            "day_change_usd": None if len(eq) < 2 else eq[-1] - eq[-2],
+            "hwm": {"date": common[peak_i], "equity": eq[peak_i]},
+            "drawdown_usd": eq[-1] - eq[peak_i], "drawdown_frac": eq[-1] / eq[peak_i] - 1.0,
+            "behind": sorted(b for b, o in officials.items() if o["series"][-1][0] != newest)}
 
 
 def _by_date(reading: dict | None, col: str, file_key: str,
@@ -623,18 +743,57 @@ def pnl(prod_sec: dict) -> dict:
     files = ((prod_sec.get("machines") or {}).get(v["prod"]) or {}).get("pnl")
     if not isinstance(files, dict):
         raise Unmeasured(f"PROD's reading of the {v['prod']} carries no P&L files")
+    sc = ()
     try:
         sc = source_changes(files)
         official = (official_pnl(files.get("eod_equity")) if not sc
                     else official_pnl(files.get("eod_equity"), source_changes=sc))
     except Unmeasured as exc:
         official = {"UNMEASURED": str(exc)}
-    return {"reproducer": "python3 -m ops.orient --json   (sections.PNL; rows: "
-                          "ops.prod_state pnl_tails on the prod machine)",
-            "prod": v["prod"], "where": files.get("where"), "official": official,
-            "vol_target": _vol_target(), "table": pnl_table(official, files),
-            "close_model": close_model(files),
-            "books": _pnl_other_books(prod_sec, v["prod"])}
+    books = _pnl_other_books(prod_sec, v["prod"])
+    out = {"reproducer": "python3 -m ops.orient --json   (sections.PNL; rows: "
+                         "ops.prod_state pnl_tails on the prod machine)",
+           "prod": v["prod"], "where": files.get("where"), "official": official,
+           "vol_target": _vol_target(), "table": pnl_table(official, files),
+           "close_model": close_model(files), "books": books}
+    # Only once a book's record is at IBKR: before any switch the section is exactly as it was
+    # (ops/tests/test_events_surfaces.py pins it against f1003a8).
+    at = _at_ibkr_from(sc)
+    if at is not None or any("at_ibkr_from" in b for b in books.values()):
+        out["portfolio"] = _portfolio(official, books)
+        if at is not None:
+            out["at_ibkr_from"] = at
+    return out
+
+
+def _at_key(sc: tuple) -> dict:
+    """{"at_ibkr_from": date} for a book whose record is at IBKR, else {} (the reading as before)."""
+    at = _at_ibkr_from(sc)
+    return {} if at is None else {"at_ibkr_from": at}
+
+
+def _at_ibkr_from(sc: tuple):
+    """The date the record restarts at IBKR (the newest change to the twin ledger), or None: the
+    header says the record is IBKR's even while its first row is not there yet."""
+    d = next((d for d, src in reversed(tuple(sc)) if src == SOURCE_TWIN), None)
+    return None if d is None else d.isoformat()
+
+
+# The books that share the one IBKR account (quantt/session/switch.py BOOKS, pinned by
+# ops/tests/test_orient_ibkr_restart.py). "cef" is the core, PNL's own record.
+PORTFOLIO_BOOKS = ("cef", "c4", "events")
+
+
+def _portfolio(core_official: dict, books: dict) -> dict:
+    """`pnl_portfolio` over PORTFOLIO_BOOKS, each named UNMEASURED when PROD read no record for it."""
+    got = {"cef": core_official, **{n: b.get("official") for n, b in books.items()}}
+    officials = {b: (got[b] if isinstance(got.get(b), dict) else
+                     {"UNMEASURED": f"PROD read no record for book {b}"}) for b in PORTFOLIO_BOOKS}
+    if not any("restart" in o for o in officials.values()):
+        return {"UNMEASURED": "no book's record has restarted at IBKR yet: each restarts at its first "
+                              "IBKR row, which the collector writes after the twin books the session "
+                              "(about 17:45 New York)"}
+    return pnl_portfolio(officials)
 
 
 def _pnl_other_books(prod_sec: dict, prod_machine: str) -> dict:
@@ -671,6 +830,7 @@ def _pnl_other_books(prod_sec: dict, prod_machine: str) -> dict:
                          "official": {"UNMEASURED": f"book {name}: {why}"},
                          "table": {"rows": [], "sums": {}, "notes": [], "file_gaps": []}, **extra}
             continue
+        sc = ()
         try:
             sc = source_changes(files)
             official = (official_pnl(files.get("eod_equity")) if not sc
@@ -679,13 +839,14 @@ def _pnl_other_books(prod_sec: dict, prod_machine: str) -> dict:
             official = {"UNMEASURED": str(exc)}
         if events:
             out[name] = {"book": name, "prod": "vm", "where": files.get("where"), "official": official,
+                         **_at_key(sc),
                          "table": pnl_table(official, files, EVENTS_PNL_COLUMNS,
                                             prod_state.EVENTS_PNL_SPEC, verdicts_from_scores=False),
                          **extra}
             continue
         out[name] = {"book": name, "prod": "vm", "where": files.get("where"),
                      "official": official, "table": pnl_table(official, files),
-                     "close_model": close_model(files)}
+                     "close_model": close_model(files), **_at_key(sc)}
     return out
 
 
@@ -1006,7 +1167,14 @@ def _render_pnl(sec: dict) -> None:
     labelled columns, with a legend saying which file and column each is."""
     o = sec["official"]
     cols = sec["columns"] if "columns" in sec else PNL_COLUMNS
-    if sec.get("book") and "columns" in sec:
+    rs = o.get("restart")
+    at_ibkr = rs["date"] if rs is not None else sec.get("at_ibkr_from")
+    if at_ibkr is not None:       # THE RECORD RESTARTS AT IBKR (official_pnl, team lead 2026-12-02)
+        _p(f"book {sec['book']}: official P&L" if sec.get("book") else "official P&L of record",
+           f"the IBKR twin ledger's value at the official close, restarted from zero at IBKR on "
+           f"{at_ibkr} (team lead 2026-12-02); never summed with another book except in the "
+           f"portfolio line  [{sec['prod']}]")
+    elif sec.get("book") and "columns" in sec:
         _p(f"book {sec['book']}: official P&L", f"its own Alpaca account, same source as above, "
            f"its own columns below; never summed with another book  [{sec['prod']}]")
     elif sec.get("book"):
@@ -1022,14 +1190,22 @@ def _render_pnl(sec: dict) -> None:
         age = last.get("trading_days_ago")
         _p("", f"{o['source']}: last close {last['date']}"
            + (f" ({age} trading day(s) ago)" if age is not None else ""))
-        _p("", "[U] Alpaca's docs say neither when a day's point is published nor whether "
-               "a published one is revised (docs/REFERENCES.md 12an): this is the file as read now")
+        if rs is None:
+            _p("", "[U] Alpaca's docs say neither when a day's point is published nor whether "
+                   "a published one is revised (docs/REFERENCES.md 12an): this is the file as read now")
         across = ("" if "source_changes" not in o else
                   " (across the change of source on " + ", ".join(m["date"] for m in o["source_changes"])
                   + ": change_usd chained over both records)")
-        _p("cumulative (official)", f"{_usd(o['cumulative_usd'], True)} over {o['n_sessions']} "
-           f"session(s): the {f0['date']} close ({_usd(f0['equity'])}, first funded row) to the "
-           f"{last['date']} close ({_usd(last['equity'])})" + across)
+        if rs is None:
+            _p("cumulative (official)", f"{_usd(o['cumulative_usd'], True)} over {o['n_sessions']} "
+               f"session(s): the {f0['date']} close ({_usd(f0['equity'])}, first funded row) to the "
+               f"{last['date']} close ({_usd(last['equity'])})" + across)
+        else:
+            _p("cumulative at IBKR", f"{_usd(o['cumulative_usd'], True)} "
+               f"({o['cumulative_usd'] / f0['equity']:+.2%}) over {o['n_sessions']} session(s): from the "
+               f"{f0['date']} close ({_usd(f0['equity'])}, the base: the ledger's value there, the "
+               f"{rs['date']} row's equity less its change) to the {last['date']} close "
+               f"({_usd(last['equity'])})" + across)
         _p("high-water mark (official)", f"{_usd(h['equity'])} at the {h['date']} close; "
            + ("the last close is at it" if abs(o["drawdown_usd"]) < PNL_TOL_USD else
               f"drawdown from it {_usd(o['drawdown_usd'], True)} ({o['drawdown_frac']:+.2%})") + across)
@@ -1037,8 +1213,14 @@ def _render_pnl(sec: dict) -> None:
            f"{vol['annual']:.2%}/yr, n={vol['n']} daily returns (sample sd of change_usd / "
            f"previous EOD equity, x sqrt({TRADING_DAYS_PER_YEAR}))" if vol["annual"] is not None
            else f"UNMEASURED — {vol['why']}")
+        er = (rs or {}).get("earlier")
+        if er is not None:
+            _p("earlier record", f"{_usd(er['cumulative_usd'], True)} over {er['n_sessions']} session(s), "
+               f"the {er['first']} close ({_usd(er['first_equity'])}) to the {er['last']} close "
+               f"({_usd(er['last_equity'])}): the record before IBKR, kept as it was and never added "
+               f"to the record at IBKR")
         for sc in o.get("source_changes") or ():
-            what = ("the IBKR twin ledger's value at the official close" if sc["source"] == "ibkr_twin_ledger"
+            what = ("the IBKR twin ledger's value at the official close" if sc["source"] == SOURCE_TWIN
                     else "Alpaca's end-of-day history" if sc["source"] == "alpaca_eod_history" else sc["source"])
             _p("  source", f"from {sc['date']} the record is {what} (the VM's eod_equity_sources.json). "
                            f"The equity level moved {sc['equity_diff_usd']:+.2f} there and change_usd "
@@ -1099,6 +1281,26 @@ def _render_pnl(sec: dict) -> None:
         _p("columns" if i == 0 else "", line)
     for b in (sec.get("books") or {}).values():
         _render_pnl(b)
+    pf = sec.get("portfolio")
+    if pf is None:
+        return
+    if "UNMEASURED" in pf:
+        _p("portfolio at IBKR", f"UNMEASURED — {pf['UNMEASURED']}")
+        return
+    _p("portfolio at IBKR", f"{', '.join(pf['books'])} summed: they share one IBKR account, and each "
+       f"record restarted there on {pf['restart']} (team lead 2026-12-02)")
+    _p("  cumulative", f"{_usd(pf['cumulative_usd'], True)} ({pf['return']:+.2%}) over {pf['n_sessions']} "
+       f"session(s): the {pf['base']['date']} close ({_usd(pf['base']['equity'])}, the books' bases "
+       f"summed) to the {pf['last']['date']} close ({_usd(pf['last']['equity'])})")
+    if pf["day_change_usd"] is not None:
+        _p("  last session", f"{_usd(pf['day_change_usd'], True)} on {pf['last']['date']}")
+    h = pf["hwm"]
+    _p("  high-water mark", f"{_usd(h['equity'])} at the {h['date']} close; "
+       + ("the last close is at it" if abs(pf["drawdown_usd"]) < PNL_TOL_USD else
+          f"drawdown from it {_usd(pf['drawdown_usd'], True)} ({pf['drawdown_frac']:+.2%})"))
+    if pf["behind"]:
+        _p("  behind", f"{', '.join(pf['behind'])}: newest row older than another book's; the sum runs "
+                       f"to the last date every book has")
 
 
 def _p(label: str, value: str = "") -> None:

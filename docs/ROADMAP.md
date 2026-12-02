@@ -217,6 +217,8 @@ a live sleeve trades waits for the planned release after it.
 | 9.6 | Borrow reported for every book's shorts: a labelled net-of-measured-borrow line in each book's daily report (core, C4, events) from the stored file | A; live part in the planned release | open |
 | 9.7 | Hedge shadow books: `core_rates_hedge` (v1 of Ryan's rule; Ryan confirms or replaces thresholds and sizing) and `specdiv_wait_beta` (each name's own IWM beta, shrunk toward 1; James reviews) | A builds; Ryan and James own the rules | started 2026-12-02 on `shadow` |
 | 9.8 | Deeper, not wider: the next hunt takes the families held further (unit trusts: more sponsors, the rollover purchase side, sizing by ownership share) before any new family | A | open |
+| 9.9 | The P&L record restarts at IBKR from zero on 2026-12-02 (team lead): orient and the daily page count each book from its ledger's value at the 2026-12-01 close, and print the three books summed | A | done 2026-12-02 (laptop tools) |
+| 9.10 | The VM's own reports start the record at IBKR from the same base: `scripts/ops/risk_daily.py` `pnl_block` and `quantt/session/drawdown.py` start at the first IBKR row, so the risk report's to-date figure leaves out the first IBKR session's P&L and the drawdown record's high-water mark leaves out the base close | A; TL's go on the release | open: planned release after the freeze |
 
 ## Later
 
