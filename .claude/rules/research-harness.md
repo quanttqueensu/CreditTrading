@@ -10,7 +10,8 @@ These are the rules every piece of research inherits. **Rewritten 2026-11-09**
 to the team lead's ruling of that date (`docs/SYSTEM.md` §5; `CLAUDE.md`, "Hard
 rules — research", is the authority). Research is judged on gross signal and
 paper trading is the filter. Retired for research: the cost grid and borrow
-haircuts (formerly H3, H4), turnover-matched net comparisons (H2), "no sweeping
+haircuts (formerly H3, H4; borrow came back on 2026-12-02 as a reported line, never
+a gate: item 1 below), turnover-matched net comparisons (H2), "no sweeping
 and picking" (H8), the untouched-names and time-holdout ceremony (H9, H13), the
 trial counters and their bars (H10), pre-registration (H11), and the
 factor-exposure kill. `docs/BRIEF.md` §5 still carries the older H1–H15 text;
@@ -75,7 +76,13 @@ value, never a default for missing data. Raise, naming what was missing.
 ## What every result shows
 
 1. **Gross headline**: annualised return, volatility, Sharpe, maximum drawdown,
-   hit rate, turnover a year. No cost, borrow or slippage adjustment.
+   hit rate, turnover a year. No cost or slippage adjustment. **Beside it, a
+   labelled net-of-measured-borrow line** with its coverage (the share of the
+   short book that has a measured fee): `harness.report(..., fee_pct=)` and
+   `format_report` print it (team lead, 2026-12-02, `docs/SYSTEM.md` §5). It never
+   rejects an idea, and a missing fee is uncovered, never zero. Fees: IBKR's
+   FEE_RATE history (`data/cef/cef_borrow_history.parquet`, 43 CEFs from 2021-09)
+   and, from 2026-12-02, IBKR's public file stored nightly by the shadow runner.
 2. **One time split**: the same row for an early and a late period.
 3. **At least two market regimes**, the label built only from past data.
 4. **Exposures**: betas to equity, rates and credit, and the correlation with
