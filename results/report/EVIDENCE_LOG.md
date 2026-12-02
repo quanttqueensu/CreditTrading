@@ -6543,6 +6543,6 @@ that adds it does not exist when it is written.
   - the 2026-12-02 core and C4 plans carry the IBKR block, sized from the twin's ledger booked through 2026-12-01: core 100,000 - 243.45 = 99,756.55 USD, C4 100,000 - 723.81 = 99,276.19 USD [V]
   - the 2026-12-01 twin verify ran on its timer: read 17:45:03 ET, ok, ledger booked [V]
   - the events decide sizes from its own as-of closes (quantt/sleeves/run.py ledger_equity), so the four null event slugs in that record do not block the 2026-12-02 events plan; they would leave the events book's first IBKR change empty at the collector (quantt/collect/collect.py _twin_change), which the repair before 12:00 prevents [S]
-- source: `ops/health_board.py`, `ops/tests/test_health_board.py` (branch health-board-20261201); the VM's units, `<state>/{cef,c4}/2026-12-02/plan.json`, `<state>/twin/2026-12-01/verify.json`, `/var/log/quantt/cef/reports-secret.err.log` (read-only)
+- source: `ops/health_board.py` @ `a9b0626`; `ops/tests/test_health_board.py` @ `a9b0626`; read-only on the VM: its units, `<state>/{cef,c4}/2026-12-02/plan.json`, `<state>/twin/2026-12-01/verify.json`, the reports-secret unit's error log
 - supports: §5
 - status: current
