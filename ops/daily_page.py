@@ -102,6 +102,7 @@ TWIN_STATUS = "/home/quantt/quantt_state/twin/status.json"
 EOD_COLUMNS = ("date", "equity", "change_usd", "read_at_utc")
 TIMEOUT_S = 20
 SOURCES_FILE = "eod_equity_sources.json"    # quantt/session/switch.py SOURCES_FILE (pinned by a test)
+SOURCE_TWIN = "ibkr_twin_ledger"            # quantt/session/switch.py SOURCE_TWIN (pinned by a test)
 BEGIN, END, MISSING, DONE = "@@BEGIN ", "@@END ", "@@MISSING ", "@@DONE"
 
 # One fixed, read-only script. `sudo cat` only: the state directories are another user's
@@ -205,8 +206,31 @@ def newest_source(text: str, rows: list, where: str) -> tuple:
     kept = [r for r in rows if r[0] >= first and (last is None or r[0] <= last)]
     if not kept:
         raise ValueError(f"{where}: no official row in the newest source's segment (from {first})")
-    return kept, {"source": seg.get("source"), "label": label, "first": first,
-                  "rows_before_it": len(rows) - len(kept)}
+    rec = {"source": seg.get("source"), "label": label, "first": first, "rows_before_it": len(rows) - len(kept)}
+    if seg.get("source") != SOURCE_TWIN:
+        return kept, rec
+    # THE RECORD AT IBKR STARTS FROM ITS BASE (team lead, 2026-12-02: "restart pnl from ibkr
+    # perspective alone", "2 Dec, from zero"). Kept as it was, the segment's first row was the start,
+    # so the first IBKR session's own P&L fell out of every to-date figure, and the combined line
+    # needed a second IBKR session before it printed anything. Its base is the ledger's value at the
+    # close before: the first row's equity less its change (the collector's `_twin_change`), dated on
+    # the closed segment's `last` (previous_trading_day(from)). The public site has used the same
+    # base since 2026-11-30 (dashboard/export.py `newest_source`). Without the first session's row,
+    # its change, or a closed segment before it, the base is not known: raised, never started from a
+    # nearer row.
+    d0, eq0, ch0 = kept[0]
+    if d0 != first:
+        raise ValueError(f"{where}: the record at IBKR began {first} and eod_equity.csv has no row for that "
+                         f"session, so the record's base is not known")
+    if ch0 is None:
+        raise ValueError(f"{where}: the first IBKR row ({first}) has no change_usd, so the record's base is "
+                         f"not known")
+    prev = segs[-2].get("last") if len(segs) >= 2 and isinstance(segs[-2], dict) else None
+    if not (isinstance(prev, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", prev) and prev < first):
+        raise ValueError(f"{where}: no closed segment ends before {first}, so the session the record's base "
+                         f"is dated on is not known")
+    rec["base"] = prev
+    return [(prev, eq0 - ch0, None)] + kept, rec
 
 
 def drawdown(equity: list) -> tuple:
@@ -371,8 +395,9 @@ def _usd(x) -> str:
 
 def render(page: dict) -> str:
     out = ["# Desk page: every paper account", "",
-           "Official figures are Alpaca's end-of-day history (the P&L of record), gross. Read only; nothing here "
-           "touches an order. Shadow books are SIMULATED.", ""]
+           "Official figures are each account's P&L of record, gross: Alpaca's end-of-day history, or, for a book "
+           "that trades at IBKR, the twin ledger's value at the official close, counted from zero at its switch "
+           "(each book's section says which). Read only; nothing here touches an order. Shadow books are SIMULATED.", ""]
     c = page["combined"]
     out.append("## Combined")
     if "unmeasured" in c:
@@ -406,7 +431,9 @@ def render(page: dict) -> str:
             out.append(f"- Drawdown {o['drawdown']:.2%} from the high-water mark ${o['hwm']:,.2f} ({o['hwm_date']})")
             if o.get("source"):
                 src = o["source"]
-                out.append(f"- Source since {src['first']}: {src['label']}; the {src['rows_before_it']} earlier "
+                base = (f", counted from zero on a base of the ledger's value at the {src['base']} close "
+                        f"(team lead, 2026-12-02)" if src.get("base") else "")
+                out.append(f"- Source since {src['first']}: {src['label']}{base}; the {src['rows_before_it']} earlier "
                            f"row(s) are another source's and are not joined (eod_equity_sources.json)")
         v = b.get("verify")
         if v:

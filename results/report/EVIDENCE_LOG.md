@@ -6589,3 +6589,18 @@ that adds it does not exist when it is written.
 - source: `shadow` @ `234e601`; `scripts/research/harness.py` on this PR; `docs/ROADMAP.md` phase 9
 - supports: §5
 - status: current
+
+### E-2026-12-02-04 · Ruling: the P&L record restarts at IBKR from zero on 2026-12-02, with the three books summed in orient and the daily page; Alpaca's history is the earlier record, never added
+- kind: ruling
+- era: ALPACA
+- date: 2026-12-02
+- figures:
+  - the team lead, 2026-12-02 afternoon: "we should restart pnl from ibkr perspective alone"; then, by question prompt, "2 Dec, from zero" (not "2 Dec, and reset equity", not "27 Nov, twin's first session") and "Yes, in our own tools" for a portfolio total (not on the public site) [S]
+  - the record before the ruling, Alpaca's end-of-day history to the 2026-12-01 close, now the earlier record: core −$599.51 over 45 sessions, C4 −$489.24 over 44, events +$319.48 over 6 (orient re-read 2026-12-02 14:40 New York) [V]
+  - the twin ledger's P&L booked through 2026-12-01, which stays in each book's sizing and out of the record: core −243.45, C4 −724.92, events +745.04 USD (the health board's next-session lines, 2026-12-02 14:33 New York) [V]
+  - orient, live after the change, 14:55 New York: the core's and C4's IBKR segments are open with no row yet, so both read UNMEASURED naming the restart, and the portfolio line reads UNMEASURED until the first IBKR rows land after the twin's verify [V]
+  - the daily page started each IBKR record at its first row, so the first IBKR session's P&L was left out of the to-date figure and the combined line needed two IBKR sessions; it now starts from the same base as the site (`ops/tests/test_orient_ibkr_restart.py`, 16 of 18 tests fail on the old code) [V]
+  - not changed, waiting for the planned release after the freeze: the VM's risk report and drawdown record start at the first IBKR row (ROADMAP 9.10) (`quantt/collect/tests/test_collect_switch.py`) [V]
+- source: `ops/orient.py` @ `fbd8ecb` (the chained rule replaced); `dashboard/export.py` @ `fbd8ecb` (`newest_source`, the base rule followed); `docs/SYSTEM.md` §5 "the P&L record restarts at IBKR" on this PR
+- supports: §5
+- status: current

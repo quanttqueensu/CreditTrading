@@ -318,11 +318,12 @@ def test_the_site_shows_a_stand_down_session_as_unmeasured_not_empty_holdings(tm
     assert r == {"UNMEASURED": "events/2026-10-01 at IBKR: twin/2026-10-01/verify.json is not there"}
 
 
-def test_orient_labels_the_switch_from_the_vms_record_and_keeps_that_days_return_out_of_the_vol(
-        switched_state, capsys):
+def test_orient_restarts_the_record_at_the_switch_read_from_the_vms_record(switched_state, capsys):
     """The switch date comes from the VM's eod_equity_sources.json through prod_state (pnl_tails
-    and pnl_readings), never from this checkout; the cumulative and the high-water mark say they
-    chain across it (independent re-review, 2026-11-26, MINORs 1 and 2)."""
+    and pnl_readings), never from this checkout. Until 2026-12-02 the cumulative and the high-water
+    mark chained across it (independent re-review, 2026-11-26, MINORs 1 and 2); from then the record
+    restarts at IBKR from zero, on the ledger's value at the close before the switch (team lead,
+    2026-12-02, "2 Dec, from zero"), and the Alpaca rows are the earlier record, never added."""
     from ops import orient as ori
     from ops import prod_state as ps
     raw = ps.pnl_tails(str(switched_state), ps.PNL_FILES)
@@ -332,14 +333,20 @@ def test_orient_labels_the_switch_from_the_vms_record_and_keeps_that_days_return
     assert ori.source_changes(files) == ((S, "ibkr_twin_ledger"),)
     plain = ori.official_pnl(files["eod_equity"])
     o = ori.official_pnl(files["eod_equity"], source_changes=ori.source_changes(files))
-    assert "source_changes" not in plain and o["source_changes"][0]["date"] == "2026-10-01"
-    assert o["disagreements"] == [] and o["cumulative_usd"] == plain["cumulative_usd"]
-    assert o["vol"]["n"] == plain["vol"]["n"] - 1
+    assert "source_changes" not in plain and "restart" not in plain
+    # the ledger's value: 100,100 at the 2026-09-30 close (capital plus the twin's 100), 100,250 and
+    # 100,200 after; the record at IBKR is +150 - 50, the Alpaca rows' +10 +10 are the earlier record
+    assert o["restart"]["date"] == "2026-10-01" and o["restart"]["base"] == {"date": "2026-09-30",
+                                                                             "equity": 100100.0}
+    assert o["cumulative_usd"] == pytest.approx(100.0) and o["n_sessions"] == 2
+    assert o["restart"]["earlier"]["cumulative_usd"] == pytest.approx(20.0)
+    assert plain["cumulative_usd"] == pytest.approx(120.0)             # the old chained figure
+    assert o["disagreements"] == [] and "source_changes" not in o and o["vol"]["n"] == 2
     ori._render_pnl({"prod": "vm", "book": "cef", "official": o,
                      "table": {"rows": [], "sums": {}, "notes": [], "file_gaps": []}})
     text = capsys.readouterr().out
-    assert "from 2026-10-01 the record is the IBKR twin ledger's value" in text
-    assert text.count("across the change of source on 2026-10-01") == 2      # cumulative and HWM
+    assert "restarted from zero at IBKR on 2026-10-01" in text and "earlier record" in text
+    assert "across the change of source" not in text
     # a book that never switched: no file, no key, the reading exactly as before
     sw.sources_path(switched_state).unlink()
     assert "eod_sources" not in ps.pnl_tails(str(switched_state), ps.PNL_FILES)
@@ -382,8 +389,11 @@ def test_the_daily_page_and_the_site_run_over_the_newest_source_and_say_so(switc
     got = {"eod_cef": text, "src_cef": sw.sources_path(switched_state).read_text()}
     b = dp.book_reading("cef", got, {}, risk_report=False)
     o = b["official"]
-    assert (o["first"], o["to_date"], o["hwm"]) == ("2026-10-01", -50.0, 100250.0)
+    # From the ledger's base at the 2026-09-30 close, as the site (below): the first IBKR session's
+    # +150 counts (team lead 2026-12-02, "2 Dec, from zero"; before it the page started at 10-01's row).
+    assert (o["first"], o["to_date"], o["hwm"]) == ("2026-09-30", 100.0, 100250.0)
     assert o["source"]["first"] == "2026-10-01" and o["source"]["rows_before_it"] == 3
+    assert o["source"]["base"] == "2026-09-30"
     page = {"books": [{k: v for k, v in b.items() if k != "_rows"}], "combined": {"unmeasured": "x"},
             "shadow": {"unmeasured": "x"}}
     assert "Source since 2026-10-01" in dp.render(page)
@@ -396,6 +406,7 @@ def test_the_daily_page_and_the_site_run_over_the_newest_source_and_say_so(switc
         ("2026-09-30", 100100.0), ("2026-10-01", 100250.0), ("2026-10-02", 100200.0)]
     assert r["value"]["rows"][0]["change_usd"] is None and r["value"]["since"] == "2026-10-01"
     assert "from 2026-10-01" in r["source"] and "3 earlier row(s)" in r["source"]
+    assert [(d, e) for d, e, _ in b["_rows"]] == [(x["date"], x["equity"]) for x in r["value"]["rows"]]
     # a book that never switched reads exactly as before: no sources file, every row
     (switched_state / sw.SOURCES_FILE).unlink()
     assert len(ex.official("cef", switched_state)["value"]["rows"]) == 5

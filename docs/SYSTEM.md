@@ -1266,6 +1266,17 @@ The CIO reviewed the deck "Event Driven Trading" (the team lead's file of 2026-1
 | The CIO's "Add all Simon's APIs" | **"Ignore that."** |
 | A written reply to the CIO | **None.** The team lead answers the CIO directly |
 
+### Team lead, 2026-12-02 — the P&L record restarts at IBKR
+
+From the session of 2026-12-02 every book trades at IBKR, and each book's P&L of record is the IBKR
+twin ledger's value at the official close (2026-11-30 ruling above). Until this ruling, orient chained
+each book's cumulative and high-water mark across the change, from the Alpaca account's funding.
+
+| question | ruling |
+|---|---|
+| "we should restart pnl from ibkr perspective alone": where the record at IBKR starts | **"2 Dec, from zero."** Each book's record counts from zero on a base of its ledger's value at the 2026-12-01 close (its first IBKR row's equity less that day's change, the base the public site has used since 2026-11-30). Alpaca's history to 2026-12-01 is the earlier record, kept and never added. Each book still sizes on its capital plus its ledger P&L since the twin's epoch, so the three side-by-side sessions stay in what it sizes on, not in the record (the "reset equity" option was not taken) |
+| One total for the three books, which share one IBKR account | **"Yes, in our own tools."** orient and the daily page print the three records at IBKR summed, from the same base; the public site stays per book |
+
 ## 6. Governance — where each rule lives
 
 | subject | owner |
@@ -1330,3 +1341,4 @@ The CIO reviewed the deck "Event Driven Trading" (the team lead's file of 2026-1
 | 2026-11-26 | §5 records the IBKR twin's arming (auto-armed from 2026-11-27), side by side until the team lead rules, the release moved to Sunday 2026-11-29 16:00, arming restored after Sunday's installs, stay armed on a FAIL, the events capital of $170,500, and the Alpaca log fix. | the IBKR twin's arming, for the team lead |
 | 2026-12-01 | §0, §1, §2 and §4 follow the switch of every paper book to the IBKR twin from the session of 2026-12-02 (§5's rows of 2026-11-30 and 2026-12-01, recorded with the switch; `EVIDENCE_LOG` E-2026-12-01-60): where the books trade and who sends, MOC at IBKR (the `late_market` exception was the Alpaca books' until 2026-12-01), the P&L of record and the site from the twin's ledger, the Alpaca accounts and market data. What was true until 2026-12-01 is kept, dated. | the IBKR switch, for the team lead ("update all docs / everything accordingly") |
 | 2026-12-02 | §5 records the team lead's rulings on the CIO's review: capped ex-date shadow books and the live sleeves' switch after the freeze, borrow collected and reported but never gating (amends MISSION §1.3), the two hedge shadow books, new shadow books outside the freeze, and depth before breadth (supersedes MISSION §4.2). | the CIO's review, for the team lead |
+| 2026-12-02 | §5 records the P&L record's restart at IBKR from 2026-12-02, from zero, with a portfolio line in orient and the daily page. | team lead, in the session |
