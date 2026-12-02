@@ -751,12 +751,25 @@ def pnl(prod_sec: dict) -> dict:
     except Unmeasured as exc:
         official = {"UNMEASURED": str(exc)}
     books = _pnl_other_books(prod_sec, v["prod"])
-    return {"reproducer": "python3 -m ops.orient --json   (sections.PNL; rows: "
-                          "ops.prod_state pnl_tails on the prod machine)",
-            "prod": v["prod"], "where": files.get("where"), "official": official,
-            "vol_target": _vol_target(), "table": pnl_table(official, files),
-            "close_model": close_model(files),
-            "books": books, "portfolio": _portfolio(official, books), "at_ibkr_from": _at_ibkr_from(sc)}
+    out = {"reproducer": "python3 -m ops.orient --json   (sections.PNL; rows: "
+                         "ops.prod_state pnl_tails on the prod machine)",
+           "prod": v["prod"], "where": files.get("where"), "official": official,
+           "vol_target": _vol_target(), "table": pnl_table(official, files),
+           "close_model": close_model(files), "books": books}
+    # Only once a book's record is at IBKR: before any switch the section is exactly as it was
+    # (ops/tests/test_events_surfaces.py pins it against f1003a8).
+    at = _at_ibkr_from(sc)
+    if at is not None or any("at_ibkr_from" in b for b in books.values()):
+        out["portfolio"] = _portfolio(official, books)
+        if at is not None:
+            out["at_ibkr_from"] = at
+    return out
+
+
+def _at_key(sc: tuple) -> dict:
+    """{"at_ibkr_from": date} for a book whose record is at IBKR, else {} (the reading as before)."""
+    at = _at_ibkr_from(sc)
+    return {} if at is None else {"at_ibkr_from": at}
 
 
 def _at_ibkr_from(sc: tuple):
@@ -826,14 +839,14 @@ def _pnl_other_books(prod_sec: dict, prod_machine: str) -> dict:
             official = {"UNMEASURED": str(exc)}
         if events:
             out[name] = {"book": name, "prod": "vm", "where": files.get("where"), "official": official,
-                         "at_ibkr_from": _at_ibkr_from(sc),
+                         **_at_key(sc),
                          "table": pnl_table(official, files, EVENTS_PNL_COLUMNS,
                                             prod_state.EVENTS_PNL_SPEC, verdicts_from_scores=False),
                          **extra}
             continue
         out[name] = {"book": name, "prod": "vm", "where": files.get("where"),
                      "official": official, "table": pnl_table(official, files),
-                     "close_model": close_model(files), "at_ibkr_from": _at_ibkr_from(sc)}
+                     "close_model": close_model(files), **_at_key(sc)}
     return out
 
 
