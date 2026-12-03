@@ -6645,3 +6645,59 @@ that adds it does not exist when it is written.
 - source: `ops/prod_state.py` @ `7c8ad6a` (`events_pnl_readings`, the version this fixes); `ops/orient.py` @ `7c8ad6a` (`official_pnl`)
 - supports: §5
 - status: current
+
+### E-2026-12-02-60 · Release: release-20261202-1 fixes the twin's IBKR market-data feed (the setgid bit, and a request timeout below the client's); the first full runs wrote bars
+- kind: release
+- era: ALPACA
+- date: 2026-12-02
+- figures:
+  - from 2026-11-27 to 2026-12-01 every run of the feed exited 11 (its day folder left at 0750: a chmod by a user outside the folder's group cleared the setgid bit) or 20 (the client's 30 s timeout raced the feed's own 30 s) [V]
+  - release-20261202-1 = a88bd82, merged through PR #140; the release check (wf_c976e799-075) was NO-GO only on its preview step, which had no copy of the twin's state; re-run by hand, the preview sized the core book from the twin's ledger; team lead "Tag + install 18:00" [S]
+  - the day's folder was made by hand at 14:35 New York with the setgid bit kept, so the 16:20 run on the old code wrote its bars and manifest (exit 0): the feed's first full run [V]
+  - the twin's clone was installed between 18:00 and 18:01 New York; the 19:05 run on the fix exited 3 (PARTIAL, a success status for the unit) and wrote its bars [V]
+- source: `quantt/twin/feed.py` @ `a88bd82`; `ops/twin/ibkr_feed.json` @ `a88bd82`; `quantt/twin/tests/test_feed.py` @ `a88bd82`
+- supports: §5
+- status: current
+
+### E-2026-12-02-61 · Incident: the first session with every book at IBKR sent and filled, then the twin could not book it: the Gateway stopped answering after the close, and a reorganization left two rows under one ticker
+- kind: incident
+- era: ALPACA
+- date: 2026-12-02
+- figures:
+  - the twin sent 84 MOC orders at 15:30 New York and none was rejected; the core, C4 and events Alpaca sends stood down with exit 7 (AT_IBKR) [V]
+  - the 17:45 verify and a probe at 17:48 got no answer to IBKR's positions request within the client's 30 s; the feed's 16:20 run had read the Gateway until 16:59; the Gateway's log shows no logout and no dialog since its 03:00 restart [V]
+  - after the Gateway's restart at the 18:00 install, IBKR listed two rows under PBT (Permian Basin Royalty Trust's old contract and PBT Land and Minerals) and an escrow unit, PBT.ESC; Alpaca's corporate-action record e08d3698: a reorganization effective 2026-12-01, each unit into one share and one escrow unit [V]
+  - the twin refuses two rows under one ticker, so no read of 2026-12-02 was saved; on 2026-12-03 IBKR returned no execution and no completed order for 2026-12-02 [V]
+  - fail-safe by design: every book refused to decide for 2026-12-03 on an unbooked ledger, and the twin's send would have refused ("STARTED and are not booked") [S]
+- source: `quantt/broker/ibkr.py` @ `a88bd82`; `quantt/twin/verify.py` @ `a88bd82`; `quantt/session/switch.py` @ `a88bd82`
+- supports: §5
+- status: current
+
+### E-2026-12-03-60 · Release: release-20261203-1 holds a corporate action's untradable leftover apart, at exactly its recorded quantity, in the twin's send and verify
+- kind: release
+- era: ALPACA
+- date: 2026-12-03
+- figures:
+  - release-20261203-1 = 556e18e, merged through PR #143; the release check (wf_c758f1a0-f16) found no defect on the order path and was NO-GO only on its preview step, which refuses while 2026-12-02 is unbooked; team lead "Waive, tag, install now" [S]
+  - the four new send and verify tests fail on the old code [V]
+  - installed on the twin's clone at 11:00 New York; the probe after it found the Gateway logged in, no open order and no execution [V]
+  - re-run at 556e18e on the booked twin state, the core book's preview sized from the twin's ledger "booked through 2026-12-02" and refused only on the laptop's panels (closes 2026-10-15, NAVs 2026-10-14) [V]
+  - follow-ups the check found: the verify's note names `ops/twin/residues.py` (the module is `quantt/twin/residues.py`); the installer's layout check does not list `ops/twin/residues.json` [S]
+- source: `quantt/twin/residues.py` @ `556e18e`; `quantt/twin/run.py` @ `556e18e`; `quantt/twin/verify.py` @ `556e18e`; `quantt/twin/tests/test_residues.py` @ `556e18e`
+- supports: §5
+- status: current
+
+### E-2026-12-03-61 · Correction: 2026-12-02 booked from a rebuilt read, one execution per placed order at the official close; the broker's fill prices are not known, and one order is voided
+- kind: correction
+- era: ALPACA
+- date: 2026-12-03
+- figures:
+  - the rebuilt read holds 83 executions for 84 orders, each at its full quantity and priced at the primary exchange's official close of 2026-12-02; every symbol but the voided one reconciled with IBKR's positions; plan digest 0a0db0f257daa645 [V]
+  - the voided order filled on the old contract, which IBKR removed overnight without converting it, so IBKR's positions show it had no effect [V]
+  - the broker's fill prices for 2026-12-02 are not known: that day's fill vs close reads 0.0 bp for all three books by construction, not as a measurement [V]
+  - the twin's verify booked it at 11:03 New York: PASS, 84 orders, 83 symbols filled, 96 bookings, reconciled with IBKR on every symbol; core 7/7 full, C4 3/3, events 75/76 [V]
+  - the escrow units sit outside the ledger and every slug's P&L at no value; their value is unknown (team lead "Label it, value unknown") [U]
+  - the verify record carries a `repairs` entry naming the rebuilt read; the twin's send was re-armed at 11:04 New York (team lead "Once 12-02 is booked") [V]
+- source: `ops/rebuild_twin_read.py` @ `2a9ef7f`; `ops/tests/test_rebuild_twin_read.py` @ `2a9ef7f`; `quantt/twin/verify.py` @ `556e18e`
+- supports: §5
+- status: supersedes the UNBOOKED state of 2026-12-02 in E-2026-12-02-61
