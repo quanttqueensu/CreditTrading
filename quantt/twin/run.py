@@ -58,7 +58,7 @@ from quantt.session import records as rec
 from quantt.session.run import (EXIT_DRY, EXIT_FAIL, EXIT_IDLE, EXIT_NAMES, EXIT_NOTHING, EXIT_REFUSED,
                                 EXIT_SENT, asof_for)
 from quantt.sleeves import ledger
-from quantt.twin import books, combine, config, guard, status
+from quantt.twin import books, combine, config, guard, residues, status
 from quantt.twin.books import LEGACY, TwinRefused
 
 # The send's exit: a run refused only by these is DRY (10), any other refusal REFUSED (11). Unchanged.
@@ -577,6 +577,16 @@ def _send(deps, *, dry: bool, session: dt.date | None, approve: str | None, ctx:
             record["refusals"].append({"gate": "ibkr_read", "detail": f"{type(e).__name__}: {e}"})
             print(f"  REFUSED [ibkr_read] {type(e).__name__}: {e}", file=out)
             return _finish(deps, state, day, record, EXIT_REFUSED, scheduled=not dry)
+        # CORPORATE-ACTION RESIDUES (quantt/twin/residues.py, 2026-12-02 PBT.ESC): out of IBKR's
+        # positions before the ledger check and the orders, each at exactly its recorded quantity,
+        # or the send refuses: no plan may trade one, and none may hide a change in one.
+        try:
+            pos, resid = residues.split(pos, residues.load())
+        except residues.ResidueError as e:
+            record["refusals"].append({"gate": "residues", "detail": str(e)})
+            print(f"  REFUSED [residues] {e}", file=out)
+            return _finish(deps, state, day, record, EXIT_REFUSED, scheduled=not dry)
+        record["residues"] = resid
         if epoch_simulated:
             led = ledger.empty()
             if pos:

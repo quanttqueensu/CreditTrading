@@ -1,0 +1,12 @@
+{
+  "_note": "Corporate-action residues (quantt/twin/residues.py): positions IBKR holds that no plan may trade and the ledger does not hold. Each entry is recorded by a person from the corporate action's own record, at the exact quantity IBKR shows; the twin refuses to send or book while IBKR holds any other quantity. Its value is not marked. Delete an entry, in a release, only once IBKR no longer holds it.",
+  "residues": {
+    "PBT.ESC": {
+      "shares": -119,
+      "since": "2026-12-02",
+      "slug": "events/units_exdate_after",
+      "corporate_action": "Alpaca e08d3698-b06e-4538-a069-0947dbce194c: reorganization of Permian Basin Royalty Trust (CUSIP 714236106), effective 2026-12-01, processed 2026-12-02: per unit, one share of PBT Land and Minerals (69317D104, still PBT) and one escrow unit (714ESC027; IBKR PBT.ESC, conId 951657469, no resolvable contract)",
+      "ruling": "team lead 2026-12-02, 'Fix tonight, trade if ready'"
+    }
+  }
+}

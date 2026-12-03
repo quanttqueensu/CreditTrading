@@ -220,6 +220,22 @@ def test_an_unexplained_failure_fails_and_a_known_one_is_counted():
     assert "quantt-twin-feed-close.service" in hb.render(b)
 
 
+def test_a_known_fault_after_its_fix_was_installed_is_judged_not_known():
+    """The feed fix (release-20261202-1) is installed at FEED_FIX_INSTALLED: the 16:20 run before it
+    is the old fault (KNOWN); a refusal from the evening run after it is the fix failing (FAIL)."""
+    fixed = hb.FEED_FIX_INSTALLED
+    assert hb.KNOWN["quantt-twin-feed-evening.service"][2] == fixed
+    before = (fixed - dt.timedelta(minutes=40)).strftime("%a %Y-%m-%d %H:%M:%S EST")
+    after = (fixed + dt.timedelta(minutes=70)).strftime("%a %Y-%m-%d %H:%M:%S EST")
+    u = [unit_line("quantt-twin-feed-close.service", "exit-code", 11, before, "failed"),
+         unit_line("quantt-twin-feed-evening.service", "exit-code", 11, after, "failed")]
+    b = board(t(D1, 9), units=u)
+    assert b["jobs"]["quantt-twin-feed-close.service"]["verdict"] == hb.KNOWN_V
+    assert b["jobs"]["quantt-twin-feed-evening.service"]["verdict"] == hb.FAIL
+    ok = [unit_line("quantt-twin-feed-evening.service", "success", 3, after)]   # PARTIAL is a success exit
+    assert board(t(D1, 9), units=ok)["jobs"]["quantt-twin-feed-evening.service"]["verdict"] == hb.OK
+
+
 # ------------------------------------------------------------------ arming and the twin
 
 def test_arming_reads_dry_run_auto_armed_and_halt():

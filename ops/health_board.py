@@ -68,14 +68,20 @@ DUE = {"plan_core": dt.time(6, 30),     # MORNING_FROM's slot (06:00) has run; i
        "verify": dt.time(18, 0),           # twin verify 17:45, Alpaca books' verify 17:30/17:35
        "eod": dt.time(9, 0)}               # the morning after: the collector's EOD row
 
-# Faults with an open item. Printed and counted as KNOWN, never dropped. Each entry is dated and
-# says where it is tracked; delete it when the fix ships.
+# Faults with an open item. Printed and counted as KNOWN, never dropped. Each entry is (since, what,
+# fixed): dated, saying where it is tracked, and naming when its fix was installed (ET), or None while
+# none is. A run that ENDED after `fixed` ran the fixed code and is judged like any other job: its
+# failure is FAIL, never KNOWN, so the board says whether the fix worked (a unit keeps its last
+# result across the installer's daemon-reload, so the run before the install still reads as the
+# fault it was). Delete the entry once every unit it names has run on the fix.
+FEED_FIX_INSTALLED = dt.datetime(2026, 12, 2, 18, 1, tzinfo=ET)    # release-20261202-1 on the twin's clone: its installer ended 18:01:06
 KNOWN = {
-    "quantt-twin-feed-close.service": ("2026-11-27", "the twin's after-close market-data feed exits "
-                                       "11 every session; it places no order; fix in the next planned "
-                                       "release (team lead 2026-12-01, the freeze)"),
+    "quantt-twin-feed-close.service": ("2026-11-27", "the twin's after-close market-data feed exited 11 "
+                                       "(setgid) or 20 (timeout) every session; it places no order; "
+                                       "fixed in release-20261202-1 (team lead 2026-12-02, 'we need to "
+                                       "fix this STAT')", FEED_FIX_INSTALLED),
     "quantt-twin-feed-evening.service": ("2026-11-27", "as quantt-twin-feed-close: the same feed, "
-                                         "evening run"),
+                                         "evening run", FEED_FIX_INSTALLED),
 }
 
 # Units the team lead ruled not needed: not judged, not counted, removed in the next planned release.
@@ -375,8 +381,10 @@ def explain(name: str, u: dict, chains: dict, got: dict, missing: dict, d0: dt.d
     if u.get("active") in ("active", "activating", "reloading") or u.get("result") == "success":
         return _step(OK, base)
     if name in KNOWN:
-        since, what = KNOWN[name]
-        return _step(KNOWN_V, f"{base}; open since {since}: {what}")
+        since, what, fixed = KNOWN[name]
+        if fixed is None or (u.get("exited") is not None and u["exited"] < fixed):
+            return _step(KNOWN_V, f"{base}; open since {since}: {what}")
+        # The run ended after the fix was installed: judged by the rules below like any job.
     m = re.fullmatch(r"quantt-(cef|c4)-session\.service", name)
     if m and u.get("status") == SESSION_EXIT_REFUSED and u.get("exited"):
         t = u["exited"]

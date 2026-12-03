@@ -1,7 +1,7 @@
 export const meta = {
   name: 'release-check',
   description: 'Production: go/no-go on one named commit for a prod release tag (tests, doc audit, orient, independent review of the diff since the last release)',
-  whenToUse: 'Before tagging a release for the prod clone. Pass args {tree, commit}: the checkout to test and the commit it must be at (a string is read as notes, and the checkout is then the working directory). Read-only: it never tags, installs, arms or sends anything; the team lead approves the tag.',
+  whenToUse: 'Before tagging a release for the prod clone. Pass args {tree, commit, twin_state}: the checkout to test, the commit it must be at, and a read-only scratch copy of the VM twin state (a directory named twin) (a string is read as notes, and the checkout is then the working directory). Read-only: it never tags, installs, arms or sends anything; the team lead approves the tag.',
   phases: [
     { title: 'Checks', detail: 'pytest, doc_audit, orient, runner preview' },
     { title: 'Review', detail: 'quant-reviewer + execution-engineer on the diff' },
@@ -28,6 +28,15 @@ const opts = (typeof args === 'object' && args !== null) ? args : {}
 const notes = typeof args === 'string' ? args : (opts.notes || '')
 const tree = opts.tree || null
 const want = opts.commit || null
+// THE TWIN'S LEDGER (2026-12-02). From that session every book sizes from the IBKR twin's ledger
+// (quantt/session/switch.py), so the preview needs QUANTT_TWIN_STATE_DIR. The 2026-12-02 check had
+// none and failed on a SwitchError that says nothing about the code. The caller (the main session,
+// never a subagent: VM agents may not use sudo) copies the VM's twin state read-only to a scratch
+// directory named `twin`, without AUTO_ARMED or the lock files, and passes its path here.
+const twinState = opts.twin_state || null
+if (twinState !== null && !/\/twin$/.test(twinState)) {
+  throw new Error(`args.twin_state must be a directory named twin, got ${JSON.stringify(twinState)}`)
+}
 if (want !== null && !/^[0-9a-f]{7,40}$/.test(want)) {
   throw new Error(`args.commit must be a hex SHA of 7 to 40 characters, got ${JSON.stringify(want)}`)
 }
@@ -66,7 +75,7 @@ const checks = await agent(`Work only in ${where}. Run and report the real outpu
 2. python3 -m pytest -q  (tail of output). data/ is gitignored, so a fresh worktree has none: if the checkout lacks data/, symlink it to the main checkout's data/ (the first path that git worktree list prints) for the run, and remove the link afterwards if you made it. Never write into data/.
 3. python3 -m ops.doc_audit --check
 4. python3 -m ops.orient
-5. With DRY_RUN=1 and the team lead's QUANTT_STATE_DIR pointed at a scratch directory (never the prod state dir) and QUANTT_ENV_FILE set to the main checkout's config/.env: python3 -m quantt.session run --book cef --preview --skip-refresh  — this is read-only (it prints the order list; it cannot transmit under DRY_RUN=1). If it errors, report the error verbatim.
+5. With DRY_RUN=1 and the team lead's QUANTT_STATE_DIR pointed at a scratch directory (never the prod state dir), QUANTT_ENV_FILE set to the main checkout's config/.env${twinState ? ` and QUANTT_TWIN_STATE_DIR=${twinState}` : ''}: python3 -m quantt.session run --book cef --preview --skip-refresh  — this is read-only (it prints the order list; it cannot transmit under DRY_RUN=1). If it errors, report the error verbatim.${twinState ? '' : ' No twin state copy was passed (args.twin_state): from 2026-12-02 the cef book sizes from the IBKR twin\'s ledger, so a SwitchError naming QUANTT_TWIN_STATE_DIR means the check was set up without it, not a code defect; say that.'} A refusal at the data gate (closes or NAVs not dated the as-of day) means the laptop's panels are stale, not the code: report the dates and whether the AT IBKR sizing line printed.
 Never print a credential.`,
   { label: 'checks', phase: 'Checks', schema: CHECKS_SCHEMA })
 
