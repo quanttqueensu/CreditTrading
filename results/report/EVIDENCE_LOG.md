@@ -6701,3 +6701,30 @@ that adds it does not exist when it is written.
 - source: `ops/rebuild_twin_read.py` @ `2a9ef7f`; `ops/tests/test_rebuild_twin_read.py` @ `2a9ef7f`; `quantt/twin/verify.py` @ `556e18e`
 - supports: §5
 - status: supersedes the UNBOOKED state of 2026-12-02 in E-2026-12-02-61
+
+### E-2026-12-03-62 · Incident and release: the public site stopped building at 05:50 on an unmeasured risk report; release-20261203-2 fixes it on the site's clone only
+- kind: release
+- era: ALPACA
+- date: 2026-12-03
+- figures:
+  - every site build from 05:50 to 18:20 New York exited 1: a book trading at IBKR has its nightly risk report UNMEASURED by design (it does not read the twin's ledger yet), its concentration figures are None, and the page builder raised on pct(None); the site showed 2026-12-01 all day [V]
+  - release-20261203-2 = 4894a5a, merged through PR #145; team lead "Ship today"; installed on the site's clone only, from release-20261201-1, at 18:20 New York; the install's first build published and the public address served 2026-12-02 and 2026-12-03 [V]
+  - the release check (wf_a89f0ccc-34e) was NO-GO only on its preview step, run at 16:21 before the twin's 17:45 verify on the laptop's stale panels; no reviewer finding was on the order path, and the range changes nothing under quantt/, src/deploy/, ops/specs/ or ops/books/ [S]
+  - the preview step re-run after the verify, on a copy of prod's panels and of the twin's state: exit 4 PREVIEW, the core book sized from the twin's ledger booked through 2026-12-03, refused only on the funds' 2026-12-03 NAVs not yet published [V]
+  - the trading clones did not move (the Alpaca books' clone stays at release-20261201-1, the twin's at release-20261203-1) [V]
+- source: `dashboard/build.py` @ `4894a5a`; `dashboard/tests/test_build.py` @ `4894a5a`
+- supports: §5
+- status: current
+
+### E-2026-12-03-63 · Result: the second session with every book at IBKR booked from the twin's own read, with the escrow units held apart at their recorded quantity
+- kind: result
+- era: ALPACA
+- date: 2026-12-03
+- figures:
+  - the twin sent 66 MOC orders at 15:30 New York, every one accepted, none rejected; the escrow units were held apart and not ordered [V]
+  - the 17:45 verify passed: 66 orders, 64 symbols filled, 72 bookings, ledger booked to 2026-12-03, reconciled with IBKR on every symbol [V]
+  - fill vs close, the broker's reported fills against the official close: core 5/5 full, 17.1 bp; C4 1/1 full, 55.7 bp; events 58/58 full, 4.2 bp; IBKR paper fills from the quote, not the auction (landmine 12) [V]
+  - IBKR sent no commission report for 68 executions, as on 2026-11-30 (E-2026-12-01-60) [V]
+- source: `quantt/twin/verify.py` @ `556e18e`; `quantt/twin/residues.py` @ `556e18e`
+- supports: §5
+- status: current

@@ -260,3 +260,14 @@ def test_a_retired_unit_is_neither_judged_nor_counted():
     u = [unit_line("quantt-reports-secret.service", "exit-code", 1, "Thu 2026-12-03 05:50:00 EST", "failed")]
     b = board(t(D1, 9), units=u)
     assert "quantt-reports-secret.service" not in b["jobs"] and b["verdict"] == "CLEAR"
+
+
+def test_the_next_sessions_verify_before_the_board_moves_to_it_is_not_a_fail():
+    """2026-12-03 17:47: the twin had verified that day at 17:45, the board judges the day before until
+    18:00, and read FAIL 'newest verify is 2026-12-03, not 2026-12-02'."""
+    st = json.dumps({"gateway": {"logged_in": True, "at": "x"},
+                     "last_verify": {"session_date": D1.isoformat(), "ok": True, "reason": "sent"}})
+    assert board(t(D1, 17, 47), status=st)["twin"]["verify"]["verdict"] == hb.PASS
+    st_bad = json.dumps({"gateway": {"logged_in": True, "at": "x"},
+                         "last_verify": {"session_date": D1.isoformat(), "ok": False, "reason": "x"}})
+    assert board(t(D1, 17, 47), status=st_bad)["twin"]["verify"]["verdict"] == hb.FAIL
