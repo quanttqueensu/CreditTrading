@@ -106,3 +106,24 @@ def test_both_pages_keep_the_columns_the_daily_page_reads(tmp_path, private):
     cols = [c.strip() for c in head.strip("|").split("|")]
     assert {"book", "started", "scored", "flat", "unmeasured", "late decisions", "P&L total return"} <= set(cols)
     assert ("stale decisions" in cols) == private
+
+
+def test_a_pair_whose_new_book_has_no_scores_yet_renders_and_counts_the_other_book(tmp_path):
+    """2026-12-02/03: the capped ex-date books and specdiv_wait_beta had no scores.csv on their first
+    night, and merging their column-less frame on "date" raised KeyError after the decisions and
+    marks, so the whole run exited 1 three times. Fails on 234e601 with KeyError: 'date'."""
+    (tmp_path / "books").mkdir()
+    books = _pair_books(tmp_path / "books")
+    st = tmp_path / "state"
+    _scores(st, "pb", [{"date": "2026-01-05", "status": "SCORED", "decision_asof": "2026-01-02",
+                        "pnl_price_usd": "10.0"},
+                       {"date": "2026-01-06", "status": "FLAT", "decision_asof": "2026-01-05"}])
+    pr, why = scoreboard.paired(st, books["pa"], books["pb"])
+    assert pr.empty and why == {"not both scored": 2, "different decision": 0, "different panels": 0}
+    pr, why = scoreboard.paired(st, books["pb"], books["pa"])          # either side may be the new one
+    assert pr.empty and why["not both scored"] == 2
+    import datetime as dt
+    sessions = [dt.date(2026, 1, 2), dt.date(2026, 1, 5), dt.date(2026, 1, 6)]
+    late = {b.slug: engine.late_decisions(b, st, sessions) for b in books.values()}
+    page = scoreboard.render(list(books.values()), st, late=late, today=dt.date(2026, 1, 6), private=True)
+    assert "| pa | pb | 0 | not both scored 2, different decision 0, different panels 0 | none | none |" in page

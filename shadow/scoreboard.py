@@ -106,7 +106,15 @@ def paired(state: Path, a: Book, b: Book) -> tuple[pd.DataFrame, dict]:
     read (`same_inputs`); and the rest, counted by reason."""
     fa, fb = read_scores(state, a), read_scores(state, b)
     why = {"not both scored": 0, "different decision": 0, "different panels": 0}
-    if fa.empty and fb.empty:
+    # A BOOK WITH NO SCORES YET (2026-12-03). `read_scores` returns a frame with no columns for a
+    # book that has not been marked, so merging it on "date" raised KeyError and took the whole
+    # nightly run down after its decisions and marks: the four capped ex-date books and
+    # specdiv_wait_beta, paired on their first night with originals that had scores, failed the
+    # runs of 2026-12-02 18:50, 20:50 and 2026-12-03 07:20 (exit 1, SCOREBOARD_ALL.md not
+    # rewritten). Every session of the other book is "not both scored", which is what the outer
+    # merge would have counted.
+    if fa.empty or fb.empty:
+        why["not both scored"] = len(fa) + len(fb)
         return pd.DataFrame(), why
     m = fa.merge(fb, on="date", how="outer", suffixes=("_a", "_b")).sort_values("date")
     keep = []
