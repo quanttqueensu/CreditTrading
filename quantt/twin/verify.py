@@ -46,7 +46,7 @@ from quantt.session import gate as gt
 from quantt.session import records as rec
 from quantt.session.score import fill_vs_auction_bp
 from quantt.sleeves import ledger, net
-from quantt.twin import books, run, status
+from quantt.twin import books, residues, run, status
 from quantt.twin.books import LEGACY, TwinRefused, slug_book
 
 COMPARE_FILE = "compare.csv"
@@ -401,6 +401,14 @@ def _verify(deps, date, scheduled: bool = False) -> int:
     if source != "fresh":
         notes.append(source)
     execs, pos, oo, summ = read["executions"], read["positions"], read["open_orders"], read["account"]
+    # CORPORATE-ACTION RESIDUES (quantt/twin/residues.py): out of the reconcile, each at exactly its
+    # recorded quantity. A residue held at any other quantity is a problem: the day is not booked.
+    # The saved read keeps IBKR's positions as they were; only this comparison leaves them out.
+    try:
+        pos, resid = residues.split(pos, residues.load())
+    except residues.ResidueError as e:
+        problems.append(str(e))
+        resid = {}
     if oo:
         problems.append(f"{len(oo)} order(s) still open at IBKR after the close")
 
@@ -492,6 +500,9 @@ def _verify(deps, date, scheduled: bool = False) -> int:
         "session_date": F, "ok": not fails, "reason": reason, "started": True, "ledger_applied": True,
         "read_at": now, "ibkr_read": source, "fills_by_symbol": {s: {"shares": q, "avg_price": p} for s, (q, p) in fills.items()},
         "bookings": bookings, "positions_after": pos, "official_closes": prices, "official_close_gaps": gaps,
+        "residues": {"held": resid, "marked": False,
+                     "note": "corporate-action residues (ops/twin/residues.py): held at IBKR, outside the ledger "
+                             "and every slug's P&L, not marked"},
         "scores": scores, "slug_pnl": pnl, "slug_day_change": _day_change(pnl, prev),
         "commissions": None if comm_missing else comm, "commission_reports_missing": comm_missing,
         "net_liquidation": nlv, "alpaca": _alp_rec(alp, prices), "fails": fails, "notes": notes})
