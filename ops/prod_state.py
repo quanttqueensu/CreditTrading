@@ -1201,11 +1201,16 @@ def shadow_lines(sh: dict | None) -> list:
 TWIN_STATE = f"/home/{iv.SERVICE_USER}/quantt_state/twin"
 TWIN_UNITS = ("quantt-ibgw.service", "quantt-twin-send.timer", "quantt-twin-verify.timer",
               "quantt-twin-probe.timer")
-TWIN_SCRIPT = (r"""q() { k=$1; shift; o=$("$@" 2>&1); r=$?; printf '%s\t%s\t%s\n' "$k" "$r" "$(printf '%s' "$o" | tr '\t\n' '  ' | cut -c1-4000)"; }
-q twin.units sh -c "for u in @U@; do printf '%s=%s ' \$u \$(systemctl is-active \$u 2>/dev/null || true); done"
-q twin.status sudo -n sh -c "if [ -e @S@/status.json ]; then cat @S@/status.json; else echo NO-FILE; fi"
+# Each reading is cut at a length of its own (`q KEY MAX CMD...`). status.json is read whole up to
+# STATUS_MAX: on 2026-12-03 it had grown past the 4,000 characters every reading was once cut at
+# (its side-by-side tally alone was 1,533 as compact JSON), and the cut JSON read as "not JSON",
+# which hid the Gateway's state. A reading that reaches its limit is named as cut, never parsed.
+STATUS_MAX = 262144
+TWIN_SCRIPT = (r"""q() { k=$1; n=$2; shift 2; o=$("$@" 2>&1); r=$?; printf '%s\t%s\t%s\n' "$k" "$r" "$(printf '%s' "$o" | tr '\t\n' '  ' | cut -c1-$n)"; }
+q twin.units 4000 sh -c "for u in @U@; do printf '%s=%s ' \$u \$(systemctl is-active \$u 2>/dev/null || true); done"
+q twin.status @M@ sudo -n sh -c "if [ -e @S@/status.json ]; then cat @S@/status.json; else echo NO-FILE; fi"
 printf 'twin.END\t0\tquantt-prod-state\n'
-""".replace("@U@", " ".join(TWIN_UNITS)).replace("@S@", shlex.quote(TWIN_STATE)))
+""".replace("@U@", " ".join(TWIN_UNITS)).replace("@S@", shlex.quote(TWIN_STATE)).replace("@M@", str(STATUS_MAX)))
 
 
 def twin_from_readings(got: dict, alias: str) -> dict:
@@ -1225,7 +1230,9 @@ def twin_from_readings(got: dict, alias: str) -> dict:
         try:
             out["status"] = _val(json.loads(v))
         except json.JSONDecodeError:
-            out["status"] = _unm(f"status.json ({len(v or '')} chars) is not JSON")
+            cut = len(v or "") >= STATUS_MAX
+            out["status"] = _unm(f"status.json was cut short at {STATUS_MAX} chars: raise STATUS_MAX" if cut
+                                 else f"status.json ({len(v or '')} chars) is not JSON")
     return out
 
 

@@ -95,3 +95,30 @@ def test_both_readers_take_a_status_written_by_the_twins_own_writer(tmp_path):
            f"{dp.MISSING}shadow x\n{dp.BEGIN}twin\n{written.replace(chr(10), ' ')}\n{dp.END}twin\n{dp.DONE}\n")
     md = dp.render(dp.build(raw))
     assert "- cef: 1 session(s)" in md and "- at:" not in md
+
+
+def _run_status_line(tmp_path, status_text):
+    """The script's own `q` and its own twin.status line, run by a local sh on a file in tmp_path (no sudo, no ssh)."""
+    (tmp_path / "status.json").write_text(status_text)
+    lines = ps.TWIN_SCRIPT.splitlines()
+    status_line = next(line for line in lines if line.startswith("q twin.status"))
+    script = lines[0] + "\n" + status_line.replace("sudo -n ", "").replace(ps.TWIN_STATE, str(tmp_path)) + "\n"
+    out = subprocess.run(["sh", "-s"], input=script, capture_output=True, text=True, check=True).stdout
+    k, rc, v = out.rstrip("\n").split("\t", 2)
+    return {k: (int(rc), v.strip()), "twin.END": (0, "quantt-prod-state")}
+
+
+def test_a_status_longer_than_4000_chars_reaches_the_parser_whole(tmp_path):
+    """2026-12-03: status.json passed 4,000 characters and every reading was cut there, so orient's
+    IBKR TWIN read 'is not JSON'. Fails on the script with one 4,000-character cut for all readings."""
+    big = dict(STATUS, tally={f"book{i}": STATUS["tally"]["cef"] for i in range(40)})
+    text = json.dumps(big, indent=1)
+    assert len(text) > 4000
+    tw = ps.twin_from_readings(_run_status_line(tmp_path, text), ps.VM_ALIAS)
+    assert ps.UNMEASURED not in tw["status"], tw["status"]
+    assert "LOGGED OUT" in "\n".join(f"{a} {b}" for a, b in ps.twin_lines(tw))
+
+
+def test_a_status_cut_at_its_limit_is_named_as_cut_not_parsed():
+    got = {"twin.status": (0, "{" + " " * (ps.STATUS_MAX - 1)), "twin.END": (0, "x")}
+    assert "cut short" in json.dumps(ps.twin_from_readings(got, ps.VM_ALIAS)["status"])
