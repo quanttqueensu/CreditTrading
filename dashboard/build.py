@@ -465,8 +465,12 @@ def positioning_table(snap: dict, ps: dict) -> str:
                      _x(p["gross_x"]) if r["priced"] and p["n"] else (nm if p["n"] else "none"),
                      _x(p["net_x"], True) if r["priced"] and p["n"] else (nm if p["n"] else "none")]
         rows.append([name, cap, *cells,
-                     pct(risk["largest_share"], dp=0) if "largest_share" in risk else '<span class="meta">no report</span>',
-                     pct(risk["top3_share"], dp=0) if "top3_share" in risk else '<span class="meta">no report</span>'])
+                     # A report that could not measure (2026-12-03: every book at IBKR, whose holdings the
+                     # risk report does not read yet) carries the keys with None: not measured, never a number.
+                     (pct(risk["largest_share"], dp=0) if risk["largest_share"] is not None else nm)
+                     if "largest_share" in risk else '<span class="meta">no report</span>',
+                     (pct(risk["top3_share"], dp=0) if risk["top3_share"] is not None else nm)
+                     if "top3_share" in risk else '<span class="meta">no report</span>'])
     t = ps["total"]
     if t:
         tp = t["positions"]
@@ -534,7 +538,7 @@ def positioning_section(snap: dict, pf: dict) -> str:
             cells.append(cell(f'{escape(b["title"])}: exposure by fund group, x equity',
                               [(_name(GROUP_NAMES, k), colour(b), [(v, 1.0)], _x(v)) for k, v in groups],
                               f"{b['title']} gross exposure by fund group"))
-        if "largest_share" in risk and "top3_share" in risk:
+        if risk.get("largest_share") is not None and risk.get("top3_share") is not None:   # unmeasured: no bar
             conc.append((b["title"], colour(b), [(risk["top3_share"], 0.45), (risk["largest_share"], 1.0)],
                          f'{pct(risk["largest_share"], dp=0)} largest · {pct(risk["top3_share"], dp=0)} top 3'))
     ev = next((b for b in snap["books"] if b["name"] == "events"), None)

@@ -652,3 +652,13 @@ def test_the_note_gives_the_true_reason_a_total_is_withheld(snap, case):
     assert f'<p class="meta">{want}</p>' in pos
     assert f'<p class="meta">{head}</p>' in pos
     assert "not all in the portfolio" not in pos
+
+
+def test_an_unmeasured_risk_report_is_not_measured_and_the_page_still_builds(snap):
+    """2026-12-03 05:50 to 11:50: every book at IBKR, the nightly risk report UNMEASURED (it does not read the
+    twin's ledger yet), its concentration None; pct(None) raised and the site stopped building."""
+    for b in snap["books"]:
+        if b.get("risk", {}).get("value"):
+            b["risk"]["value"].update(largest_share=None, top3_share=None, gross=None, net=None, groups={})
+    html = B.render(snap)
+    assert "not measured" in html and "largest ·" not in html
