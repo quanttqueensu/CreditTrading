@@ -936,6 +936,11 @@ def events_pnl_readings(raw, where: str) -> dict:
     what orient's `_by_date` reads as "the first carried date may be partial"."""
     got = pnl_readings(raw, where, EVENTS_PNL_FILES)
     out = {"where": where, "eod_equity": got["eod_equity"]}
+    # The book's change of source (eod_equity_sources.json), carried as the core's is: without it
+    # orient chained the events record across its move to IBKR on 2026-12-02 and never restarted it
+    # (found 2026-12-03, when the events row of that day landed and the portfolio line stayed UNMEASURED).
+    if "eod_sources" in got:
+        out["eod_sources"] = got["eod_sources"]
     s = got["sleeve_scores"]
     if "value" not in s:
         out["book_scores"] = s

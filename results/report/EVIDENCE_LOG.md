@@ -6632,3 +6632,16 @@ that adds it does not exist when it is written.
 - source: `shadow/scoreboard.py` @ `a803141`; `shadow/tests/test_scoreboard_private.py` @ `a803141`; `shadow/nightly.py` @ `234e601`
 - supports: §5
 - status: current (the first run on the fix is 2026-12-03 18:50; the twin's unbooked 2026-12-02, the same morning, is the ops session's incident)
+
+### E-2026-12-03-02 · Correction: orient never restarted the events book's record at IBKR, because prod_state's events reading dropped the sources file it read; the portfolio line at IBKR now measures
+- kind: correction
+- era: ALPACA
+- date: 2026-12-03
+- figures:
+  - corrects E-2026-12-02-04's build, whose "three books summed" held for the core and C4 only: `ops/prod_state.py` `events_pnl_readings` kept `eod_equity` and `book_scores` and dropped the `eod_sources` segments `pnl_tails` had read, so orient chained the events record across its move (the 2026-12-01 Alpaca close 100,319.48, then the ledger's 170,702.215) and printed the portfolio at IBKR UNMEASURED [V]
+  - found when the events row of 2026-12-02 landed (the ops session started quantt-events-collect at 11:25 New York; its timer's last run, 08:50, was before the twin booked 2026-12-02 at 11:03) [S]
+  - the fix carries the segments, as the core's reading does; its test fails on 7c8ad6a (no change of source seen) and passes with it [V]
+  - orient from the fix, read-only, 2026-12-03 about 11:40 New York: the record at IBKR over 1 session to the 2026-12-02 close: core -80.11 USD (-0.08%, base 99,756.55), C4 +109.93 USD (+0.11%, base 99,276.19), events -542.18 USD (-0.32%, base 171,244.39); the portfolio at IBKR -512.36 USD (-0.14%) on the summed base 370,277.14 [V]
+- source: `ops/prod_state.py` @ `7c8ad6a` (`events_pnl_readings`, the version this fixes); `ops/orient.py` @ `7c8ad6a` (`official_pnl`)
+- supports: §5
+- status: current

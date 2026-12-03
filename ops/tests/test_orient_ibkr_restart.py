@@ -204,3 +204,20 @@ def test_the_daily_page_leaves_an_alpaca_segment_as_it_was():
     rows = dp.eod_rows(_eod(CEF_ROWS), "x")
     kept, rec = dp.newest_source(_src(segs), rows, "x")
     assert [d for d, _, _ in kept] == ["2026-12-01", "2026-12-02", "2026-12-03"] and "base" not in rec
+
+
+def test_the_events_book_restarts_at_ibkr_through_prod_states_own_reading():
+    """2026-12-03: prod_state's events reading dropped the sources file it read, so orient chained
+    the events record across its move to IBKR (100,319.48 Alpaca, then 170,702.215 at the ledger)
+    and the portfolio line stayed UNMEASURED. The reading must carry the segments, as the core's does."""
+    rows = [["2026-11-20", "100000.0", ""], ["2026-12-01", "100319.48", "319.48"],
+            ["2026-12-02", "170702.215", "-542.18"]]
+    raw = {"eod_equity": {"rows": rows, "n_rows": len(rows), "file": "eod_equity.csv"},
+           "sleeve_scores": {"rows": [], "n_rows": 0, "file": "sleeve_scores.csv"},
+           "eod_sources": {"segments": [[ALPACA, "2026-11-20", "2026-12-01"], [TWIN, "2026-12-02", None]]}}
+    files = prod_state.events_pnl_readings(raw, "quantt-vm:/e")
+    sc = orient.source_changes(files)
+    assert sc == ((D("2026-12-02"), TWIN),)
+    o = orient.official_pnl(files["eod_equity"], source_changes=sc)
+    assert o["restart"]["base"] == {"date": "2026-12-01", "equity": pytest.approx(171244.395)}
+    assert o["cumulative_usd"] == pytest.approx(-542.18) and o["n_sessions"] == 1
