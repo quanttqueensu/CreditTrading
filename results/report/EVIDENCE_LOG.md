@@ -6617,3 +6617,18 @@ that adds it does not exist when it is written.
 - source: `results/report/EVIDENCE_LOG.md` @ `fbd8ecb` (the entries as merged); `scripts/report/evidence_log.py` @ `fbd8ecb` (the check)
 - supports: §5
 - status: supersedes -03's claim that the full suite passed on main
+
+### E-2026-12-03-01 · Incident: the shadow runner exited 1 on its three runs after the CIO-review books were pushed, at the private scoreboard, after every decision and mark; fixed on `shadow` with the team lead's go
+- kind: incident
+- era: ALPACA
+- date: 2026-12-03
+- figures:
+  - `quantt-shadow.service` exited status=1 on the runs of 2026-12-02 18:50 and 20:50 and 2026-12-03 07:20 New York, each after about 1 min 15 s of CPU (the VM's journal, read without sudo) [V]
+  - cause: on their first night the four capped ex-date books and `specdiv_wait_beta` had no `scores.csv`, so `shadow/scoreboard.py` `paired()` merged a frame with no columns on "date" against the book each is paired with and raised `KeyError: 'date'`; reproduced on 234e601, and the live `nightly.err.log` ends in that traceback (read by the ops session with sudo -n) [V]
+  - the crash is in `render` for `SCOREBOARD_ALL.md`, after the decide loop, the marks and the public `SCOREBOARD.md`: all seven new books decided for 2026-12-02 on the first run and the later runs found the decisions ("EXISTS"); the private page was not rewritten on any of the three runs (the ops session's read of the live `nightly.out.log`) [S]
+  - not caught before the push: the scoreboard tests paired books that both had scores or neither did; the new test pairs a book with none and fails on 234e601 with the same KeyError [V]
+  - fix: a book with no scores counts the other book's sessions as "not both scored"; `shadow` 234e601 → a803141, pushed 2026-12-03 about 09:50 New York on the team lead's "Push now"; `python3 -m pytest shadow` exit 0 [V]
+  - the shadow runner's logs are `/var/log/quantt-shadow/nightly.{out,err}.log`; `/home/quantt-shadow/logs/` was last written 2026-11-28 (the ops session) [S]
+- source: `shadow/scoreboard.py` @ `a803141`; `shadow/tests/test_scoreboard_private.py` @ `a803141`; `shadow/nightly.py` @ `234e601`
+- supports: §5
+- status: current (the first run on the fix is 2026-12-03 18:50; the twin's unbooked 2026-12-02, the same morning, is the ops session's incident)
