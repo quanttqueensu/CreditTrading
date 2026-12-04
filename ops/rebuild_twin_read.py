@@ -153,7 +153,9 @@ def main(argv=None) -> int:
         return 3
     st = json.loads((ddir / "STARTED").read_text())
     log_rows = rec.read_jsonl(ddir / "orders.jsonl")
-    send_rec = run.latest_send_record(ddir)
+    # The verify's own rule (verify.py, release check 2): with STARTED, the record of the run that wrote it,
+    # never a later backup run's (release check of 4894a5a: a later IDLE backup would refuse a good send).
+    send_rec = run.started_send_record(ddir)
     before = json.loads((state / "ledger.json").read_text())
     if st.get("ledger_sha") != run_ledger_sha(before):
         print("REFUSED: ledger.json is not the ledger this session's STARTED was built on")

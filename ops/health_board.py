@@ -446,9 +446,17 @@ def build(raw: str, now: dt.datetime, d0: dt.date, d1: dt.date) -> dict:
                                 f"{'logged in' if g.get('logged_in') else 'NOT logged in'} at {g.get('at')}"
                                 + ("" if g.get("logged_in") else f" ({g.get('why')})"))
         lv = tw.get("last_verify") or {}
-        if lv.get("session_date") == d0.isoformat():
+        lvd = lv.get("session_date")
+        if lvd == d0.isoformat():
             twin["verify"] = _step(PASS if lv.get("ok") else FAIL, f"{d0} {'PASS' if lv.get('ok') else 'FAIL'}: "
                                                                     f"{str(lv.get('reason'))[:200]}")
+        elif isinstance(lvd, str) and lvd > d0.isoformat():
+            # The next session's verify already ran (17:45) while the board still judges D0 (until
+            # DUE["verify"], 18:00): the ledger books sessions in order, so D0's was booked before it.
+            # On 2026-12-03 at 17:47 this read FAIL "newest verify is 2026-12-03, not 2026-12-02".
+            twin["verify"] = _step(PASS if lv.get("ok") else FAIL,
+                                   f"{lvd} {'PASS' if lv.get('ok') else 'FAIL'} (the session after {d0}, verified "
+                                   f"before this board moves to it at {DUE['verify']:%H:%M}): {str(lv.get('reason'))[:200]}")
         else:
             twin["verify"] = _by_clock(now, at(d0, DUE["verify"]), f"newest verify is {lv.get('session_date')}, not {d0}")
     jobs = {n: explain(n, u, chains, got, missing, d0, d1, now) for n, u in sorted(us.items()) if n not in RETIRED}
