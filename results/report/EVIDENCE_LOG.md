@@ -6728,3 +6728,30 @@ that adds it does not exist when it is written.
 - source: `quantt/twin/verify.py` @ `556e18e`; `quantt/twin/residues.py` @ `556e18e`
 - supports: §5
 - status: current
+
+### E-2026-12-03-64 · Ruling and build: the public site shows the record at IBKR only; the Event Book's strategies are read from the twin
+- kind: ruling
+- era: ALPACA
+- date: 2026-12-03
+- figures:
+  - team lead "make our site only ibkr pnl"; asked: "Remove every mention" (of Alpaca), "Rebuild from IBKR" (the strategy chart), "Build it for after the freeze" (the reorganization screen) [S]
+  - before the change the page's figures already counted only the record at IBKR from 2026-12-02; Alpaca was named in the note under Portfolio, in the footer of every page and in two method sentences, and the Event Book's "capital by strategy" was read from the Alpaca-era sleeve_scores.csv, dated 1 Dec 2026 [V]
+  - the page now admits a book only when its record is the IBKR twin's (any other is left out and named), and the Event Book's strategies come from the twin's verify and ledger from its first IBKR session; the eleven new or changed tests fail on the code before it [V]
+  - built from a copy of the VM's state on the evening of 2026-12-03: the same headline figures as the live page, no mention of Alpaca on any page, and the strategies sum to the Event Book's record since 2026-12-02 [V]
+- source: `dashboard/build.py` @ `719409c`; `dashboard/export.py` @ `719409c`; `dashboard/tests/test_export_ibkr.py` @ `719409c`
+- supports: §5
+- status: current
+
+### E-2026-12-03-65 · Result: the Event Book's first two sessions at IBKR lost on its hedges and one short through a reorganization, not on its event names
+- kind: result
+- era: ALPACA
+- date: 2026-12-03
+- figures:
+  - the Event Book at IBKR, 2026-12-02 and 2026-12-03: -$862.52 on $170,500 of capital (-0.50%), after +$319.48 at Alpaca from 2026-11-20 to 2026-12-01 on about $100,000 [V]
+  - split from the twin's holdings and official closes, which reproduces the twin verify's day changes to the cent: long legs -$35.55, short legs -$789.00, fills against the close -$37.97 [V]
+  - by strategy since 2026-12-02: unit ex-date short after -$423.25 (its short leg -$322.79, one unit trust held short through its conversion into a company, effective 2026-12-01); fund ex-date short after -$184.81; special dividend -$132.14; earnings drift -$86.59; fund ex-date both sides -$76.83; unit ex-date both sides +$27.04; special dividend small caps +$14.06 [V]
+  - the hedges: the fund strategies' single-fund shorts lost -$298.10 and the equity strategies' index shorts -$163.70 over the two sessions; after the 2026-12-03 close the book held $65,810 long against $66,660 short [V]
+  - two sessions are too few to judge the book; the escrow units left by the conversion are still held short at no value, so if they have value the loss is understated [U]
+- source: `quantt/twin/verify.py` @ `556e18e`; `quantt/twin/residues.py` @ `556e18e`
+- supports: §5
+- status: current

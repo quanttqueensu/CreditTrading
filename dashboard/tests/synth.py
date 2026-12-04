@@ -124,3 +124,34 @@ def make_state(root: Path) -> tuple:
     for p in [sb, *st.rglob("*")]:            # fixed file times, so a file-time read_at is reproducible
         os.utime(p, (FILE_TIME, FILE_TIME))
     return st, sb
+
+
+SOURCE_TWIN = "ibkr_twin_ledger"          # export.SOURCE_TWIN (pinned in test_build)
+
+
+def at_ibkr(snap: dict) -> dict:
+    """The fixture is the exporter run on the synthetic, Alpaca-era state (test_snapshot.py pins that), and
+    the page shows the record at IBKR only (team lead 2026-12-03, "make our site only ibkr pnl"). So these
+    tests read each book's record as the exporter writes a switched book's (test_export_ibkr.py pins that
+    shape): the twin's record_source, `since` the first row after the base row, the Event Book on that
+    record and not on its account's after-close readings, and its strategies with no capital."""
+    for b in snap["books"]:
+        if b["name"] == "events" and "value" not in b["official"] and "value" in b["after_close"]:
+            ac = b["after_close"]
+            b["official"] = {**ac, "value": {"rows": ac["value"]["rows"]}}
+            b["after_close"] = {"absent": "the official end-of-day history is this book's daily record"}
+        v = b["official"].get("value")
+        if v:
+            v.update(record_source=SOURCE_TWIN, since=v["rows"][1]["date"], earlier=[])
+        if "value" in b["session"]:
+            b["session"]["value"]["record_source"] = SOURCE_TWIN
+        if b["name"] == "events":
+            b["sleeves"] = {"value": {"rows": [STRAT("cef_exdate_after", 3.5, 1), STRAT("uit_termination", 0.0, 0)],
+                                      "since": v["since"], "basis": "the IBKR twin's ledger (synthetic)"},
+                            "source": "twin/<day>/verify.json (synthetic)", "read_at": b["official"]["read_at"],
+                            "label": "broker-confirmed"}
+    return snap
+
+
+def STRAT(slug, pnl, n, date="2026-11-23"):
+    return {"slug": slug, "date": date, "pnl": pnl, "day_change": pnl, "n_names": n, "capital_usd": None}

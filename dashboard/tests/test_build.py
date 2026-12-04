@@ -20,7 +20,7 @@ FIXTURE = DASH / "fixtures" / "sample_snapshot.json"
 
 @pytest.fixture
 def snap():
-    return json.loads(FIXTURE.read_text())
+    return synth.at_ibkr(json.loads(FIXTURE.read_text()))
 
 
 @pytest.fixture(autouse=True)
@@ -70,9 +70,9 @@ def test_a_gap_is_shown_as_not_measured_never_as_a_number(snap):
     assert "$100,050" not in h                               # the book's equity is gone, not carried
 
 
-def test_the_portfolio_takes_each_book_from_its_first_send_and_the_event_book_on_its_readings(snap):
-    """Team lead, 2026-11-24: one portfolio line, the event book "included automatically". The event
-    book has no end-of-day history, so it joins on its after-close readings, labelled on its bar."""
+def test_the_portfolio_takes_each_book_from_its_first_send_and_the_event_book_on_its_record(snap):
+    """Team lead, 2026-11-24: one portfolio line, the event book "included automatically". At IBKR the
+    event book has its record like the others (team lead 2026-12-03: the page shows IBKR's record only)."""
     _evening_of_the_23rd(snap)
     h = page(snap)
     head = h.split("Key figures", 1)[1].split("</thead>", 1)[0]
@@ -80,7 +80,7 @@ def test_the_portfolio_takes_each_book_from_its_first_send_and_the_event_book_on
     assert "Event Book<br><span class=\"meta\">from 23 Nov 2026" in head
     assert "Fixed Income Book<br>" not in head                       # it starts with the portfolio
     pnl = h.split("P&amp;L of the latest session", 1)[1].split("</svg>", 1)[0]
-    assert "+$10 (after close)" in pnl                              # the event book's after-close reading
+    assert "Event Book: +$10" in pnl and "+$10 (after close)" not in pnl     # its record, not a reading
 
 
 def test_a_session_the_portfolio_leaves_out_is_left_out_of_every_book(snap):
@@ -229,18 +229,21 @@ def test_the_return_is_named_time_weighted_and_shown_apart_from_the_pnl(snap):
     assert not re.search(r"Return since [^<]*\(", h)
 
 
-def test_an_after_close_books_session_pnl_is_the_move_between_its_readings(snap):
-    """Release-check review of 596ba7f: the tile and the row took Alpaca's change, the record the move
-    between readings, so one session read two ways."""
-    ev = book(snap, "events")
-    ev["session"]["value"]["equity_snapshot"]["change_usd"] = -90.0                   # Alpaca's, from its close
-    ev["after_close"]["value"]["rows"][-1]["change_usd"] = 200.0                      # the record's, between readings
-    h = page(snap)
-    assert "+$200 (after close)" in h and "−$90" not in h
+def test_a_record_not_at_ibkr_is_left_out_and_never_shown():
+    """Team lead 2026-12-03, "make our site only ibkr pnl": the fixture as the exporter writes it from the
+    Alpaca-era synthetic state (Alpaca end-of-day histories, the Event Book on its account's readings) puts
+    no book on the page; each is named as left out, and no Alpaca figure or name appears."""
+    raw = json.loads(FIXTURE.read_text())
+    h = page(raw)
+    assert B.portfolio(raw)["books"] == []
+    assert h.count(B.NOT_AT_IBKR) >= 3 and "Alpaca" not in h
+    assert "$100,050" not in h and "$100,010" not in h          # the Alpaca records' newest equities
 
 def test_the_record_starts_on_the_ruled_date():
-    """Team lead, 2026-11-24: "we should use today as the first day for all books, but keep the old records too"."""
-    assert re.search(r'^RECORD_START = "2026-11-24"$', Path(B.__file__).read_text(), re.M)  # the shipped value
+    """Team lead, 2026-12-03, "make our site only ibkr pnl": the record starts with the first session at
+    IBKR (2026-11-24 before it, "we should use today as the first day for all books")."""
+    assert re.search(r'^RECORD_START = "2026-12-02"$', Path(B.__file__).read_text(), re.M)  # the shipped value
+    assert B.IBKR_SOURCE == E.SOURCE_TWIN == synth.SOURCE_TWIN
 
 
 def test_the_record_counts_from_its_start(snap, monkeypatch):
@@ -302,7 +305,7 @@ def test_the_positioning_is_detailed_in_aggregates(snap):
     for head in ("Capital", "Long", "Short", "Gross", "Net", "Largest position", "Top 3"):
         assert f">{head}</th>" in pos, head
     for title in ("Fixed Income Book: exposure by fund group", "Equity Cross-Asset Book: exposure by fund group",
-                  "Event Book: capital by strategy", "Concentration, share of gross"):
+                  "Event Book: P&amp;L by strategy at IBKR since", "Concentration, share of gross"):
         assert title in pos, title
     ev_row = pos.split("Event Book</td>", 1)[1].split("</tr>", 1)[0]
     assert ev_row.count("no report") == 2                          # the event book has no risk report
@@ -359,7 +362,7 @@ def test_each_evening_the_core_books_join_on_their_after_close_reading_and_say_s
     assert "account reading" not in h and "official end-of-day history yet" not in h
     bars = h.split("P&amp;L of the latest session", 1)[1].split("</svg>", 1)[0]
     for t in ("Fixed Income Book: +$100 (after close)", "Equity Cross-Asset Book: −$50 (after close)",
-              "Event Book: +$10 (after close)"):
+              "Event Book: +$10"):
         assert t in bars, t
 
 
@@ -546,7 +549,7 @@ def _did_not_trade_on_the_24th(tmp_path):
     snap = E.export(st, sb, NOW_25)
     assert E.check(snap) == [], E.check(snap)
     assert book(snap, "events")["session"]["value"]["date"] == "2026-11-23"     # the defect's input
-    return snap
+    return synth.at_ibkr(snap)
 
 
 def _positioning_html(h):
@@ -584,9 +587,9 @@ def test_a_book_that_did_not_trade_shows_its_records_newest_row_and_its_position
             '<p class="meta">Event Book: positions and exposure as of 23 Nov 2026.</p>'
             '<p class="meta">No portfolio total for positions and exposure: they are not all from one session.</p>'
             '<div class="tbl-wrap">')
-    # Its ledger's capital by strategy is dated too; nothing of the core books is.
-    assert re.findall(r"[^>]*as of [^<]*", pos) == ["Event Book: positions and exposure as of 23 Nov 2026.",
-                                                     "Event Book: capital by strategy, as of 23 Nov 2026"]
+    # Its ledger's P&L by strategy is dated too; nothing of the core books is.
+    assert re.findall(r"[^>]*as of [^<]*", pos) == ["Event Book: positions and exposure as of 23 Nov 2026."]
+    assert "Event Book: P&amp;L by strategy at IBKR since 23 Nov 2026, to 23 Nov 2026" in pos
     cap = _capital_column(pos)
     assert cap == {"Fixed Income Book": "$100,080", "Equity Cross-Asset Book": "$100,330", "Event Book": "$100,004",
                    "Portfolio": B.usd(pf["aum"][1])}
@@ -599,19 +602,19 @@ def test_a_book_that_did_not_trade_shows_its_records_newest_row_and_its_position
 def test_a_book_with_no_record_row_is_not_measured_never_its_snapshot(snap):
     """The Event Book's daily record could not be read: its P&L and capital are not measured and the page
     says why. Its verify's account snapshot ($100,010, +$10) is not shown in their place."""
-    book(snap, "events")["after_close"] = {"UNMEASURED": "events after-close readings: 2026-11-23 has no verify.json"}
+    book(snap, "events")["official"] = {"UNMEASURED": "events/eod_equity.csv: line 3: empty equity"}
     ps = B.positioning(snap, B.portfolio(snap))
     ev = next(r for r in ps["rows"] if r["b"]["name"] == "events")
     assert (ev["date"], ev["pnl"], ev["equity"]) == (None, None, None)
-    assert ev["unmeasured"] == "its after-close readings could not be read"
+    assert ev["unmeasured"] == "its official history could not be read"
     pos = _positioning_html(B.render(snap))
     assert _capital_column(pos)["Event Book"] == '<span class="meta">not measured</span>'
-    assert ('<p class="gap">Event Book: P&amp;L and capital not measured (its after-close readings could not '
+    assert ('<p class="gap">Event Book: P&amp;L and capital not measured (its official history could not '
             'be read).</p>') in pos
     assert "$100,010" not in pos and "+$10" not in pos
     assert "Event Book:" not in pos.split("P&amp;L of the latest session", 1)[1].split("</svg>", 1)[0]
-    assert ("No portfolio total: the Event Book&#x27;s P&amp;L and capital are not measured (its after-close "
-            "readings could not be read).") in pos
+    assert ("No portfolio total: the Event Book&#x27;s P&amp;L and capital are not measured (its official "
+            "history could not be read).") in pos
 
 
 def test_a_book_with_no_joinable_reading_shows_its_records_newest_row(snap):

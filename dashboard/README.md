@@ -52,10 +52,13 @@ event-driven.quantt.ca  =  Cloudflare Worker `quantt-event-driven`, deployed fro
 - **From 2 December 2026 every book's record is its IBKR record** (team lead, 2026-11-30 and
   2026-12-01, "the site shows IBKR's numbers, not Alpaca's"): its capital plus its IBKR twin
   ledger P&L at the official close, from its first IBKR session, on a base row derived from that
-  session's own row. The Alpaca rows before it are the earlier record; the page says so and never
-  joins a return or a reading across the two sources (`dashboard/export.py` `newest_source`,
+  session's own row. The Alpaca rows before it stay in the book's records and are never on the
+  page: a book whose record is not the IBKR twin's is left out and named, and no other broker is
+  named (team lead, 2026-12-03, "make our site only ibkr pnl"; `dashboard/build.py` `daily_record`).
+  No return or reading is joined across two sources (`dashboard/export.py` `newest_source`,
   `dashboard/build.py` `pending_reading`). Its latest session is read from the twin's verify of
-  the one IBKR account, reduced to the book's own ledger slugs (`twin_session`).
+  the one IBKR account, reduced to the book's own ledger slugs (`twin_session`), and the Event
+  Book's strategies from the twin's records too (`export.sleeves`).
 - **Every P&L and capital figure is the book's record**, the Positioning section's latest
   session included: the newest row of `eod_equity.csv` (or of the evening's reading joined to
   it), the series the headline uses, so the capital column sums to the AUM (team lead,
