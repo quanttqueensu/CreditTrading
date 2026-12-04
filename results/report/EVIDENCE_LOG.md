@@ -6755,3 +6755,17 @@ that adds it does not exist when it is written.
 - source: `quantt/twin/verify.py` @ `556e18e`; `quantt/twin/residues.py` @ `556e18e`
 - supports: §5
 - status: current
+
+### E-2026-12-04-60 · Release: release-20261204-1 puts the public site on the record at IBKR only, with the Event Book's strategies read from the twin, on the site's clone only
+- kind: release
+- era: ALPACA
+- date: 2026-12-04
+- figures:
+  - release-20261204-1 = e210983, merged through PR #147; installed on the site's clone only, from release-20261203-2, at 09:22 New York on 2026-12-04; the trading clones did not move (the freeze holds through Fri 4 Dec) [V]
+  - the first release check (of 3bab8b8) was GO with three findings on the new strategy reader: a session the twin recorded but did not book, or a strategy that began after the record, would have left the panel UNMEASURED for good, and a ledger row without its share table read as 0 names; e210983 reads each strategy's ledger value less its base session's, as the collector derives the record, and each finding has a test that fails on 3bab8b8 [V]
+  - the second release check (of e210983) was GO; no reviewer finding is on the order path, and the range changes nothing under quantt/, src/deploy/, ops/specs/, ops/books/ or shadow/ [S]
+  - the served site after the install: 7 pages, none naming Alpaca; the Event Book's strategies since 2026-12-02 add up to its record, -$862.52; the portfolio's P&L over its 2 sessions at IBKR -$789 on $369,488 [V]
+  - follow-ups for the planned release: the health board can read a later session's verify as D0's in the 15 minutes before 18:00 and under --date; the Positioning section would show an Alpaca session's positions for a book reverted to Alpaca (none is) [S]
+- source: `dashboard/export.py` @ `e210983`; `dashboard/tests/test_export_ibkr.py` @ `e210983`
+- supports: §5
+- status: current
