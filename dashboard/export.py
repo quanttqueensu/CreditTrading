@@ -403,8 +403,9 @@ def _twin_file(twin_dir: Path, day: str, name: str):
         raise Unreadable(f"{TWIN_DIR}/{day}/{name} is not valid JSON ({e.msg})") from e
 
 
-def _slug_shares(sleeves, book: str, where: str) -> dict:
-    """{symbol: whole shares} summed over the book's slugs of a ledger's `sleeves`."""
+def _shares_by_slug(sleeves, book: str, where: str) -> dict:
+    """{slug: {symbol: whole shares}} for the book's slugs of a ledger's `sleeves`. A row without a share
+    table, or a holding that is not whole shares, is Unreadable: never read as holding nothing."""
     if not isinstance(sleeves, dict):
         raise Unreadable(f"{where}: no ledger rows")
     out: dict = {}
@@ -417,6 +418,15 @@ def _slug_shares(sleeves, book: str, where: str) -> dict:
         for s, q in sh.items():
             if not isinstance(s, str) or type(q) is not int:
                 raise Unreadable(f"{where}: a holding of this book is not a whole number of shares")
+        out[slug] = dict(sh)
+    return out
+
+
+def _slug_shares(sleeves, book: str, where: str) -> dict:
+    """{symbol: whole shares} summed over the book's slugs of a ledger's `sleeves`."""
+    out: dict = {}
+    for sh in _shares_by_slug(sleeves, book, where).values():
+        for s, q in sh.items():
             out[s] = out.get(s, 0) + q
     return out
 
@@ -821,90 +831,132 @@ def execution(book: str, book_dir: Path) -> dict:
 STRATEGY_TOLERANCE_USD = 0.01     # the strategies' sum against the book's record, per session (rounding only)
 
 
+def _levels(v: dict, book: str, where: str) -> dict:
+    """{slug: ledger value or None} for the book's slugs in a twin verify record's `slug_pnl` (cash plus
+    shares at the official close). None is a strategy the twin could not value that session (a held name
+    had no official close); anything else that is not a number is Unreadable."""
+    sp = v.get("slug_pnl")
+    if not isinstance(sp, dict):
+        raise Unreadable(f"{where}: no slug_pnl")
+    out = {}
+    for slug, x in sp.items():
+        if not _book_slug(book, slug):
+            continue
+        if x is not None and (isinstance(x, bool) or not isinstance(x, (int, float)) or x != x
+                              or abs(x) == float("inf")):
+            raise Unreadable(f"{where}: a ledger value of this book is not a number")
+        out[slug] = None if x is None else float(x)
+    return out
+
+
+def _held_by_slug_after(twin_dir: Path, day: str, book: str) -> dict:
+    """{slug: {symbol: shares}} held after session `day`: the newest session on or before it that the twin
+    BOOKED, its `ledger_before.json` plus its bookings. A session the twin only recorded (nothing sent,
+    or not sent) leaves the ledger as it was and writes no ledger_before.json (quantt/twin/verify.py)."""
+    for d in [day] + _twin_days(twin_dir, day):
+        if not (twin_dir / d / "verify.json").is_file():
+            continue
+        where = f"{TWIN_DIR}/{d}/verify.json"
+        v = _twin_file(twin_dir, d, "verify.json")
+        if not _flag(v, "ledger_applied", where):
+            continue
+        before = _twin_file(twin_dir, d, "ledger_before.json")
+        held = _shares_by_slug(before.get("sleeves") if isinstance(before, dict) else None, book,
+                               f"{TWIN_DIR}/{d}/ledger_before.json")
+        if not isinstance(v.get("bookings"), list):
+            raise Unreadable(f"{where}: bookings is not a list")
+        for b in v["bookings"]:
+            if not isinstance(b, dict) or not isinstance(b.get("symbol"), str) or type(b.get("shares")) is not int:
+                raise Unreadable(f"{where}: a booking is not a slug, a symbol and whole shares")
+            if _book_slug(book, b.get("slug")):
+                h = held.setdefault(b["slug"], {})
+                h[b["symbol"]] = h.get(b["symbol"], 0) + b["shares"]
+        return held
+    raise Unreadable(f"no session the twin booked on or before {day}, so the names held are not known")
+
+
 def sleeves(book: str, book_dir: Path, kind: str, twin_dir: Path) -> dict:
-    """The event book's strategies at IBKR: for every session the twin booked from the book's first
-    session there, each strategy's P&L that session (the twin verify's `slug_day_change`), its P&L
-    since that first session, and the names it holds after it (`ledger_before.json` plus the session's
-    bookings). `capital_usd` is null: the twin's ledger keeps no capital per strategy.
+    """The event book's strategies at IBKR: for every session in the book's record there, each strategy's
+    P&L since the record began, its P&L that session, and the names it holds after it. `capital_usd` is
+    null: the twin's ledger keeps no capital per strategy.
 
     WHY (team lead 2026-12-03, "make our site only ibkr pnl"). This read the book's own
     `sleeve_scores.csv`, the Alpaca-era runner's scoring, which stopped on 2026-12-01 when the book moved
     to IBKR, so the page's "capital by strategy" stayed dated 1 Dec. The site shows the record at IBKR
     only; a book whose record there has not begun has no strategy figures, never Alpaca's.
 
-    NO SESSION IS SKIPPED, AND THE STRATEGIES ADD UP TO THE RECORD. Every twin session from the first
-    to the newest booked one must be booked (a newer one the verify has not reached is pending, not a
-    gap). Every strategy the ledger holds must have a value in `slug_day_change`; a strategy the twin
-    could not value on a session (None) carries None from then on, never 0. On every session the book's
-    record (eod_equity.csv) holds, the strategies' sum must equal its `change_usd`, which the collector
-    derives from the same ledger: if they disagree the reading is UNMEASURED, naming both."""
+    FROM THE LEDGER'S VALUES, AS THE RECORD IS. A strategy's P&L since the record began is its ledger
+    value (`slug_pnl`) on the session less its value at the base session's close (the session before
+    the record, the closed segment's `last`): the record's own base (`_record_rows`, collect.py
+    `_twin_change`). A strategy the base does not list held nothing and had no cash then, so it starts
+    at 0, as in the collector. Summing each session's `slug_day_change` instead (release check of
+    3bab8b8, both findings): a session the twin recorded but did not book, or a strategy that began after
+    the record, left every later reading UNMEASURED for good. A strategy the twin could not value is
+    None on that session only, never 0.
+
+    THE SESSIONS ARE THE RECORD'S, AND THE STRATEGIES ADD UP TO IT. Every row of eod_equity.csv from the
+    record's first session is read, each from that session's twin verify; a twin session newer than the
+    record's newest row waits for it. On each, the strategies' P&L since the base must equal the record's
+    equity less its base row's (the first row's equity less its change): if they disagree the reading
+    is UNMEASURED, naming both. The names held are the newest booked session's on or before it
+    (`_held_by_slug_after`)."""
     if kind != "sleeves":
         return absent("strategy-level figures are kept for the event book only")
     if not (book_dir / SOURCES_FILE).is_file():
         return absent("the book's record at IBKR has not begun")
     try:
-        seg = _segments(book_dir / SOURCES_FILE)[-1]
-        if seg["source"] != SOURCE_TWIN:
+        segs = _segments(book_dir / SOURCES_FILE)
+        if segs[-1]["source"] != SOURCE_TWIN:
             return absent("the book's record at IBKR has not begun")
-        since = seg["first"]
-        days = sorted(d.name for d in twin_dir.iterdir() if d.is_dir() and DAY_DIR.match(d.name) and d.name >= since) \
-            if twin_dir.is_dir() else []
-        booked = []
-        for day in days:
-            p = twin_dir / day / "verify.json"
-            v = _twin_file(twin_dir, day, "verify.json") if p.is_file() else None
-            ok = v is not None and _flag(v, "ledger_applied", f"{TWIN_DIR}/{day}/verify.json")
-            if ok:
-                if len(booked) != days.index(day):
-                    raise Unreadable(f"{TWIN_DIR}/{days[len(booked)]} is not booked, and a later session is")
-                booked.append((day, v))
-        if not booked:
-            return absent(f"no session at IBKR has been booked yet (from {since})")
-        record = {r["date"]: _float(r["change_usd"], f"eod_equity.csv {r['date']} change_usd")
-                  for r in read_csv(book_dir / "eod_equity.csv", ("date", "change_usd"))}
-        rows, total, newest = [], {}, None
-        for day, v in booked:
+        since = segs[-1]["first"]
+        base_day = segs[-2]["last"] if len(segs) > 1 else None
+        if not isinstance(base_day, str):
+            raise Unreadable(f"{SOURCES_FILE}: no closed segment before the record at IBKR, so its base "
+                             "session is not known")
+        rec = [r for r in read_csv(book_dir / "eod_equity.csv", ("date", "equity", "change_usd"))
+               if r["date"] >= since]
+        if not rec:
+            return absent(f"the book's record at IBKR has no session yet (from {since})")
+        if rec[0]["date"] != since:
+            raise Unreadable(f"the record at IBKR began {since} and eod_equity.csv has no row for it")
+        def num(row, col):
+            x = _float(row[col], f"eod_equity.csv {row['date']} {col}")
+            if x is None:
+                raise Unreadable(f"eod_equity.csv {row['date']}: {col} is empty")
+            return x
+        base_eq = num(rec[0], "equity") - num(rec[0], "change_usd")
+        base = _levels(_twin_file(twin_dir, base_day, "verify.json"), book, f"{TWIN_DIR}/{base_day}/verify.json")
+        if None in base.values():
+            raise Unreadable(f"{TWIN_DIR}/{base_day}/verify.json: the base session's ledger value is not known")
+        rows, prev, newest = [], base, None
+        for r in rec:
+            day = r["date"]
             where = f"{TWIN_DIR}/{day}/verify.json"
-            sdc = v.get("slug_day_change")
-            if not isinstance(sdc, dict):
-                raise Unreadable(f"{where}: no slug_day_change")
-            before = _twin_file(twin_dir, day, "ledger_before.json")
-            held: dict = {}
-            for slug, r in ((before.get("sleeves") if isinstance(before, dict) else None) or {}).items():
-                if _book_slug(book, slug):
-                    held[slug] = dict(r.get("shares") or {}) if isinstance(r, dict) else {}
-            if not isinstance(v.get("bookings"), list):
-                raise Unreadable(f"{where}: bookings is not a list")
-            for b in v["bookings"]:
-                if isinstance(b, dict) and _book_slug(book, b.get("slug")):
-                    if not isinstance(b.get("symbol"), str) or type(b.get("shares")) is not int:
-                        raise Unreadable(f"{where}: a booking is not a symbol and whole shares")
-                    h = held.setdefault(b["slug"], {})
-                    h[b["symbol"]] = h.get(b["symbol"], 0) + b["shares"]
-            mine = {s for s in sdc if _book_slug(book, s)} | set(held)
-            day_sum = 0.0
-            for slug in sorted(mine):
-                if slug not in sdc:
-                    raise Unreadable(f"{where}: the ledger holds {slug} and slug_day_change has no value for it")
-                x = sdc[slug]
-                if x is not None and (isinstance(x, bool) or not isinstance(x, (int, float)) or x != x
-                                      or abs(x) == float("inf")):
-                    raise Unreadable(f"{where}: {slug}'s day change is not a number")
-                prev = total.get(slug, 0.0)
-                total[slug] = None if (x is None or prev is None) else prev + float(x)
-                day_sum = None if (x is None or day_sum is None) else day_sum + float(x)
-                n = sum(1 for q in held.get(slug, {}).values() if q)
-                rows.append({"slug": slug[len(EVENTS_PREFIX):], "date": day, "pnl": total[slug],
-                             "day_change": None if x is None else float(x), "n_names": n, "capital_usd": None})
-            rec = record.get(day)
-            if day_sum is not None and rec is not None and abs(day_sum - rec) > STRATEGY_TOLERANCE_USD:
-                raise Unreadable(f"{day}: the strategies add up to {day_sum:.2f} and the book's record says "
-                                 f"{rec:.2f}")
+            v = _twin_file(twin_dir, day, "verify.json")
+            lv = _levels(v, book, where)
+            held = _held_by_slug_after(twin_dir, day, book)
+            for slug, sh in held.items():
+                if slug not in lv and any(sh.values()):
+                    raise Unreadable(f"{where}: the ledger holds names in {slug} and slug_pnl has no value for it")
+            total = 0.0
+            for slug in sorted(set(base) | set(lv) | set(prev) | set(held)):
+                now, b0, p0 = lv.get(slug, 0.0), base.get(slug, 0.0), prev.get(slug, 0.0)
+                pnl = None if now is None else now - b0
+                total = None if (pnl is None or total is None) else total + pnl
+                rows.append({"slug": slug[len(EVENTS_PREFIX):], "date": day, "pnl": pnl,
+                             "day_change": None if (now is None or p0 is None) else now - p0,
+                             "n_names": sum(1 for q in held.get(slug, {}).values() if q), "capital_usd": None})
+            want = num(r, "equity") - base_eq
+            if total is not None and abs(total - want) > STRATEGY_TOLERANCE_USD:
+                raise Unreadable(f"{day}: the strategies' P&L since {since} adds up to {total:.2f} and the "
+                                 f"book's record says {want:.2f}")
+            prev = lv
             t = iso_to_z(v["read_at"]) if isinstance(v.get("read_at"), str) else mtime_z(twin_dir / day / "verify.json")
             newest = max(newest or t, t)
         return reading({"rows": rows, "since": since,
                         "basis": "the IBKR twin's ledger at the primary exchange's official close"},
-                       f"{TWIN_DIR}/<day>/verify.json slug_day_change and ledger_before.json, from {since}",
+                       f"{TWIN_DIR}/<day>/verify.json slug_pnl, less the base session {base_day}'s, and the "
+                       f"ledger's holdings, for every session of the record from {since}",
                        newest, "broker-confirmed")
     except (Unreadable, OSError, AttributeError, TypeError, ValueError) as e:
         return unmeasured(f"{book} strategies at IBKR: {e}")

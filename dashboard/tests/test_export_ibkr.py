@@ -311,25 +311,36 @@ def test_the_names_the_exporter_copies_are_the_runners():
 
 # ------------------------------------------------------- the Event Book's strategies at IBKR --
 # Team lead 2026-12-03, "make our site only ibkr pnl": the strategies come from the twin's records, from the
-# book's first IBKR session, never from the Alpaca-era sleeve_scores.csv.
+# book's first IBKR session, never from the Alpaca-era sleeve_scores.csv. On the twin's ledger values, as
+# the record is (release check of 3bab8b8: summed day changes stuck on an unbooked session or a new slug).
+# In this world events/a is worth 30 at 1 Dec (the base) and 50 at 2 Dec, events/b 5 and -5: +20 and -10,
+# which add up to the Event Book's +10 on 2 Dec.
 
-def _day_change(state, day, values):
+def _patch_verify(state, day, **kw):
     p = state / "twin" / day / "verify.json"
-    v = json.loads(p.read_text())
-    v["slug_day_change"] = values
-    p.write_text(json.dumps(v))
+    p.write_text(json.dumps({**json.loads(p.read_text()), **kw}))
 
 
-ADDS_UP = {"cef": 250.0, "c4": 30.0, "events/a": 20.0, "events/b": -10.0, "legacy": 0.0}   # events: +10, its row
+def _add_session(state, day, levels, booked):
+    """A later twin session with these events ledger values, and the collector's record row for it."""
+    v = twin_verify(SWITCH, started=booked)
+    v.update(session_date=day, slug_pnl={"cef": 400.0, "c4": 10.0, "legacy": 0.0, **levels})
+    if booked:
+        v["bookings"] = []
+        write(state / "twin" / day / "ledger_before.json", {"version": 1, "session": SWITCH, "sleeves": BEFORE})
+    write(state / "twin" / day / "verify.json", v)
+    p = state / "events" / "eod_equity.csv"
+    eq = CAPITAL["events"] + sum(levels.values())
+    ch = sum(levels.values()) - mine("events", PNL[SWITCH])
+    p.write_text(p.read_text() + f"{day},{eq!r},{ch:.2f},2026-12-04T23:10:00+00:00\n")
 
 
 def test_the_event_books_strategies_are_the_twins_from_its_first_ibkr_session(state):
-    _day_change(state, SWITCH, ADDS_UP)
     (state / "events" / "sleeve_scores.csv").write_text("date,slug,pnl,day_change,n_names,capital_usd\n"
                                                          "2026-12-01,a,999,999,9,50000\n")   # Alpaca's: never read
     r = book(snap_of(state), "events")["sleeves"]
     assert r["label"] == "broker-confirmed" and r["value"]["since"] == SWITCH
-    # events/a: AAA -20 before, CCC -10 crossed in: 2 names; events/b: EEE 4 filled: 1 name. 1 Dec is before it.
+    # events/a: AAA -20 before, CCC -10 crossed in: 2 names; events/b: EEE 4 filled: 1 name. 1 Dec is the base.
     assert r["value"]["rows"] == [
         {"slug": "a", "date": SWITCH, "pnl": 20.0, "day_change": 20.0, "n_names": 2, "capital_usd": None},
         {"slug": "b", "date": SWITCH, "pnl": -10.0, "day_change": -10.0, "n_names": 1, "capital_usd": None}]
@@ -339,24 +350,46 @@ def test_the_event_books_strategies_are_the_twins_from_its_first_ibkr_session(st
 
 
 def test_strategies_that_do_not_add_up_to_the_record_are_unmeasured(state):
-    _day_change(state, SWITCH, {**ADDS_UP, "events/a": 25.0})
+    _patch_verify(state, SWITCH, slug_pnl={**PNL[SWITCH], "events/a": 55.0})
     r = book(snap_of(state), "events")["sleeves"]
-    assert "the strategies add up to 15.00 and the book's record says 10.00" in r[E.S.UNMEASURED]
+    assert "the strategies' P&L since 2026-12-02 adds up to 15.00 and the book's record says 10.00" in r[E.S.UNMEASURED]
 
 
-def test_a_strategy_the_twin_could_not_value_is_not_measured_never_zero(state):
-    r = book(snap_of(state), "events")["sleeves"]                # the world's slug_day_change is all None
-    assert {x["slug"]: x["pnl"] for x in r["value"]["rows"]} == {"a": None, "b": None}
-    assert "not measured · 2 names" in B.render(snap_of(state))
-
-
-def test_no_booked_session_is_skipped_and_a_pending_one_waits(state):
-    _day_change(state, SWITCH, ADDS_UP)
-    write(state / "twin" / "2026-12-03" / "STARTED", "{}")                       # pending: no verify yet
-    assert [x["date"] for x in book(snap_of(state), "events")["sleeves"]["value"]["rows"]] == [SWITCH, SWITCH]
-    write(state / "twin" / "2026-12-04" / "verify.json", {**twin_verify(SWITCH), "session_date": "2026-12-04"})
+def test_a_strategy_the_twin_could_not_value_is_not_measured_never_zero_and_only_that_session(state):
+    _patch_verify(state, SWITCH, slug_pnl={**PNL[SWITCH], "events/b": None})
     r = book(snap_of(state), "events")["sleeves"]
-    assert "twin/2026-12-03 is not booked, and a later session is" in r[E.S.UNMEASURED]
+    assert {x["slug"]: x["pnl"] for x in r["value"]["rows"]} == {"a": 20.0, "b": None}
+    assert "not measured · 1 name" in B.render(snap_of(state))
+    _add_session(state, "2026-12-03", {"events/a": 52.0, "events/b": -4.0}, booked=True)
+    rows = book(snap_of(state), "events")["sleeves"]["value"]["rows"]
+    assert [(x["slug"], x["pnl"], x["day_change"]) for x in rows if x["date"] == "2026-12-03"] == \
+        [("a", 22.0, 2.0), ("b", -9.0, None)]
+
+
+def test_a_session_recorded_but_not_booked_and_a_strategy_that_begins_later_are_read(state):
+    """Release check of 3bab8b8: the twin records a session it did not send (nothing to send, a halt) with
+    its ledger values and no ledger_before.json; a strategy the base did not list starts at 0."""
+    _add_session(state, "2026-12-03", {"events/a": 48.0, "events/b": -5.0, "events/c": 7.0}, booked=False)
+    r = book(snap_of(state), "events")["sleeves"]
+    got = {(x["date"], x["slug"]): (x["pnl"], x["day_change"], x["n_names"]) for x in r["value"]["rows"]}
+    assert got[("2026-12-03", "a")] == (18.0, -2.0, 2)        # the names held are 2 Dec's, the booked session
+    assert got[("2026-12-03", "b")] == (-10.0, 0.0, 1)
+    assert got[("2026-12-03", "c")] == (7.0, 7.0, 0)
+
+
+def test_a_twin_session_newer_than_the_record_waits_for_its_row(state):
+    write(state / "twin" / "2026-12-03" / "STARTED", "{}")
+    write(state / "twin" / "2026-12-03" / "verify.json", {**twin_verify(SWITCH), "session_date": "2026-12-03"})
+    assert {x["date"] for x in book(snap_of(state), "events")["sleeves"]["value"]["rows"]} == {SWITCH}
+
+
+def test_a_ledger_row_without_its_share_table_is_unmeasured_never_no_names(state):
+    p = state / "twin" / SWITCH / "ledger_before.json"
+    led = json.loads(p.read_text())
+    led["sleeves"]["events/a"] = {"cash": 230.0, "stale_sessions": 0}
+    p.write_text(json.dumps(led))
+    r = book(snap_of(state), "events")["sleeves"]
+    assert "a ledger row of this book has no share table" in r[E.S.UNMEASURED]
 
 
 def test_before_its_record_moves_to_ibkr_the_event_book_has_no_strategy_figures(state):
