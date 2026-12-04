@@ -12,6 +12,7 @@ import pytest
 
 from dashboard import build as B
 from dashboard import site as SITE
+from dashboard.tests import synth
 
 DASH = Path(__file__).resolve().parents[1]
 FIXTURE = DASH / "fixtures" / "sample_snapshot.json"
@@ -39,7 +40,7 @@ def record_from_the_fixtures_first_send(monkeypatch):
 
 @pytest.fixture
 def snap():
-    return json.loads(FIXTURE.read_text())
+    return synth.at_ibkr(json.loads(FIXTURE.read_text()))   # the record at IBKR (synth.at_ibkr)
 
 
 def build(snap, root, content, when=dt.datetime(2026, 11, 23, 23, 20, tzinfo=dt.timezone.utc)):

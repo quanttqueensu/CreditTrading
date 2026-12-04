@@ -63,7 +63,7 @@ def test_the_newest_risk_report_is_read_and_its_paths_are_not_copied(state):
     assert r["read_at"] == "2026-11-21T10:45:00Z" and r["label"] == "modelled"
 
 
-def test_the_event_book_reads_verify_json_and_its_strategy_scores(state):
+def test_the_event_book_reads_verify_json_and_no_alpaca_strategy_scores(state):
     ev = book(snap_of(state), "events")
     assert ev["official"] == {"absent": "no end-of-day equity history is recorded for this account yet"}
     v = ev["session"]["value"]
@@ -73,8 +73,9 @@ def test_the_event_book_reads_verify_json_and_its_strategy_scores(state):
     assert v["positions"]["gross_usd"] == 210.0 and v["positions"]["net_usd"] == -210.0
     assert v["orders"]["n"] == 1 and v["orders"]["n_filled"] == 1
     assert v["equity_snapshot"]["change_usd"] == 10.0
-    slugs = [r["slug"] for r in ev["sleeves"]["value"]["rows"]]
-    assert slugs == ["cef_exdate_after", "uit_termination", "_book"]
+    # Its strategies are read from the twin at IBKR only (team lead 2026-12-03); this Alpaca-era state has no
+    # IBKR record, so its sleeve_scores.csv is not read.
+    assert ev["sleeves"] == {"absent": "the book's record at IBKR has not begun"}
     assert "absent" in ev["risk"] and "absent" in ev["execution"]
 
 

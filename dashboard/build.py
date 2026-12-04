@@ -39,46 +39,38 @@ def tbl(head: list, rows: list, right: tuple = ()) -> str:
 
 PORTFOLIO_COLOUR = COMBINED_COLOUR
 
-# The portfolio's record starts with this session (team lead, 2026-11-24: "we should use today as the
-# first day for all books, but keep the old records too"). It is the first session on which all three
-# books trade a full plan: the event book's first send, on 2026-11-23, placed 46 of its 219 orders
-# before Alpaca's rate limit refused the rest (fixed in release-20261123-2). Every figure of the
-# portfolio and of each book counts from the close of the session before it. The record before it was
-# shown apart until the team lead took it off the page the same day ("this is replaced by new starting
-# now"); it stays in each book's own records.
-RECORD_START = "2026-11-24"
-
-# The record's sources, in the page's words (export.SOURCE_TWIN, export.SOURCE_ALPACA: the collector's names).
-SOURCE_NAMES = {"ibkr_twin_ledger": "Interactive Brokers (IBKR) paper trading",
-                "alpaca_eod_history": "Alpaca paper trading"}
+# THE SITE SHOWS THE RECORD AT IBKR ONLY (team lead, 2026-12-03: "make our site only ibkr pnl"). Every
+# book has traded at Interactive Brokers (IBKR) paper from this session (docs/SYSTEM.md §5, 2026-11-30);
+# a book's daily record is shown only when it is the IBKR twin's (`IBKR_SOURCE`), from its own first
+# session there (`since`), and a book whose record there has not begun is left out and named. The
+# Alpaca record before it (24 Nov to 1 Dec 2026; the portfolio's start from 2026-11-24, team lead "we
+# should use today as the first day for all books") stays in each book's records and the evidence log,
+# never on the page.
+RECORD_START = "2026-12-02"
+IBKR_SOURCE = "ibkr_twin_ledger"          # export.SOURCE_TWIN, the collector's name (pinned by a test)
+NOT_AT_IBKR = "its record at Interactive Brokers (IBKR) has not begun"
 
 
 def record_note(snap: dict) -> str:
-    """One line per change of source under the Portfolio heading (team lead 2026-12-01: the page says the
-    books trade at IBKR from the switch, with the Alpaca record before it labelled as the earlier record).
-    Read from each book's official reading (export.newest_source), never from a date written here: books
-    that moved on the same session with the same earlier record share one sentence."""
+    """One line under the Portfolio heading saying where the figures come from: the record at IBKR, from
+    each book's first session there (export.newest_source's `since`, never a date written here). Books
+    that moved on the same session share one sentence. No other source is named (team lead 2026-12-03)."""
     groups: dict = {}
     for b in snap["books"]:
         v = b["official"].get("value") or {}
-        if v.get("record_source") == "ibkr_twin_ledger" and v.get("since"):
-            alp = [e for e in v.get("earlier") or [] if e.get("record_source") == "alpaca_eod_history" and e.get("last")]
-            key = (v["since"], alp[-1]["last"] if alp else None)
-            groups.setdefault(key, []).append(b["title"])
+        if v.get("record_source") == IBKR_SOURCE and v.get("since"):
+            groups.setdefault(v["since"], []).append(b["title"])
     out = []
-    for (since, last), titles in sorted(groups.items()):
+    for since, titles in sorted(groups.items()):
         who = "every book" if len(titles) == len(snap["books"]) else "the " + _and(titles)
         out.append(f'<p class="meta">From {fmt_short(since)} the figures for {escape(who)} are the record at '
                    f'Interactive Brokers (IBKR) paper trading: each book\'s capital plus its ledger P&amp;L at the '
-                   f'official close. '
-                   + (f'The earlier record, at Alpaca paper trading to {fmt_short(last)}, is another source and is '
-                      f'not joined to it.' if last else '') + '</p>')
+                   f'official close.</p>')
     for b in snap["books"]:
         v = b["official"].get("value") or {}
         if v.get("next_from"):
             out.append(f'<p class="meta">{escape(b["title"])}: its record at Interactive Brokers (IBKR) begins '
-                       f'{fmt_short(v["next_from"])}; until its first row is written, its figures are the earlier '
-                       f'record, at Alpaca paper trading.</p>')
+                       f'{fmt_short(v["next_from"])}; it is shown from its first row.</p>')
     return "".join(out)
 
 
@@ -116,9 +108,8 @@ def pending_reading(b: dict, rows: list) -> tuple:
     # row and the sources file; the base check below would refuse it too, but by accident of the numbers.
     src, rec_src = v.get("record_source"), b["official"]["value"].get("record_source")
     if src != rec_src:
-        return None, (f"its {fmt_short(v['date'])} session is read from {SOURCE_NAMES.get(src, src)} and its record "
-                      f"so far is {SOURCE_NAMES.get(rec_src, rec_src)}; it is shown once the record from that "
-                      f"source is written, never joined to the other")
+        return None, (f"its {fmt_short(v['date'])} session is read from another source than its record; it is "
+                      f"shown once the record from that source is written, never joined to it")
     e = v.get("equity_snapshot") or {}
     if e.get("equity") is None or e.get("change_usd") is None:
         return None, f"its {fmt_short(v['date'])} session has no account reading after the close"
@@ -135,25 +126,25 @@ def daily_record(b: dict) -> dict:
     {"absent": why} when it has none yet.
 
     The record is the official end-of-day history (eod_equity.csv, the P&L of record) plus its newest
-    session's after-close reading until the official figure lands (pending_reading); or, for a book with no
-    official history, its after-close readings. WHY ONE FUNCTION (team lead, 2026-11-29, "Record's newest
+    session's after-close reading until the official figure lands (pending_reading), and only when it is
+    the record at IBKR (team lead 2026-12-03: a book with no IBKR record is absent). WHY ONE FUNCTION (team lead, 2026-11-29, "Record's newest
     row"): the portfolio and the positioning chose a book's record apart, and the positioning took the
     Event Book's P&L and capital from its newest verify day (25 Nov 2026) while the headline took the
     record (27 Nov), so its capital column did not sum to the AUM. Both read this now. A book whose record
     cannot be read is blocked, never replaced by another reading."""
-    o, ac = b["official"], b.get("after_close", {})
+    o = b["official"]
     if "value" in o:
+        # IBKR ONLY (team lead 2026-12-03): an Alpaca record, or a book whose IBKR segment has no row yet
+        # (`next_from`), is not shown; the Event Book's after-close readings are its Alpaca account's.
+        if o["value"].get("record_source") != IBKR_SOURCE:
+            return {"absent": NOT_AT_IBKR}
         rows = o["value"]["rows"]
         pending, why = pending_reading(b, rows)
         return {"rows": rows + [pending] if pending else rows, "kind": "official", "pending": pending,
                 "unjoined": why}
     if S.UNMEASURED in o:
         return {"blocked": "its official history could not be read"}
-    if "value" in ac:
-        return {"rows": ac["value"]["rows"], "kind": "after-close", "pending": None, "unjoined": None}
-    if S.UNMEASURED in ac:
-        return {"blocked": "its after-close readings could not be read"}
-    return {"absent": o.get("absent") or "no daily record yet"}
+    return {"absent": NOT_AT_IBKR}
 
 
 def portfolio(snap: dict) -> dict:
@@ -497,7 +488,7 @@ def positioning_section(snap: dict, pf: dict) -> str:
     (positioning). When the books' records end on different sessions it names each. A book whose positions
     are from another session gets one line, "positions and exposure as of <date>", above the table and the
     charts, which both show them (2026-11-29: the Event Book's 25 Nov positions sat under "27 Nov"); the
-    event book's capital by strategy, its ledger's own reading, is dated the same way."""
+    event book's P&L by strategy at IBKR, the twin ledger's own reading, is dated the same way."""
     ps = positioning(snap, pf)
     colour = lambda b: BOOK_COLOURS.get(b["name"], COMBINED_COLOUR)                        # noqa: E731
     t = ps["total"]
@@ -542,20 +533,25 @@ def positioning_section(snap: dict, pf: dict) -> str:
             conc.append((b["title"], colour(b), [(risk["top3_share"], 0.45), (risk["largest_share"], 1.0)],
                          f'{pct(risk["largest_share"], dp=0)} largest · {pct(risk["top3_share"], dp=0)} top 3'))
     ev = next((b for b in snap["books"] if b["name"] == "events"), None)
-    if ev is not None and "value" in ev["sleeves"] and ev["sleeves"]["value"]["rows"]:
-        srows = ev["sleeves"]["value"]["rows"]
-        last = max(r["date"] for r in srows)
-        strat = sorted((r for r in srows if r["date"] == last and r["slug"] != "_book" and r["capital_usd"] is not None),
-                       key=lambda r: -r["capital_usd"])
-        # The ledger's split of capital is its own reading, like the positions: dated when it is not from
-        # the session of the book's record row (2026-11-29: the Event Book did not trade on 27 Nov).
-        ev_date = next(r["date"] for r in ps["rows"] if r["b"] is ev)
+    ev_on_page = ev is not None and any(r["b"] is ev for r in ps["rows"])
+    if ev_on_page and "value" in ev["sleeves"] and ev["sleeves"]["value"]["rows"] and ev["sleeves"]["value"].get("since"):
+        # The Event Book's strategies at IBKR (export.sleeves, team lead 2026-12-03): each one's P&L since the
+        # book's first session there and the names it holds, from the twin's ledger. Dated when the newest
+        # booked session is not the record row's, like the positions.
+        sv = ev["sleeves"]["value"]
+        last = max(r["date"] for r in sv["rows"])
+        strat = sorted((r for r in sv["rows"] if r["date"] == last),
+                       key=lambda r: (r["pnl"] is None, -(r["pnl"] or 0.0), r["slug"]))
+        ev_date = next((r["date"] for r in ps["rows"] if r["b"] is ev), None)
+        names = lambda n: f'{n:.0f} {"name" if n == 1 else "names"}'                       # noqa: E731
         if strat:
-            cells.append(cell("Event Book: capital by strategy"
-                              + (f", as of {fmt_short(last)}" if last != ev_date else ""),
-                              [(_name(STRATEGY_NAMES, r["slug"]), colour(ev), [(r["capital_usd"], 1.0)],
-                                f'{usd(r["capital_usd"])} · {r["n_names"]:.0f} {"name" if r["n_names"] == 1 else "names"}') for r in strat],
-                              "Event Book capital and names held by strategy"))
+            cells.append(cell(f'Event Book: P&amp;L by strategy at IBKR since {fmt_short(sv["since"])}'
+                              + (f", to {fmt_short(last)}" if last != ev_date else ""),
+                              [(_name(STRATEGY_NAMES, r["slug"]), colour(ev),
+                                [(r["pnl"], 1.0)] if r["pnl"] is not None else [],
+                                (usd(r["pnl"], True) if r["pnl"] is not None else "not measured")
+                                + f' · {names(r["n_names"])}') for r in strat],
+                              "Event Book P&L since its first session at IBKR, and names held, by strategy"))
     if conc:
         cells.append(cell("Concentration, share of gross", conc, "Largest position and top three as a share of gross"))
     gap_txt = "".join(f'<p class="gap">{escape(r["b"]["title"])}: P&amp;L and capital not measured '

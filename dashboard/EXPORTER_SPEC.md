@@ -26,7 +26,7 @@ Paths are under `<state>/<book>/`. Files are read by header name, never by posit
 | `after_close` (events) | every `YYYY-MM-DD/verify.json` from the first send: `equity.equity`, each session's P&L being the change from the previous reading (not Alpaca's `change_usd`, which runs from its official close), with the first traded day's `last_equity` as the base and each `plan.json` `asof` checked against the previous reading's session. The event book's daily record until it has an `eod_equity.csv`; days before the first send without a reading are skipped, a missing reading after it is UNMEASURED | broker-confirmed |
 | `risk` | the newest `reports/risk/*.json`: severity, gross, net, cap, concentration, drawdown levels | modelled |
 | `execution` | `tca.csv`: n_orders, n_full, fill_rate_shares, slip_bp_all | broker-confirmed |
-| `sleeves` (events only) | `sleeve_scores.csv`: per-strategy P&L, day change, names, capital | broker-confirmed |
+| `sleeves` (events only) | from the book's first IBKR session (its sources file's open twin segment): every booked `twin/<day>/verify.json` `slug_day_change`, and `ledger_before.json` plus that day's bookings for the names held; per strategy and session: P&L since the first IBKR session, day change, names; `capital_usd` null; the strategies must add up to the book's `eod_equity.csv` change (team lead 2026-12-03, IBKR only; `sleeve_scores.csv` is no longer read) | broker-confirmed |
 | `shadow` | the shadow runner's `SCOREBOARD.md`, first table only | simulated |
 
 ## 3. Rules the exporter obeys

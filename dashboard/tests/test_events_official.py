@@ -7,6 +7,9 @@ formats (dashboard/tests/synth.py), so a later change that keeps the Event Book 
 falls back to them when its official file is unreadable, fails here. The look of the page is not
 touched and not tested here.
 
+From 2026-12-03 the page shows the record at IBKR only (team lead, "make our site only ibkr pnl"): a
+book whose record is not the twin's is left out, so the Event Book's account readings are never shown.
+
 Every number is synthetic.
 """
 import datetime as dt
@@ -43,31 +46,41 @@ def event_book(pf):
     return x
 
 
-def test_without_the_file_the_event_book_counts_on_its_readings_after_the_close(tmp_path):
-    snap = events_snapshot(tmp_path)
-    assert snap["books"][0]["official"] == {"absent": "no end-of-day equity history is recorded for this account yet"}
-    x = event_book(B.portfolio(snap))
-    assert x["kind"] == "after-close" and x["dated"][-1][2] == 10.0
-    row, kind, _ = B.newest_row(snap["books"][0])                 # the positioning's latest session
-    assert (row["date"], row["change_usd"], kind) == ("2026-11-23", 10.0, "after-close reading")
+def at_ibkr(snap):
+    """The book's record as the exporter writes it once the collector has opened its IBKR segment
+    (test_export_ibkr.py pins that shape): the twin's record_source, from the first row after the base."""
+    b = snap["books"][0]
+    v = b["official"]["value"]
+    v.update(record_source=E.SOURCE_TWIN, since=v["rows"][1]["date"], earlier=[])
+    b["session"]["value"]["record_source"] = E.SOURCE_TWIN
+    return snap
 
 
-def test_once_the_collector_has_written_it_the_event_book_is_on_its_official_history(tmp_path):
+def test_without_a_record_at_ibkr_the_event_book_is_left_out_never_on_its_readings(tmp_path):
+    """Team lead 2026-12-03, "make our site only ibkr pnl": its account's after-close readings (Alpaca's),
+    and an Alpaca end-of-day history, are not shown; the book is left out and named."""
+    for snap in (events_snapshot(tmp_path / "a"),
+                 events_snapshot(tmp_path / "b", [("2026-11-20", 100000.0, None), ("2026-11-23", 100005.0, 5.0)])):
+        pf = B.portfolio(snap)
+        assert not pf["books"]
+        assert [(b["name"], why) for b, why in pf["excluded"]] == [("events", B.NOT_AT_IBKR)]
+        assert B.newest_row(snap["books"][0])[0] is None
+
+
+def test_once_its_record_is_at_ibkr_the_event_book_is_on_it(tmp_path):
     rows = [("2026-11-19", 100000.0, None), ("2026-11-20", 100000.0, 0.0), ("2026-11-23", 100005.0, 5.0)]
-    snap = events_snapshot(tmp_path, rows)
-    o = snap["books"][0]["official"]
-    assert o["label"] == "broker-confirmed" and o["source"].startswith("Alpaca end-of-day portfolio history, events/")
+    snap = at_ibkr(events_snapshot(tmp_path, rows))
     x = event_book(B.portfolio(snap))
     assert x["kind"] == "official" and x["pending"] is None
-    assert x["dated"][-1][2] == 5.0, "the official change, not the after-close reading's +10"
+    assert x["dated"][-1][2] == 5.0, "the record's change, not the after-close reading's +10"
     row, kind, _ = B.newest_row(snap["books"][0])
     assert (row["date"], row["change_usd"], kind) == ("2026-11-23", 5.0, "official")
 
 
-def test_until_the_newest_point_lands_the_evenings_reading_joins_the_official_record(tmp_path):
-    """The same join as the core books (pending_reading): the reading's base must be the last
-    official close (100,000 at 2026-11-20 here, as verify's last_equity)."""
-    snap = events_snapshot(tmp_path, [("2026-11-19", 100000.0, None), ("2026-11-20", 100000.0, 0.0)])
+def test_until_the_newest_point_lands_the_evenings_reading_joins_the_record(tmp_path):
+    """The same join as the core books (pending_reading): the reading's base must be the last close of
+    the record (100,000 at 2026-11-20 here, as verify's last_equity), and from the same source."""
+    snap = at_ibkr(events_snapshot(tmp_path, [("2026-11-19", 100000.0, None), ("2026-11-20", 100000.0, 0.0)]))
     x = event_book(B.portfolio(snap))
     assert x["kind"] == "official" and x["pending"] == "2026-11-23" and x["dated"][-1][2] == 10.0
 

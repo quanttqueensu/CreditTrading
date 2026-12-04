@@ -114,7 +114,7 @@
     }
    },
    "sleeves": {
-    "absent": "strategy-level scores are kept for the event book only"
+    "absent": "strategy-level figures are kept for the event book only"
    },
    "start": {
     "label": "recorded",
@@ -235,7 +235,7 @@
     }
    },
    "sleeves": {
-    "absent": "strategy-level scores are kept for the event book only"
+    "absent": "strategy-level figures are kept for the event book only"
    },
    "start": {
     "label": "recorded",
@@ -313,38 +313,7 @@
     }
    },
    "sleeves": {
-    "label": "broker-confirmed",
-    "read_at": "2026-11-23T22:40:00Z",
-    "source": "events/sleeve_scores.csv",
-    "value": {
-     "basis": "the book's ledger, marked at each session's daily bar close",
-     "rows": [
-      {
-       "capital_usd": 33000.0,
-       "date": "2026-11-23",
-       "day_change": 3.5,
-       "n_names": 1.0,
-       "pnl": 3.5,
-       "slug": "cef_exdate_after"
-      },
-      {
-       "capital_usd": 34750.0,
-       "date": "2026-11-23",
-       "day_change": 0.0,
-       "n_names": 0.0,
-       "pnl": 0.0,
-       "slug": "uit_termination"
-      },
-      {
-       "capital_usd": null,
-       "date": "2026-11-23",
-       "day_change": 3.5,
-       "n_names": 1.0,
-       "pnl": 3.5,
-       "slug": "_book"
-      }
-     ]
-    }
+    "absent": "the book's record at IBKR has not begun"
    },
    "start": {
     "label": "recorded",
